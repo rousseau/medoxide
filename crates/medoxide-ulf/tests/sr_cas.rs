@@ -1,6 +1,7 @@
 //! Critères G2.1 à G2.3 de l'étape 2 (docs/ULF.md) sur les cas de fmi écrits par `scripts/cas_sr.py` (un fichier par
 //! sujet, trois plans chacun), dossier donné par `MEDOXIDE_ULF_SR_CAS` (test ignoré sans lui) :
-//! 1. R_p contre `FoldedResampler` : direct et adjoint ≤ 1e-5 (écart relatif L2) ; produit scalaire ≤ 1e-5 ;
+//! 1. R_p contre `FoldedResampler` : direct et adjoint ≤ 5e-5 (écart relatif L2 ; seuil amendé le 2026-11-30) ;
+//!    produit scalaire ≤ 1e-5 ;
 //! 2. A_{p,a} contre `SR1mmOperator` (sensibilités initiales de la référence) : direct (entrée : R_p u de fmi) et
 //!    adjoint ≤ 1e-5 ; produit scalaire ≤ 1e-5 ;
 //! 3. durées d'une application directe et adjointe de R_p et de A_{p,a}, rapportées (après une application à blanc).
@@ -19,6 +20,8 @@ use ndarray::{Array3, Ix1, Ix2, Ix3};
 use rustfft::num_complex::Complex32;
 
 const SEUIL: f64 = 1e-5;
+/// Seuil de R_p direct et adjoint, amendé le 2026-11-30 (docs/ULF.md, G2) : 3 fois l'écart CPU–CUDA de la référence.
+const SEUIL_R: f64 = 5e-5;
 
 fn dispositif() -> (Device, &'static str) {
     #[cfg(feature = "cuda")]
@@ -177,11 +180,9 @@ fn verifier_plan(f: &hdf5::File, nom: &str, ext: usize, device: &Device) -> Vec<
          {e_aa:.2e}, produit scalaire {e_aps:.2e} ; durées R {d_rd:.3} s / {d_ra:.3} s, A {d_ad:.3} s / {d_aa:.3} s"
     );
     println!("{ligne}");
-    let pire = [e_rd, e_ra, e_rps, e_ad, e_aa, e_aps]
-        .into_iter()
-        .fold(0.0, |m: f64, v| if v.is_nan() || v > m { v } else { m });
+    let pire = |l: &[f64]| l.iter().fold(0.0, |m: f64, &v| if v.is_nan() || v > m { v } else { m });
     // NaN compte comme un échec
-    if pire <= SEUIL {
+    if pire(&[e_rd, e_ra]) <= SEUIL_R && pire(&[e_rps, e_ad, e_aa, e_aps]) <= SEUIL {
         Vec::new()
     } else {
         vec![ligne]
@@ -214,5 +215,5 @@ fn comme_fmi_sur_les_cas_de_p1() {
             echecs.extend(verifier_plan(&f, plan, ext as usize, &device));
         }
     }
-    assert!(echecs.is_empty(), "au-dessus de {SEUIL:e} : {echecs:#?}");
+    assert!(echecs.is_empty(), "au-dessus des seuils : {echecs:#?}");
 }

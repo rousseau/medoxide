@@ -1257,6 +1257,7 @@ incomplets : `f64` ≤ 9e-16, `f32` ≤ 1,7e-7 (CPU et Metal) ; produit scalaire
   d'arrondi `f32` (environ 1e-5 voxel aux coordonnées utiles) y donne un écart relatif du même ordre.
   **Amendement proposé** : seuil de R_p (direct et adjoint) porté à 3 fois l'écart CPU–CUDA de la référence mesuré
   ci-dessus, soit 5e-5 ; produit scalaire inchangé (≤ 1e-5, tenu à 2e-11).
+  **Décision (2026-11-30, François) : amendement accepté.** R_p tient G2.1 amendé sur sub000 (1,5–2,1e-5 ≤ 5e-5).
 - **Durées, critère G2.3 (Metal)** : R_p de l'ordre de la milliseconde ; A_{p,a} 2,7–3,6 s par application (les deux
   acquisitions). Itération HQS estimée sans le débruiteur : 6 pas de gradient conjugué × 3 plans × (direct + adjoint),
   plus le second membre et la mise à jour des sensibilités, environ 150 s, sous la limite de 300 s (4 × 75 s). Mesure
