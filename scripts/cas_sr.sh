@@ -12,14 +12,14 @@ set -euo pipefail
 S=$PWD                                 # medoxide de ce commit
 C=$HOME/Exp/fridge-magnet-imaging      # clone de fmi de la machine : .h5 bruts et environnement Python
 PY=$C/.venv/bin/python
-REF=904827d
+REF=904827d1fe27e73f3c6c66b2231048d09fb4ec85  # branche p4/b0-base-lisse supprimée depuis : récupéré par SHA
 G=garage:dev-fridge-magnet-imaging/references-p1
 J1=garage:spinloop/references/1120-093150-fridge-magnet-imaging-p1-etape1/p1
 
-# fmi de la référence, extrait sans toucher au clone (seule la branche distante est mise à jour)
+# fmi de la référence, extrait sans toucher au clone (fetch du seul commit, sans branche)
 W=$SORTIE/fmi
 mkdir -p "$W"
-git -C "$C" fetch -q origin p4/b0-base-lisse
+git -C "$C" fetch -q origin "$REF"
 git -C "$C" archive "$REF" notebooks src | tar -x -C "$W"
 cd "$W/notebooks/francois/super_resolution"
 export PYTHONPATH=.:..:$W/src
