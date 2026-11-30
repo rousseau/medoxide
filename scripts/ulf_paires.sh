@@ -7,8 +7,9 @@
 #     lance rtx|pgx oxide/medoxide -b <branche> --vers garage:<bucket>/calculs -- \
 #         'bash scripts/ulf_paires.sh garage:<bucket>/<dossier des paires> [cuda|wgpu|cpu] [graines...]'
 #
-# Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). Sur la RTX 2080 Ti (11 Go), une paire 3D de
-# 115 × 115 × 22 manque de mémoire GPU dans l'estimation jointe (2026-11-30) : PGX ; une paire 2D y passe (≈ 40 s).
+# Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). RTX 2080 Ti (11 Go), 2026-11-30 : 115 × 115 × 22
+# en 80 s, 115 × 115 × 45 en 150 s, 2D en 40 s ; 230 × 115 × 45 (lecture suréchantillonnée) manque de mémoire GPU. La PGX
+# (GB10) est environ dix fois plus lente pour ce calcul.
 set -euo pipefail
 SOURCE=${1:?dossier Garage des paires}
 DISPOSITIF=${2:-cuda}
