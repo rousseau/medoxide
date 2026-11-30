@@ -403,3 +403,98 @@ fn g3_comme_fmi_sur_les_cas_de_p1() {
     }
     assert!(echecs.is_empty(), "au-dessus des seuils : {echecs:#?}");
 }
+
+/// Critère G4.1 (docs/ULF.md) : depuis l'état de la première itération HQS de la référence (sensibilités mises à jour
+/// de `hqs_0`, z = init · masque, α), 6 itérations du gradient conjugué sur (masque · normal · masque + α) u =
+/// masque · second membre + α z : ≤ 1e-4 de `u_cg`. Rapportés aussi : second membre et opérateur normal appliqué à
+/// `u_test` (diagnostic, sans seuil propre).
+#[test]
+fn g4_gradient_conjugue_comme_fmi() {
+    use medoxide_ulf::multiplan::{gradient_conjugue, normal, second_membre, PlanSr};
+    use medoxide_ulf::poids::{poids_zone, PonderationK};
+
+    let Ok(dossier) = std::env::var("MEDOXIDE_ULF_SR_CAS") else {
+        eprintln!("MEDOXIDE_ULF_SR_CAS non défini : test ignoré");
+        return;
+    };
+    let (device, nom_disp) = dispositif();
+    let mut fichiers: Vec<_> = std::fs::read_dir(&dossier)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "h5"))
+        .collect();
+    fichiers.sort();
+    let mut echecs = Vec::new();
+    for chemin in &fichiers {
+        let f = hdf5::File::open(chemin).unwrap();
+        let ext = f.attr("ext").unwrap().read_scalar::<i64>().unwrap() as usize;
+        let plancher = f.attr("plancher").unwrap().read_scalar::<f64>().unwrap();
+        let n_cg = f.attr("n_cg").unwrap().read_scalar::<i64>().unwrap() as usize;
+        println!(
+            "== {} ({nom_disp})",
+            Path::new(chemin).file_name().unwrap().to_string_lossy()
+        );
+        let h = f.group("hqs_0").unwrap();
+        let alpha = h.attr("alpha").unwrap().read_scalar::<f64>().unwrap();
+        let init = reel(&f, "init");
+        let dims_ref = [init.dim().0, init.dim().1, init.dim().2];
+        let masque = tenseur(&reel(&f, "masque"), &device);
+        let z = tenseur(&init, &device) * masque.clone();
+        let plans: Vec<PlanSr> = ["yz", "xy", "zx"]
+            .iter()
+            .map(|plan| {
+                let g = f.group(&format!("plans/{plan}")).unwrap();
+                let rec = recalage(&g);
+                let axe: i64 = g.attr("axe_repli").unwrap().read_scalar().unwrap();
+                let repli = (axe >= 0).then_some((axe as usize, ext));
+                let op = OperateurSr::new(
+                    [230, 230, 230],
+                    &vecteur(&g, "temps"),
+                    tenseur(&reel(&g, "b0_hr"), &device),
+                    tenseur(&reel(&g, "acq"), &device),
+                    &device,
+                    DType::F32,
+                )
+                .avec_sensibilites(
+                    complexe(&cplx(&h, &format!("e_reg_{plan}")), &device),
+                    complexe(&cplx(&h, &format!("e_inv_{plan}")), &device),
+                );
+                let w = poids_zone(&rec, [115, 115, 45], [2.0, 2.0, 230.0 / 45.0], plancher);
+                PlanSr {
+                    r: Reechantillonneur::new(&rec, dims_ref, [230, 230, 230], repli, &device, DType::F32),
+                    op,
+                    k: Some(PonderationK::new(&w, [115, 115, 45], &device, DType::F32)),
+                    poids: g.attr("poids").unwrap().read_scalar::<f64>().unwrap(),
+                    y: [
+                        complexe(&cplx(&g, "k_reg"), &device),
+                        complexe(&cplx(&g, "k_inv"), &device),
+                    ],
+                }
+            })
+            .collect();
+        let b = second_membre(&plans) * masque.clone();
+        println!("  second membre : {:.2e}", ecart_r(&b, &reel(&h, "second_membre")));
+        let u_test = tenseur(&reel(&f, "u_test"), &device);
+        let nt = normal(&plans, &(u_test * masque.clone())) * masque.clone();
+        println!(
+            "  opérateur normal (u_test) : {:.2e}",
+            ecart_r(&nt, &reel(&h, "normal_test"))
+        );
+        let t0 = Instant::now();
+        let u = gradient_conjugue(
+            |v| normal(&plans, &(v.clone() * masque.clone())) * masque.clone() + v.clone() * alpha,
+            &(b + z.clone() * alpha),
+            &z,
+            n_cg,
+        );
+        let e = ecart_r(&u, &reel(&h, "u_cg"));
+        println!(
+            "  gradient conjugué ({n_cg} itérations, {:.1} s) : {e:.2e}",
+            t0.elapsed().as_secs_f64()
+        );
+        if e.partial_cmp(&1e-4) != Some(std::cmp::Ordering::Less) && e != 1e-4 {
+            echecs.push(format!("{} : {e:.2e}", chemin.display()));
+        }
+    }
+    assert!(echecs.is_empty(), "au-dessus de 1e-4 : {echecs:#?}");
+}

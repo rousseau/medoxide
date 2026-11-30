@@ -1302,3 +1302,11 @@ petit.
 soit 1e-4 ; gains globaux inchangés (1e-5 absolu, tenus à 6e-8).
 **Décision (2026-11-30, François) : amendement accepté.** G3.1 amendé tenu sur les deux sujets (≤ 2,5e-5 ≤ 1e-4).
 **G3 est tenu** (G3.0 à G3.3).
+
+## G4 : PnP-HQS, résultats (2026-11-30, en cours)
+
+**G4.1 tenu** (`multiplan.rs` : `PlanSr`, second membre, opérateur normal, gradient conjugué ; `tests/multiplan.rs` :
+solution exacte en k itérations sur un opérateur diagonal à k valeurs propres ; `tests/sr_cas.rs`,
+`g4_gradient_conjugue_comme_fmi`, Metal) : depuis l'état de la première itération HQS de la référence, 6 itérations
+du gradient conjugué à 3,8e-6 (sub000) et 4,8e-6 (subB) de `u_cg` (seuil 1e-4). Diagnostics : second membre 6,4e-6 /
+7,1e-6, opérateur normal appliqué au bruit blanc `u_test` 1,3e-5 / 1,3e-5. Durée des 6 itérations sur Metal : 150–160 s.

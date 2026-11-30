@@ -3,7 +3,8 @@
 //! docs/ULF.md (P4). Estimation jointe B0 + image (P4 bis) : INR à grille de hachage ([`inr`]), pertes et coupure du graphe ([`pertes`]), démarrage à chaud et boucle jointe ([`jointe`]). Entrées depuis une paire de fichiers ISMRMRD (P6) : [`entrees`].
 //! Étape 2, super-résolution multi-plans (G2 à G5) : rééchantillonnage R_p ([`reechantillonnage`]), modèle direct A_{p,a} ([`operateur_sr`]), flou et
 //! interpolation séparables ([`separable`]), pondération de l'attache ([`poids`]),
-//! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]).
+//! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
+//! modèle multi-plans et gradient conjugué ([`multiplan`]).
 
 pub mod cpr;
 pub mod entrees;
@@ -11,6 +12,7 @@ pub mod initialisation;
 pub mod inr;
 pub mod jointe;
 pub mod methode_b;
+pub mod multiplan;
 pub mod operateur;
 pub mod operateur_sr;
 pub mod pertes;
