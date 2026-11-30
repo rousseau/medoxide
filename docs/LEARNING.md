@@ -1691,3 +1691,16 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 ---
 
 *(à compléter à la prochaine étape)*
+
+## 2026-11-30 — `scatter` pour l'adjoint d'une interpolation, et une référence moins reproductible que son seuil
+
+- **Quoi.** L'adjoint d'une interpolation trilinéaire (`reechantillonnage.rs`) : le direct lit huit voisins par `gather`
+  et les pondère ; l'adjoint redistribue chaque valeur sur les mêmes huit voisins par `scatter(0, indices, valeurs,
+  IndexingUpdateOp::Add)`. Plusieurs points natifs tombent sur le même voisin : les additions se font dans un ordre
+  quelconque sur GPU (résultat non déterministe au dernier bit, comme l'adjoint de `grid_sample` dans PyTorch).
+- **Mesurer une durée sur GPU.** Burn évalue paresseusement : lire un seul élément de la sortie peut ne pas forcer tout
+  le calcul. Dans `tests/sr_cas.rs`, on lit la somme de la sortie.
+- **Un seuil plus fin que la référence.** R_p s'écartait de fmi de 2e-5 pour un seuil de 1e-5. Avant de toucher au code,
+  refaire le calcul de fmi autrement (PyTorch sur CPU, coordonnées en `f32` puis en `f64`) a montré que la référence
+  elle-même ne se reproduit pas à mieux que 1,7e-5 entre CPU et CUDA sur un vecteur de bruit blanc, et que Rust est
+  exactement le calcul de fmi en coordonnées `f64`. Le seuil se règle sur la dispersion de la référence, pas l'inverse.

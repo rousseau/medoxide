@@ -1221,3 +1221,43 @@ Hors de ces critères : la validation de la méthode elle-même (géométrie aux
    n'est pas réglée) ; `burn-store` ajouté à `medoxide-ulf`.
 4. **Enveloppes des critères G4.3 et G4.4** : trois ré-exécutions de la référence et deux sans a priori sur la RTX, soit
    environ 2 h 30 de calcul (deux sujets, 15 min par exécution), lancées par `scripts/cas_sr.py`.
+
+## G2 : R_p et A_{p,a}, résultats (2026-11-30, en cours)
+
+Code : `reechantillonnage.rs` (R_p, `Reechantillonneur`) et `operateur_sr.rs` (A_{p,a}, `OperateurSr`). Deux écarts à la
+conception, sans effet sur les critères :
+- **R_p** garde, par point natif, l'indice aplati du coin inférieur et deux poids par axe (bas, haut), mis à zéro quand
+  le voisin sort du volume ; les huit coins s'en déduisent par décalage (environ 28 octets par point au lieu de 64 pour
+  huit indices et huit poids). Les coordonnées sont calculées en `f64`.
+- **A_{p,a}** contracte d'abord x (la seule ligne kxᵢ de la DFT par échantillon), puis y et z restreintes aux fréquences
+  mesurées : environ 3 × 10⁹ opérations complexes par application, et non 2 × 10¹¹ (estimation de la conception, qui
+  contractait y et z d'abord).
+
+**Tests synthétiques** (`tests/reechantillonnage.rs`, `tests/operateur_sr.rs`) : contre des mises en œuvre naïves en
+`f64` (boucles), avec rotation, déformation de lecture, repliement, sensibilités, grilles paires et impaires, paquets
+incomplets : `f64` ≤ 9e-16, `f32` ≤ 1,7e-7 (CPU et Metal) ; produit scalaire, rapporté à ‖A u‖ ‖y‖ (Cauchy-Schwarz :
+⟨A u, y⟩ peut être presque nul pour des vecteurs aléatoires), ≤ 5e-17 en `f64`, ≤ 2e-8 en `f32`.
+
+**Cas de fmi, sub000, trois plans, Metal** (`tests/sr_cas.rs`, cas `1130-144807-medoxide-sr-cas`) :
+
+| plan | R direct | R adjoint | R produit scalaire | A direct | A adjoint | A produit scalaire | durée A (direct / adjoint) |
+|---|---|---|---|---|---|---|---|
+| yz | 1,53e-5 | 1,54e-5 | 4,7e-12 | 2,0e-6 | 2,4e-6 | 1,1e-10 | 3,6 s / 3,4 s |
+| xy | 2,07e-5 | 2,07e-5 | 1,7e-11 | 2,2e-6 | 2,3e-6 | 1,2e-10 | 3,3 s / 3,5 s |
+| zx | 2,07e-5 | 2,07e-5 | 1,2e-11 | 2,0e-6 | 2,3e-6 | 1,6e-10 | 2,7 s / 3,0 s |
+
+- **A_{p,a} : critère G2.2 tenu** sur sub000 (subB à faire quand les cas seront rapatriés).
+- **R_p : critère G2.1 non tenu tel qu'écrit** (1,5–2,1e-5 pour un seuil de 1e-5). Cause établie avant toute
+  correction, en refaisant le calcul de fmi en PyTorch sur CPU à partir du même cas :
+  - avec les coordonnées en `f64` (celles de Rust), PyTorch s'écarte de la référence de 1,53e-5 / 2,07e-5 / 2,07e-5 :
+    les valeurs de Rust, aux trois chiffres près ;
+  - avec les coordonnées en `f32` (le calcul de fmi lui-même, mais sur CPU), il s'en écarte de 1,25e-5 / 1,67e-5 /
+    1,57e-5 : la référence n'est pas reproductible entre CPU et CUDA à mieux que 1,7e-5 sur ce vecteur de test.
+  Le vecteur `u_test` est un bruit blanc (variation de toute son amplitude d'un voxel au voisin) : un écart de position
+  d'arrondi `f32` (environ 1e-5 voxel aux coordonnées utiles) y donne un écart relatif du même ordre.
+  **Amendement proposé** : seuil de R_p (direct et adjoint) porté à 3 fois l'écart CPU–CUDA de la référence mesuré
+  ci-dessus, soit 5e-5 ; produit scalaire inchangé (≤ 1e-5, tenu à 2e-11).
+- **Durées, critère G2.3 (Metal)** : R_p de l'ordre de la milliseconde ; A_{p,a} 2,7–3,6 s par application (les deux
+  acquisitions). Itération HQS estimée sans le débruiteur : 6 pas de gradient conjugué × 3 plans × (direct + adjoint),
+  plus le second membre et la mise à jour des sensibilités, environ 150 s, sous la limite de 300 s (4 × 75 s). Mesure
+  sur la RTX à faire quand le calcul des enveloppes l'aura libérée.
