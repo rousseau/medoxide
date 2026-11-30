@@ -1225,6 +1225,68 @@ Hors de ces critères : la validation de la méthode elle-même (géométrie aux
 4. **Enveloppes des critères G4.3 et G4.4** : trois ré-exécutions de la référence et deux sans a priori sur la RTX, soit
    environ 2 h 30 de calcul (deux sujets, 15 min par exécution), lancées par `scripts/cas_sr.py`.
 
+### G5 : règle détaillée (proposée le 2026-11-30, à valider avant le code)
+
+But : `medoxide-ulf` reconstruit à 1 mm depuis les six fichiers ISMRMRD d'un sujet, un fichier de recalage et
+(optionnellement) les poids de l'a priori, par une API que spinloop appelle sans passer par les fichiers de test.
+
+**Ce qui reste à porter** (le reste est en place depuis G2 à G4) :
+- **Modèle de bruit** (`utils_denoise.estimate_noise_profile`, `NoiseModel.from_data`, `estimate_sigma`) : profil le
+  long de la lecture estimé sur la paire **non fenêtrée** (fond = complément du support de l'objet, érodé par un cube
+  3 × 3 × 3 ; par coupe de lecture ayant au moins 200 voxels de fond, 1,4826 × MAD des parties réelles et imaginaires
+  des deux images ; médiane de `torch.median`, soit la valeur inférieure des deux du milieu pour un nombre pair ;
+  coupes manquantes remplies par la plus proche, la plus basse en cas d'égalité ; lissage gaussien σ = 3, rayon 9,
+  bords répétés). σ_p : moyenne quadratique, sur le masque de l'objet (0,2 × max de l'image moyenne non corrigée), du
+  profil estimé cette fois sur la paire **fenêtrée** (c'est ce que fait `Context.sigma`). Lignes acquises :
+  k-space brut non nul pour au moins une position de lecture ; acq = lignes × fenêtre de lecture.
+- **Échelles du problème** : σ_ref = σ_yz, w_p = σ_ref / σ_p, σ_y = σ_ref / √moyenne(acq_yz²),
+  σ_HR = σ_ref / √2 · ρ / √3. ρ (`sr1mm_sim.sigma_hr_ratio`, rapport des écarts-types du bruit après et avant
+  zéro-remplissage à 1 mm, au centre de la lecture) est tiré par fmi de quatre réalisations du bruit ; Rust en calcule
+  l'espérance exacte (variance du bruit filtré par le profil, la fenêtre et le zéro-remplissage, séparable entre la
+  lecture et les phases) : déterministe, et sans générateur aléatoire à reproduire.
+- **Assemblage des plans** depuis `Entrees` (P6) et la sortie de l'étape 1 (b0, u) : b0 à 1 mm (`interpoler`),
+  sensibilités initiales (G3.0), profil de lecture, K_p (plancher 0,1), R_p depuis le recalage (grille étendue à 320
+  du côté inférieur), initialisation (G3.3), support. `Entrees` garde en plus le k-space non fenêtré et la fenêtre.
+- **Fichier de recalage** : HDF5 (dépendance déjà là), un groupe par plan (`yz`, `xy`, `zx`) avec `m` (3 × 3), `t` (3,
+  mm) et, s'il y a une déformation de lecture, `deformation` (coefficients dans l'ordre de `exposants_deformation`) ;
+  attribut `source_sha256` du fichier de fmi. Écrit une fois par `scripts/recalage_h5.py` depuis le `.pt` de fmi
+  (`registration_fine.pt`, `registration_warp.pt`), en attendant le portage du recalage.
+
+**API publique** (module `sr`) :
+- `PlanEntree { nom, entrees: Entrees, b0_hz: Array3<f64>, u: Array3<Complex64>, recalage: Recalage }` ;
+- `ReglagesSr { hqs: ReglagesHqs, extension: usize (320), plancher_poids: f64 (0,1), alphas: Vec<f64> ([1, 0,5]) }`,
+  `Default` = réglages de P1 ;
+- `reconstruire(plans: Vec<PlanEntree>, a_priori: Option<&Drunet>, reglages, device, suivi: FnMut(&Iteration))
+  -> Result<ResultatSr, ErreurSr>` ; `ResultatSr { volumes: Vec<(f64, Array3<f32>)>, pas_mm: [1; 3],
+  ecarts: Vec<(String, f64)>, gains: Vec<f64>, sigma_hr, sigma_y, durees }` ;
+- `lire_recalage(chemin) -> Result<BTreeMap<String, Recalage>, ErreurSr>`.
+Aucune lecture de fichier dans `reconstruire` : spinloop lui passe ses propres `Entrees` (depuis ses acquisitions,
+`depuis_acquisitions`) et la sortie de l'étape 1 qu'il a calculée.
+
+**Exemple `ulf_sr`** : `<dossier des six fichiers ISMRMRD> <recalage.h5> <sortie>` `[--etape1 <dossier des sorties de
+ulf_paire>] [--sans-a-priori] [--dispositif …]` ; sans `--etape1`, l'étape 1 est calculée (méthode B puis jointe).
+Sorties : NIfTI à 1 mm pour α = 1 et 0,5, tableau des écarts aux données par plan, gains, σ et durées.
+
+**Critères** (remplacent G5.1 à G5.3 de la conception ; seuils relatifs L2) :
+1. **Modèle de bruit**, deux sujets, trois plans, contre fmi (`NoiseModel.from_data`, `Context.sigma`) : profil
+   ≤ 1e-6 ; σ_p ≤ 1e-6 ; lignes acquises identiques. ρ : l'espérance de Rust dans ± 3 erreurs-types de la moyenne de
+   200 tirages de l'estimateur de fmi (et l'écart-type de l'estimateur à quatre tirages rapporté, puisque la référence
+   en a utilisé un). σ_y et w_p ≤ 1e-6.
+2. **Assemblage seul** : depuis les fichiers ISMRMRD, l'étape 1 de P1 et le fichier de recalage, les états de départ des
+   cas de G4 (init, sensibilités initiales, profil, K_p, w_p, σ_HR, σ_y) aux seuils de G3 (1e-5 ; σ_HR selon 1). Isole
+   la lecture et l'assemblage de l'étape 1 et du HQS.
+3. **Chaîne complète** : l'étape 1 de Rust (`ulf_paire`, graine fixée) est calculée une fois par plan ; la même sortie
+   alimente fmi (`p1_etape2.py --p1 <sorties de Rust>`, une exécution par sujet sur la RTX, environ 1 h) et `ulf_sr`.
+   Critère : celui de G4.4 tel qu'il aura été tranché, avec fmi nourri par l'étape 1 de Rust pour référence. Ceci
+   remplace « l'enveloppe de G4.4 élargie de l'écart dû à l'étape 1 » : la comparaison directe isole le portage de
+   l'étape 2, et l'écart dû à l'étape 1 est rapporté à part (écarts aux données des deux références), sans seuil.
+   Un passage de `ulf_sr` sans `--etape1` vérifie en plus que la chaîne tourne d'un bout à l'autre (écarts aux données
+   rapportés).
+4. **Plates-formes** : tests unitaires (modèle de bruit synthétique contre une version naïve, lecture du recalage,
+   `reconstruire` sur un petit cas synthétique avec les poids gris ou aléatoires) sur macOS arm64 et Linux x86_64 ;
+   critère 3 sur Metal et sur la RTX (CUDA), ce qui suppose d'avoir corrigé l'échec mémoire de G4.1 sur 11 Go ; durées
+   rapportées.
+
 ## G2 : R_p et A_{p,a}, résultats (2026-11-30, en cours)
 
 Code : `reechantillonnage.rs` (R_p, `Reechantillonneur`) et `operateur_sr.rs` (A_{p,a}, `OperateurSr`). Deux écarts à la
