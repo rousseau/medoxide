@@ -1335,3 +1335,28 @@ priori) ou 1e-6 (sans). Conséquences :
   la référence ; écart aux données de chaque plan à ± 0,5 % de la référence (inchangé). Coût : environ 1 h sur la RTX
   (deux sujets, deux exécutions).
   **Décision (2026-11-30, François) : amendement accepté.**
+
+**G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
+(R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
+application directe ou adjointe (Metal : 2,7–3,6 s).
+
+**G4.1 sur la RTX : échec d'exécution, à reprendre.** Le test du gradient conjugué, lancé après ceux de G2 et G3 dans
+le même processus, s'arrête sur une erreur du GPU (« The bytes were never written », allocation en échec, probablement
+la mémoire de 11 Go) ; les écarts ne sont pas en cause (G4.1 tient sur Metal). À relancer seul sur la RTX, et à
+corriger avant G4.3 si la mémoire manque encore.
+
+**G4.2 tenu** (`drunet.rs` : `Drunet`, `debruiter_volume` ; `tests/drunet.rs` ; `tests/sr_cas.rs`,
+`g4_drunet_comme_deepinv`, Metal), seuil 1e-4 :
+
+| | sub000 | subB |
+|---|---|---|
+| lot de 8 coupes 232 × 320, poids affinés | 3,91e-7 | 3,75e-7 |
+| lot de 8 coupes, poids gris de deepinv | 3,95e-7 | 3,77e-7 |
+| débruitage 2,5D de max(u_cg, 0), poids affinés | 2,38e-7 | 2,29e-7 |
+
+Durées sur Metal : 9–10 s par lot de 8 coupes, 770–790 s pour un débruitage 2,5D (780 coupes) ; c'est l'étape la plus
+lente de l'itération HQS sur le Mac. Un écart à la conception : les poids ne sont pas convertis en Burnpack mais en
+safetensors (`scripts/drunet_poids.py`, conversion déterministe), lus directement par `burn-store` avec renommage des
+tenseurs ; le lecteur PyTorch de `burn-store` 0.22 refuse les archives des versions récentes de PyTorch (le fichier
+affiné de P1), alors qu'il lit l'ancien fichier gris. Le code vérifie l'empreinte du fichier converti
+(`SHA256_A_PRIORI`, source `1d8e575a…` gardée dans les métadonnées).

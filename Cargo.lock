@@ -4070,11 +4070,13 @@ name = "medoxide-ulf"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "burn-store",
  "hdf5-metno",
  "medoxide-ismrmrd",
  "ndarray 0.17.2",
  "rayon",
  "rustfft",
+ "sha2 0.11.0",
 ]
 
 [[package]]

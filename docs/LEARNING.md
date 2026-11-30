@@ -1714,3 +1714,20 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 - **Pourquoi.** Pas de convolution 3D ni de FFT à écrire : trois produits matriciels par volume, sur n'importe quel
   dispositif, et un test facile contre une boucle naïve.
 - **Où.** `separable.rs`, `poids.rs`, `initialisation.rs`, `sensibilites.rs`.
+
+## 2026-11-30 — Un réseau écrit à la main en Burn et des poids PyTorch renommés
+
+- **Quoi.** Le DRUNet (`drunet.rs`) est écrit à la main, sans générateur : chaque brique est une structure
+  `#[derive(Module)]` (`BlocResiduel`, `Descente`, `Montee`, `Drunet`) dont les champs sont des couches de `burn::nn`
+  (`Conv2d`, `ConvTranspose2d`) ou des `Vec` de briques. Le dérivé `Module` donne à chaque tenseur de poids un chemin
+  fait des noms de champs et des indices des `Vec` (`bas1.blocs.2.conv1.weight`).
+- **Charger des poids de PyTorch.** `burn-store` lit un `state_dict` (fichier PyTorch ou safetensors) et range chaque
+  tenseur à son chemin ; `with_key_remapping(regex, remplacement)` traduit les noms de deepinv (`m_down1.2.res.0.weight`)
+  en chemins du module. Une expression rationnelle ne fait pas d'arithmétique : les blocs montants, aux indices 1 à 4
+  dans PyTorch et 0 à 3 dans le `Vec`, ont une règle par indice. Le résultat du chargement (`ApplyResult`) liste les
+  tenseurs manquants et inutilisés : on exige les deux listes vides. Convolutions : même disposition des poids que
+  PyTorch, aucune transposition.
+- **Piège.** Le lecteur PyTorch de `burn-store` 0.22 (crate `zip` 9) refuse les archives écrites par un PyTorch
+  récent ; un script (`scripts/drunet_poids.py`) convertit une fois en safetensors, de façon déterministe (même
+  empreinte à chaque conversion), et c'est l'empreinte du fichier converti que le code vérifie.
+- **Où.** `crates/medoxide-ulf/src/drunet.rs`, `tests/drunet.rs`, `tests/sr_cas.rs` (`g4_drunet_comme_deepinv`).

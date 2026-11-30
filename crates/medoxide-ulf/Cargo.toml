@@ -12,6 +12,9 @@ ndarray = { workspace = true }
 rayon = { workspace = true }
 # INR (grille de hachage + MLP) et pertes de l'estimation jointe, avec gradients ; `flex` : backend CPU (tests, f64).
 burn = { workspace = true, features = ["autodiff", "optim", "flex"] }
+# Poids du DRUNet (state_dict PyTorch lu directement) et leur empreinte.
+burn-store = { workspace = true }
+sha2 = { workspace = true }
 # Lecture des paires d'acquisitions (P6, `entrees`).
 medoxide-ismrmrd = { path = "../medoxide-ismrmrd" }
 

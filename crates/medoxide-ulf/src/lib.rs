@@ -7,6 +7,7 @@
 //! modèle multi-plans et gradient conjugué ([`multiplan`]).
 
 pub mod cpr;
+pub mod drunet;
 pub mod entrees;
 pub mod initialisation;
 pub mod inr;

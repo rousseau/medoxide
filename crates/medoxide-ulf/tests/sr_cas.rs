@@ -6,6 +6,9 @@
 //!    adjoint ≤ 1e-5 ; produit scalaire ≤ 1e-5 ;
 //! 3. durées d'une application directe et adjointe de R_p et de A_{p,a}, rapportées (après une application à blanc).
 //!
+//! Plus G3 (`g3_…`), G4.1 (`g4_gradient_conjugue_…`) et G4.2 (`g4_drunet_comme_deepinv`, poids donnés par
+//! `MEDOXIDE_ULF_A_PRIORI` et `MEDOXIDE_ULF_DRUNET_GRIS`, fichiers convertis par `scripts/drunet_poids.py`).
+//!
 //! En `f32` sur CUDA si `MEDOXIDE_ULF_CUDA` (feature `cuda`), sinon sur wgpu si `MEDOXIDE_ULF_GPU`, sinon sur CPU.
 
 use std::path::Path;
@@ -497,4 +500,80 @@ fn g4_gradient_conjugue_comme_fmi() {
         }
     }
     assert!(echecs.is_empty(), "au-dessus de 1e-4 : {echecs:#?}");
+}
+
+/// G4.2 : DRUNet contre deepinv sur le lot de coupes du cas (poids affinés si `MEDOXIDE_ULF_A_PRIORI`, poids gris si
+/// `MEDOXIDE_ULF_DRUNET_GRIS`) ; débruitage 2,5D de max(u_cg, 0) de la première itération HQS (poids affinés) contre
+/// `hqs_0/z`. Seuil 1e-4 relatif.
+#[test]
+fn g4_drunet_comme_deepinv() {
+    use medoxide_ulf::drunet::{debruiter_volume, Drunet, SHA256_GRIS};
+    use ndarray::Ix4;
+
+    const SEUIL_DRUNET: f64 = 1e-4;
+    let Ok(dossier) = std::env::var("MEDOXIDE_ULF_SR_CAS") else {
+        eprintln!("MEDOXIDE_ULF_SR_CAS non défini : test ignoré");
+        return;
+    };
+    let (device, nom_disp) = dispositif();
+    let mut modeles = Vec::new();
+    match Drunet::a_priori(&device) {
+        Ok(m) => modeles.push(("sortie_a_priori", m)),
+        Err(e) => eprintln!("a priori : {e} (ignoré)"),
+    }
+    if let Ok(chemin) = std::env::var("MEDOXIDE_ULF_DRUNET_GRIS") {
+        modeles.push((
+            "sortie_gris",
+            Drunet::charger(Path::new(&chemin), Some(SHA256_GRIS), &device).unwrap(),
+        ));
+    }
+    let mut fichiers: Vec<_> = std::fs::read_dir(&dossier)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "h5"))
+        .collect();
+    fichiers.sort();
+    let mut echecs = Vec::new();
+    for chemin in &fichiers {
+        let f = hdf5::File::open(chemin).unwrap();
+        let nom = Path::new(chemin).file_name().unwrap().to_string_lossy().to_string();
+        println!("== {nom} ({nom_disp})");
+        let d = f.group("drunet").unwrap();
+        let sigma = d.attr("sigma").unwrap().read_scalar::<f64>().unwrap();
+        let lire4 = |n: &str| d.dataset(n).unwrap().read::<f32, Ix4>().unwrap();
+        let entree = lire4("entree");
+        let dims = entree.dim();
+        let dims = [dims.0, dims.1, dims.2, dims.3];
+        let x = Tensor::<4>::from_data(
+            TensorData::new(entree.iter().copied().collect::<Vec<_>>(), dims),
+            (&device, DType::F32),
+        );
+        for (sortie, modele) in &modeles {
+            let t0 = Instant::now();
+            let y = modele.forward(x.clone(), sigma);
+            let v: Vec<f64> = y.try_into_data_dtype(DType::F64).unwrap().try_to_vec::<f64>().unwrap();
+            let duree = t0.elapsed().as_secs_f64();
+            let r = lire4(sortie);
+            let num: f64 = v.iter().zip(r.iter()).map(|(a, b)| (a - *b as f64).powi(2)).sum();
+            let den: f64 = r.iter().map(|b| (*b as f64).powi(2)).sum();
+            let e = (num / den).sqrt();
+            println!("  DRUNet {sortie} (lot {dims:?}) : {e:.2e} ({duree:.2} s)");
+            if e > SEUIL_DRUNET {
+                echecs.push(format!("{nom} {sortie} : {e:.2e}"));
+            }
+        }
+        if let Some((_, modele)) = modeles.iter().find(|(s, _)| *s == "sortie_a_priori") {
+            let h = f.group("hqs_0").unwrap();
+            let sigma_k = h.attr("sigma_k").unwrap().read_scalar::<f64>().unwrap();
+            let u = tenseur(&reel(&h, "u_cg"), &device).clamp_min(0.0);
+            let t0 = Instant::now();
+            let z = debruiter_volume(modele, &u, sigma_k, &[0, 1, 2]);
+            let e = ecart_r(&z, &reel(&h, "z"));
+            println!("  débruitage 2,5D : {e:.2e} ({:.1} s)", t0.elapsed().as_secs_f64());
+            if e > SEUIL_DRUNET {
+                echecs.push(format!("{nom} 2,5D : {e:.2e}"));
+            }
+        }
+    }
+    assert!(echecs.is_empty(), "G4.2 : {echecs:?}");
 }
