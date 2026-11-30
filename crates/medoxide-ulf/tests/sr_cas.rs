@@ -22,6 +22,9 @@ use rustfft::num_complex::Complex32;
 const SEUIL: f64 = 1e-5;
 /// Seuil de R_p direct et adjoint, amendé le 2026-11-30 (docs/ULF.md, G2) : 3 fois l'écart CPU–CUDA de la référence.
 const SEUIL_R: f64 = 5e-5;
+/// Seuil des sensibilités mises à jour (G3.1), amendé le 2026-11-30 (docs/ULF.md) : 3 fois l'écart CPU–CUDA de la
+/// référence.
+const SEUIL_SENS: f64 = 1e-4;
 
 fn dispositif() -> (Device, &'static str) {
     #[cfg(feature = "cuda")]
@@ -244,7 +247,8 @@ fn vecteur(g: &hdf5::Group, nom: &str) -> Vec<f64> {
 
 /// Critères G3.0 à G3.3 (docs/ULF.md) sur les cas de fmi : profil de lecture et sensibilités initiales (G3.0), poids de
 /// zone et K (G3.2), initialisation et support (G3.3), puis une mise à jour des sensibilités et des gains globaux depuis
-/// l'état de départ de la référence (G3.1). Seuils : 1e-5 relatif (W : 1e-6 ; gains : 1e-5 absolu ; support : exact).
+/// l'état de départ de la référence (G3.1). Seuils : 1e-5 relatif (W : 1e-6 ; gains : 1e-5 absolu ; support : exact ;
+/// sensibilités mises à jour : 1e-4, amendé le 2026-11-30).
 #[test]
 fn g3_comme_fmi_sur_les_cas_de_p1() {
     use medoxide_ulf::initialisation::{support, vers_reference, zero_remplissage};
@@ -394,7 +398,7 @@ fn g3_comme_fmi_sur_les_cas_de_p1() {
             let c = op.sensibilites().unwrap();
             let e = ecart_c(&c[0], &cplx(&h, &format!("e_reg_{plan}")))
                 .max(ecart_c(&c[1], &cplx(&h, &format!("e_inv_{plan}"))));
-            verifier(format!("{plan} sensibilités mises à jour"), e, SEUIL);
+            verifier(format!("{plan} sensibilités mises à jour"), e, SEUIL_SENS);
         }
     }
     assert!(echecs.is_empty(), "au-dessus des seuils : {echecs:#?}");

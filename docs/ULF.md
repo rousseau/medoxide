@@ -1269,7 +1269,7 @@ incomplets : `f64` ≤ 9e-16, `f32` ≤ 1,7e-7 (CPU et Metal) ; produit scalaire
   plus le second membre et la mise à jour des sensibilités, environ 150 s, sous la limite de 300 s (4 × 75 s). Mesure
   sur la RTX à faire quand le calcul des enveloppes l'aura libérée.
 
-## G3 : sensibilités, poids, initialisation, résultats (2026-11-30, en cours)
+## G3 : sensibilités, poids, initialisation, résultats (2026-11-30)
 
 Code : `separable.rs` (flou gaussien et interpolation linéaire séparables, TF 3D centrée, par produits matriciels le
 long de chaque axe), `poids.rs` (W, K), `sensibilites.rs` (sensibilités initiales, profil de lecture, mise à jour,
@@ -1300,3 +1300,5 @@ dessous, deux au-dessus, de 15 % au plus). Les phases y passent par l'angle d'un
 petit.
 **Amendement proposé** : seuil des sensibilités mises à jour porté à 3 fois la dispersion CPU–CUDA de la référence,
 soit 1e-4 ; gains globaux inchangés (1e-5 absolu, tenus à 6e-8).
+**Décision (2026-11-30, François) : amendement accepté.** G3.1 amendé tenu sur les deux sujets (≤ 2,5e-5 ≤ 1e-4).
+**G3 est tenu** (G3.0 à G3.3).
