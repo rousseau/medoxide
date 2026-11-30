@@ -122,29 +122,42 @@ pub fn appliquer_profil(c: &[Complexe<3>; 2], profil: &[f64]) -> [Complexe<3>; 2
     [c[0].mul_reel(&p), c[1].mul_reel(&p)]
 }
 
-/// Gains globaux des plans (moindres carrés de A v contre y, bornés à 1e-3, normalisés à une moyenne géométrique de 1),
-/// appliqués aux sensibilités de chaque opérateur ; `v` : R_p u de chaque plan. Retourne les gains appliqués.
-pub fn gains_globaux(ops: &mut [OperateurSr], v: &[Tensor<3>], y: &[[Complexe<3>; 2]]) -> Vec<f64> {
+/// Échelle de moindres carrés d'un plan : Re⟨A v, y⟩ / ‖A v‖², bornée à 1e-3 (`v` : R_p u).
+pub fn echelle_plan(op: &OperateurSr, v: &Tensor<3>, y: &[Complexe<3>; 2]) -> f64 {
     let somme = |t: Tensor<3>| t.sum().into_scalar::<f64>();
+    let pred = op.direct_reel(v);
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for a in 0..2 {
+        num += somme(pred[a].re.clone() * y[a].re.clone() + pred[a].im.clone() * y[a].im.clone());
+        den += somme(pred[a].norme2());
+    }
+    (num / den).max(1e-3)
+}
+
+/// Échelles normalisées à une moyenne géométrique de 1.
+pub fn normaliser_echelles(echelles: &[f64]) -> Vec<f64> {
+    let g = (echelles.iter().map(|s| s.ln()).sum::<f64>() / echelles.len() as f64).exp();
+    echelles.iter().map(|s| s / g).collect()
+}
+
+/// Multiplie les sensibilités d'un opérateur par `f`.
+pub fn mettre_a_l_echelle(op: &mut OperateurSr, f: f64) {
+    let c = op.sensibilites().expect("sensibilités").clone();
+    op.fixer_sensibilites(c.map(|z| Complexe::new(z.re * f, z.im * f)));
+}
+
+/// Gains globaux des plans ([`echelle_plan`], normalisés par [`normaliser_echelles`]), appliqués aux sensibilités de
+/// chaque opérateur ; `v` : R_p u de chaque plan. Retourne les gains appliqués.
+pub fn gains_globaux(ops: &mut [OperateurSr], v: &[Tensor<3>], y: &[[Complexe<3>; 2]]) -> Vec<f64> {
     let echelles: Vec<f64> = ops
         .iter()
         .zip(v)
         .zip(y)
-        .map(|((op, v), y)| {
-            let pred = op.direct_reel(v);
-            let (mut num, mut den) = (0.0f64, 0.0f64);
-            for a in 0..2 {
-                num += somme(pred[a].re.clone() * y[a].re.clone() + pred[a].im.clone() * y[a].im.clone());
-                den += somme(pred[a].norme2());
-            }
-            (num / den).max(1e-3)
-        })
+        .map(|((op, v), y)| echelle_plan(op, v, y))
         .collect();
-    let g = (echelles.iter().map(|s| s.ln()).sum::<f64>() / echelles.len() as f64).exp();
-    for (op, s) in ops.iter_mut().zip(&echelles) {
-        let f = s / g;
-        let c = op.sensibilites().expect("sensibilités").clone();
-        op.fixer_sensibilites(c.map(|z| Complexe::new(z.re * f, z.im * f)));
+    let gains = normaliser_echelles(&echelles);
+    for (op, g) in ops.iter_mut().zip(&gains) {
+        mettre_a_l_echelle(op, *g);
     }
-    echelles.iter().map(|s| s / g).collect()
+    gains
 }

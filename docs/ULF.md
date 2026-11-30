@@ -1336,6 +1336,28 @@ priori) ou 1e-6 (sans). Conséquences :
   (deux sujets, deux exécutions).
   **Décision (2026-11-30, François) : amendement accepté.**
 
+**Seuil de G4.4 mesuré** (même calcul, deux exécutions de fmi par sujet avec les coordonnées de R_p en `f64`,
+`scripts/sr_coord64.py`) : écart relatif du volume final à la référence de P1, identique pour les deux exécutions,
+1,48e-6 (sub000) et 0,90e-6 (subB) à α = 0,5 (1,35e-6 et 0,74e-6 à α = 1) ; écarts aux données identiques à la
+référence au quatrième chiffre. La chaîne amortit l'écart de 2e-5 par application de R_p d'un facteur 10 environ.
+**Seuils de G4.4 (α = 0,5) : 4,4e-6 (sub000), 2,7e-6 (subB)** ; écart aux données de chaque plan à ± 0,5 % de la
+référence. Ces seuils sont plus fins que l'écart de chaque opérateur de Rust à fmi (≈ 1e-5) : s'ils ne sont pas
+tenus, on s'arrête pour décider, comme le veut la règle.
+
+**G4.3 tenu** (`hqs.rs` : `pnp_hqs`, `mettre_a_jour_sensibilites`, `melange`, `ecart_aux_donnees` ;
+`tests/sr_cas.rs`, `g4_pnp_hqs_comme_fmi`, Metal), PnP-HQS complet sans a priori (12 itérations, sensibilités mises à
+jour à chaque itération) depuis l'état de départ du cas :
+
+| | sub000 | subB |
+|---|---|---|
+| volume final, écart aux deux exécutions (α = 1 et 0,5) | 1,84e-5 | 2,34e-5 |
+| écart aux données yz / xy / zx (exécutions de fmi) | 1,3703 / 1,6961 / 1,4248 (1,3694 / 1,6954 / 1,4248) | 1,2758 / 1,3215 / 1,5098 (1,2743 / 1,3211 / 1,5099) |
+| gains globaux des plans (dernière itération) | 1,003 / 1,014 / 0,984 | 1,023 / 0,926 / 1,056 |
+
+Seuils tenus : 1e-3 pour le volume, ± 0,5 % pour les écarts aux données (au plus 0,12 %). Durée sur Metal : 39 et
+42 min (190 s par itération environ). L'écart du volume (2e-5) est celui de chaque opérateur : la chaîne sans a
+priori ne l'amortit pas, alors que la référence avec a priori l'amortit d'un facteur 10 (seuil de G4.4 ci-dessus).
+
 **G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
 (R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
 application directe ou adjointe (Metal : 2,7–3,6 s).

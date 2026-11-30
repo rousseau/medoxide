@@ -472,6 +472,7 @@ fn g4_gradient_conjugue_comme_fmi() {
                         complexe(&cplx(&g, "k_reg"), &device),
                         complexe(&cplx(&g, "k_inv"), &device),
                     ],
+                    profil: None,
                 }
             })
             .collect();
@@ -576,4 +577,245 @@ fn g4_drunet_comme_deepinv() {
         }
     }
     assert!(echecs.is_empty(), "G4.2 : {echecs:?}");
+}
+
+/// Plans d'un cas à leur état de départ (sensibilités initiales de la référence, profil de lecture, K, poids w_p),
+/// comme `mo_sr1mm.main` avant `pnp_multi`.
+fn plans_initiaux(f: &hdf5::File, device: &Device) -> Vec<medoxide_ulf::multiplan::PlanSr> {
+    use medoxide_ulf::multiplan::PlanSr;
+    use medoxide_ulf::poids::{poids_zone, PonderationK};
+
+    let ext = f.attr("ext").unwrap().read_scalar::<i64>().unwrap() as usize;
+    let plancher = f.attr("plancher").unwrap().read_scalar::<f64>().unwrap();
+    let init = reel(f, "init");
+    let dims_ref = [init.dim().0, init.dim().1, init.dim().2];
+    let pas_br = [2.0, 2.0, 230.0 / 45.0];
+    ["yz", "xy", "zx"]
+        .iter()
+        .map(|plan| {
+            let g = f.group(&format!("plans/{plan}")).unwrap();
+            let rec = recalage(&g);
+            let axe: i64 = g.attr("axe_repli").unwrap().read_scalar().unwrap();
+            let repli = (axe >= 0).then_some((axe as usize, ext));
+            let op = OperateurSr::new(
+                [230, 230, 230],
+                &vecteur(&g, "temps"),
+                tenseur(&reel(&g, "b0_hr"), device),
+                tenseur(&reel(&g, "acq"), device),
+                device,
+                DType::F32,
+            )
+            .avec_sensibilites(
+                complexe(&cplx(&g, "e_reg"), device),
+                complexe(&cplx(&g, "e_inv"), device),
+            );
+            let w = poids_zone(&rec, [115, 115, 45], pas_br, plancher);
+            PlanSr {
+                r: Reechantillonneur::new(&rec, dims_ref, [230, 230, 230], repli, device, DType::F32),
+                op,
+                k: Some(PonderationK::new(&w, [115, 115, 45], device, DType::F32)),
+                poids: g.attr("poids").unwrap().read_scalar::<f64>().unwrap(),
+                y: [
+                    complexe(&cplx(&g, "k_reg"), device),
+                    complexe(&cplx(&g, "k_inv"), device),
+                ],
+                profil: Some(vecteur(&g, "profil_lecture")),
+            }
+        })
+        .collect()
+}
+
+/// G4.3 (sans a priori) et G4.4 (avec, `MEDOXIDE_ULF_SR_MODE=avec` et `MEDOXIDE_ULF_A_PRIORI`) : PnP-HQS complet
+/// depuis l'état de départ du cas, volumes finaux (α = 1 et 0,5) contre les exécutions de la référence, fichiers
+/// `<cas>_<sans|avec>_a_priori_<k>.h5` de `MEDOXIDE_ULF_SR_REF` (`scripts/volumes_sr.py`). Seuil de G4.3 : 1e-3, ou
+/// 3 fois l'écart entre exécutions s'il est plus grand. Seuil de G4.4 (amendé, α = 0,5) : écart à la référence de P1
+/// (`k = 0`) ≤ 3 fois celui des exécutions `c64_<cas>_<k>.h5` (coordonnées de R_p en `f64`). Dans les deux cas, écart
+/// aux données de chaque plan dans [min, max] des exécutions élargi de 0,5 %.
+#[test]
+fn g4_pnp_hqs_comme_fmi() {
+    use medoxide_ulf::drunet::{debruiter_volume, Drunet};
+    use medoxide_ulf::hqs::{ecart_aux_donnees, melange, pnp_hqs, ReglagesHqs};
+
+    let (Ok(dossier), Ok(refs)) = (
+        std::env::var("MEDOXIDE_ULF_SR_CAS"),
+        std::env::var("MEDOXIDE_ULF_SR_REF"),
+    ) else {
+        eprintln!("MEDOXIDE_ULF_SR_CAS ou MEDOXIDE_ULF_SR_REF non défini : test ignoré");
+        return;
+    };
+    let avec = std::env::var("MEDOXIDE_ULF_SR_MODE").is_ok_and(|m| m == "avec");
+    let mode = if avec { "avec_a_priori" } else { "sans_a_priori" };
+    let (device, nom_disp) = dispositif();
+    let modele = avec.then(|| Drunet::a_priori(&device).unwrap());
+    let mut fichiers: Vec<_> = std::fs::read_dir(&dossier)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "h5"))
+        .collect();
+    fichiers.sort();
+    let mut echecs = Vec::new();
+    for chemin in &fichiers {
+        let f = hdf5::File::open(chemin).unwrap();
+        let cas = chemin.file_stem().unwrap().to_string_lossy().to_string();
+        println!("== {cas} {mode} ({nom_disp})");
+        let lire = |n: &str| f.attr(n).unwrap().read_scalar::<f64>().unwrap();
+        let reglages = ReglagesHqs {
+            n_iter: lire("n_iter") as usize,
+            n_cg: lire("n_cg") as usize,
+            lam: lire("lam"),
+            sigma_debut: lire("sigma_debut"),
+            sigma_fin: lire("sigma_fin"),
+            lissage_phase_mm: lire("phase_mm"),
+            ..ReglagesHqs::default()
+        };
+        let mut plans = plans_initiaux(&f, &device);
+        let init = tenseur(&reel(&f, "init"), &device);
+        let masque = tenseur(&reel(&f, "masque"), &device);
+        let t0 = Instant::now();
+        let (z, u) = pnp_hqs(
+            &mut plans,
+            &init,
+            &masque,
+            lire("sigma_hr"),
+            lire("sigma_y"),
+            &reglages,
+            |u, s| match &modele {
+                Some(m) => debruiter_volume(m, &u.clone().clamp_min(0.0), s, &[0, 1, 2]),
+                None => u.clone(),
+            },
+            |it| {
+                println!(
+                    "  itération {:2} : σ_k {:.3}, gains {:?} ({:.0} s)",
+                    it.k,
+                    it.sigma_k,
+                    it.gains.iter().map(|g| (g * 1e3).round() / 1e3).collect::<Vec<_>>(),
+                    t0.elapsed().as_secs_f64()
+                )
+            },
+        );
+        let refs_dossier = &refs;
+        let mut runs: Vec<_> = std::fs::read_dir(refs_dossier)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!("{cas}_{mode}_"))
+            })
+            .collect();
+        runs.sort();
+        assert!(!runs.is_empty(), "aucune exécution de référence pour {cas} {mode}");
+        for alpha in ["1", "0.5"] {
+            let v = melange(&z, &u, alpha.parse().unwrap());
+            let refs: Vec<Array3<f32>> = runs
+                .iter()
+                .map(|r| {
+                    hdf5::File::open(r)
+                        .unwrap()
+                        .dataset(&format!("a{alpha}"))
+                        .unwrap()
+                        .read::<f32, Ix3>()
+                        .unwrap()
+                })
+                .collect();
+            let ecarts: Vec<f64> = refs.iter().map(|r| ecart_r(&v, r)).collect();
+            let mut entre = 0.0f64;
+            for i in 0..refs.len() {
+                for j in i + 1..refs.len() {
+                    let num: f64 = refs[i]
+                        .iter()
+                        .zip(refs[j].iter())
+                        .map(|(a, b)| (*a as f64 - *b as f64).powi(2))
+                        .sum();
+                    let den: f64 = refs[j].iter().map(|b| (*b as f64).powi(2)).sum();
+                    entre = entre.max((num / den).sqrt());
+                }
+            }
+            let e = ecarts.iter().copied().fold(0.0, f64::max);
+            let liste: Vec<String> = ecarts.iter().map(|e| format!("{e:.2e}")).collect();
+            println!(
+                "  α = {alpha} : écart aux exécutions [{}] (entre exécutions {entre:.2e})",
+                liste.join(", ")
+            );
+            if !avec {
+                let seuil = 1e-3f64.max(3.0 * entre);
+                if e.is_nan() || e > seuil {
+                    echecs.push(format!("{cas} α = {alpha} : {e:.2e} > {seuil:.2e}"));
+                }
+                continue;
+            }
+            // G4.4 (amendé) : écart à la référence de P1 (`_0`) ≤ 3 fois celui des exécutions de fmi avec les
+            // coordonnées de R_p en `f64` (`c64_<cas>_<k>.h5`) ; seuil appliqué à α = 0,5
+            let i0 = runs
+                .iter()
+                .position(|r| r.file_stem().unwrap().to_string_lossy().ends_with("_0"))
+                .expect("référence de P1 (_0) absente");
+            let c64: Vec<f64> = std::fs::read_dir(refs_dossier)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(&format!("c64_{cas}_"))
+                })
+                .map(|p| {
+                    let c = hdf5::File::open(&p)
+                        .unwrap()
+                        .dataset(&format!("a{alpha}"))
+                        .unwrap()
+                        .read::<f32, Ix3>()
+                        .unwrap();
+                    let num: f64 = c
+                        .iter()
+                        .zip(refs[i0].iter())
+                        .map(|(a, b)| (*a as f64 - *b as f64).powi(2))
+                        .sum();
+                    let den: f64 = refs[i0].iter().map(|b| (*b as f64).powi(2)).sum();
+                    (num / den).sqrt()
+                })
+                .collect();
+            assert!(!c64.is_empty(), "aucune exécution c64_{cas}_* pour le seuil de G4.4");
+            let seuil = 3.0 * c64.iter().copied().fold(0.0, f64::max);
+            let e0 = ecarts[i0];
+            println!("  α = {alpha} : écart à la référence de P1 {e0:.2e}, seuil G4.4 {seuil:.2e}");
+            if alpha == "0.5" && (e0.is_nan() || e0 > seuil) {
+                echecs.push(format!("{cas} α = {alpha} : {e0:.2e} > {seuil:.2e}"));
+            }
+        }
+        // écart aux données de chaque plan (α = 0,5) dans [min, max] des exécutions élargi de 0,5 %
+        let v = melange(&z, &u, 0.5);
+        for (p, plan) in plans.iter().zip(["yz", "xy", "zx"]) {
+            let g = f.group(&format!("plans/{plan}")).unwrap();
+            let e = ecart_aux_donnees(
+                &p.op,
+                &p.r.direct(&v),
+                &p.y,
+                &vecteur(&g, "profil_bruit"),
+                &tenseur(&reel(&g, "acq"), &device),
+            );
+            let r: Vec<f64> = runs
+                .iter()
+                .map(|r| {
+                    hdf5::File::open(r)
+                        .unwrap()
+                        .attr(&format!("ecart_{plan}"))
+                        .unwrap()
+                        .read_scalar::<f64>()
+                        .unwrap()
+                })
+                .collect();
+            let (min, max) = (
+                r.iter().copied().fold(f64::MAX, f64::min),
+                r.iter().copied().fold(f64::MIN, f64::max),
+            );
+            println!("  écart aux données {plan} : {e:.4} (exécutions [{min:.4}, {max:.4}])");
+            if !(e >= min * 0.995 && e <= max * 1.005) {
+                echecs.push(format!("{cas} écart aux données {plan} : {e:.4}"));
+            }
+        }
+        println!("  durée totale {:.0} s", t0.elapsed().as_secs_f64());
+    }
+    assert!(echecs.is_empty(), "G4.3 / G4.4 : {echecs:?}");
 }

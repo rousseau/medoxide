@@ -9,6 +9,7 @@
 pub mod cpr;
 pub mod drunet;
 pub mod entrees;
+pub mod hqs;
 pub mod initialisation;
 pub mod inr;
 pub mod jointe;
