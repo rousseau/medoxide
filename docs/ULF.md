@@ -1334,3 +1334,4 @@ priori) ou 1e-6 (sans). Conséquences :
   application). Critère : écart relatif du volume final (α = 0,5) à la référence ≤ 3 fois l'écart de ces exécutions à
   la référence ; écart aux données de chaque plan à ± 0,5 % de la référence (inchangé). Coût : environ 1 h sur la RTX
   (deux sujets, deux exécutions).
+  **Décision (2026-11-30, François) : amendement accepté.**
