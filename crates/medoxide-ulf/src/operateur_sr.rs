@@ -25,7 +25,7 @@ use burn::tensor::DType;
 use crate::operateur::{cmatmul, dft_centree, Complexe};
 
 /// Lignes `debut..debut + n` de la DFT centrée unitaire de taille `taille` (fréquences gardées).
-fn dft_restreinte(taille: usize, n: usize, device: &Device, dtype: DType) -> Complexe<2> {
+pub(crate) fn dft_restreinte(taille: usize, n: usize, device: &Device, dtype: DType) -> Complexe<2> {
     let debut = taille / 2 - n / 2;
     let d = dft_centree(taille, device, dtype);
     Complexe::new(
@@ -117,6 +117,30 @@ impl OperateurSr {
     /// Sensibilités (reg, inv), si elles sont fixées.
     pub fn sensibilites(&self) -> Option<&[Complexe<3>; 2]> {
         self.sensibilites.as_ref()
+    }
+
+    /// Remplace les sensibilités (reg, inv).
+    pub fn fixer_sensibilites(&mut self, c: [Complexe<3>; 2]) {
+        self.sensibilites = Some(c);
+    }
+
+    /// Facteur S = √(N_BR / N_HR).
+    pub fn echelle(&self) -> f64 {
+        (self.dims_br.iter().product::<usize>() as f64 / self.dims_hr.iter().product::<usize>() as f64).sqrt()
+    }
+
+    /// M · S · C · E(s_a b0) v pour l'acquisition `a` (0 : reg, 1 : inv), sans sensibilité.
+    pub fn encoder_mesure(&self, v: &Complexe<3>, a: usize) -> Complexe<3> {
+        self.encoder(v, Self::signe(a)).mul_reel(&self.acq)
+    }
+
+    /// Adjoint de [`Self::encoder_mesure`].
+    pub fn encoder_mesure_adjoint(&self, k: &Complexe<3>, a: usize) -> Complexe<3> {
+        self.encoder_adjoint(&k.mul_reel(&self.acq), Self::signe(a))
+    }
+
+    fn signe(a: usize) -> f64 {
+        [1.0, -1.0][a]
     }
 
     pub fn dims_hr(&self) -> [usize; 3] {

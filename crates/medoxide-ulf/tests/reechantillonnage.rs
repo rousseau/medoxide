@@ -184,3 +184,14 @@ fn identite_exacte() {
     assert_eq!(en_f64(&r.direct(&vers(&u, dims, &device, DType::F64))), u);
     assert_eq!(en_f64(&r.adjoint(&vers(&u, dims, &device, DType::F64))), u);
 }
+
+/// Le recalage inverse ramène chaque point à lui-même (sans déformation).
+#[test]
+fn recalage_inverse_aller_retour() {
+    let r = recalage_test(false);
+    let ri = medoxide_ulf::initialisation::recalage_inverse(&r);
+    for g in [[1.0, -2.0, 3.5], [-40.0, 12.0, 7.0], [0.0, 0.0, 0.0]] {
+        let x = ri.vers_reference(r.vers_reference(g));
+        assert!((0..3).all(|a| (x[a] - g[a]).abs() < 1e-12), "{g:?} → {x:?}");
+    }
+}

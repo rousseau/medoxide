@@ -1704,3 +1704,13 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
   refaire le calcul de fmi autrement (PyTorch sur CPU, coordonnées en `f32` puis en `f64`) a montré que la référence
   elle-même ne se reproduit pas à mieux que 1,7e-5 entre CPU et CUDA sur un vecteur de bruit blanc, et que Rust est
   exactement le calcul de fmi en coordonnées `f64`. Le seuil se règle sur la dispersion de la référence, pas l'inverse.
+
+## 2026-11-30 — Une opération séparable comme produit matriciel le long d'un axe
+
+- **Quoi.** `separable::le_long` applique une matrice (L, N) à l'axe a d'un volume : `swap_dims(a, 2)` amène l'axe en
+  dernier, `reshape` aplatit les deux autres, `matmul` par la transposée, puis on remet l'axe en place. Le flou gaussien
+  à bords nuls (matrice de Toeplitz tronquée), l'interpolation linéaire (deux coefficients par ligne), la TF centrée
+  (DFT centrée) et le zéro-remplissage (DFT restreinte transposée conjuguée) sont tous des matrices de ce genre.
+- **Pourquoi.** Pas de convolution 3D ni de FFT à écrire : trois produits matriciels par volume, sur n'importe quel
+  dispositif, et un test facile contre une boucle naïve.
+- **Où.** `separable.rs`, `poids.rs`, `initialisation.rs`, `sensibilites.rs`.

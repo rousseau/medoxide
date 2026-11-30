@@ -217,3 +217,185 @@ fn comme_fmi_sur_les_cas_de_p1() {
     }
     assert!(echecs.is_empty(), "au-dessus des seuils : {echecs:#?}");
 }
+
+/// Recalage d'un plan lu dans le cas.
+fn recalage(g: &hdf5::Group) -> Recalage {
+    let m = g.dataset("m").unwrap().read::<f32, Ix2>().unwrap();
+    let t = g.dataset("t").unwrap().read::<f32, Ix1>().unwrap();
+    Recalage {
+        m: std::array::from_fn(|i| std::array::from_fn(|j| m[[i, j]] as f64)),
+        t: std::array::from_fn(|i| t[i] as f64),
+        deformation: match g.dataset("warp") {
+            Ok(d) => d.read::<f32, Ix1>().unwrap().iter().map(|&v| v as f64).collect(),
+            Err(_) => Vec::new(),
+        },
+    }
+}
+
+fn vecteur(g: &hdf5::Group, nom: &str) -> Vec<f64> {
+    g.dataset(nom)
+        .unwrap()
+        .read::<f32, Ix1>()
+        .unwrap()
+        .iter()
+        .map(|&v| v as f64)
+        .collect()
+}
+
+/// Critères G3.0 à G3.3 (docs/ULF.md) sur les cas de fmi : profil de lecture et sensibilités initiales (G3.0), poids de
+/// zone et K (G3.2), initialisation et support (G3.3), puis une mise à jour des sensibilités et des gains globaux depuis
+/// l'état de départ de la référence (G3.1). Seuils : 1e-5 relatif (W : 1e-6 ; gains : 1e-5 absolu ; support : exact).
+#[test]
+fn g3_comme_fmi_sur_les_cas_de_p1() {
+    use medoxide_ulf::initialisation::{support, vers_reference, zero_remplissage};
+    use medoxide_ulf::poids::{poids_zone, PonderationK};
+    use medoxide_ulf::sensibilites::{
+        appliquer_profil, gains_globaux, mettre_a_jour, profil_lecture, sensibilites_initiales,
+    };
+
+    let Ok(dossier) = std::env::var("MEDOXIDE_ULF_SR_CAS") else {
+        eprintln!("MEDOXIDE_ULF_SR_CAS non défini : test ignoré");
+        return;
+    };
+    let (device, nom_disp) = dispositif();
+    let cpu = Device::flex();
+    let pas_br = [2.0, 2.0, 230.0 / 45.0];
+    let mut fichiers: Vec<_> = std::fs::read_dir(&dossier)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "h5"))
+        .collect();
+    fichiers.sort();
+    let mut echecs = Vec::new();
+    let mut verifier = |nom: String, e: f64, seuil: f64| {
+        println!("  {nom} : {e:.2e}");
+        // NaN compte comme un échec
+        if e.partial_cmp(&seuil) != Some(std::cmp::Ordering::Less) && e != seuil {
+            echecs.push(format!("{nom} : {e:.2e} > {seuil:e}"));
+        }
+    };
+    for chemin in &fichiers {
+        let f = hdf5::File::open(chemin).unwrap();
+        let ext = f.attr("ext").unwrap().read_scalar::<i64>().unwrap() as usize;
+        let plancher = f.attr("plancher").unwrap().read_scalar::<f64>().unwrap();
+        let phase_mm = f.attr("phase_mm").unwrap().read_scalar::<f64>().unwrap();
+        println!(
+            "== {} ({nom_disp})",
+            Path::new(chemin).file_name().unwrap().to_string_lossy()
+        );
+        let init_ref = reel(&f, "init");
+        let dims_ref = [init_ref.dim().0, init_ref.dim().1, init_ref.dim().2];
+        let y_test = [
+            complexe(&cplx(&f, "y_test_reg"), &device),
+            complexe(&cplx(&f, "y_test_inv"), &device),
+        ];
+        let mut init: Option<Tensor<3>> = None;
+        let mut ops = Vec::new();
+        let mut vs = Vec::new();
+        let mut ys = Vec::new();
+        let mut profils = Vec::new();
+        let masque = reel(&f, "masque");
+        let z = tenseur(&init_ref, &device) * tenseur(&masque, &device);
+        for plan in ["yz", "xy", "zx"] {
+            let g = f.group(&format!("plans/{plan}")).unwrap();
+            let rec = recalage(&g);
+            let axe: i64 = g.attr("axe_repli").unwrap().read_scalar().unwrap();
+            let repli = (axe >= 0).then_some((axe as usize, ext));
+            let temps = vecteur(&g, "temps");
+            // G3.0
+            let profil = profil_lecture(&vecteur(&g, "profil_bruit"), 230);
+            let p_ref = vecteur(&g, "profil_lecture");
+            let e = (profil.iter().zip(&p_ref).map(|(a, b)| (a - b).powi(2)).sum::<f64>()
+                / p_ref.iter().map(|b| b * b).sum::<f64>())
+            .sqrt();
+            verifier(format!("{plan} profil de lecture"), e, SEUIL);
+            let vers_cpu64 = |a: Array3<Complex32>| {
+                let d = a.dim();
+                let v = |f: fn(&Complex32) -> f32| {
+                    Tensor::<3>::from_data(
+                        TensorData::new(a.iter().map(|z| f(z) as f64).collect::<Vec<_>>(), [d.0, d.1, d.2]),
+                        (&cpu, DType::F64),
+                    )
+                };
+                Complexe::new(v(|z| z.re), v(|z| z.im))
+            };
+            let k = [vers_cpu64(cplx(&g, "k_reg")), vers_cpu64(cplx(&g, "k_inv"))];
+            let b0 = reel(&g, "b0_br");
+            let b0 = Tensor::<3>::from_data(
+                TensorData::new(
+                    b0.iter().map(|&v| v as f64).collect::<Vec<_>>(),
+                    [b0.dim().0, b0.dim().1, b0.dim().2],
+                ),
+                (&cpu, DType::F64),
+            );
+            let c0 = sensibilites_initiales(&k, &temps, &b0, pas_br, [230, 230, 230], &device, DType::F32);
+            let e = ecart_c(&c0[0], &cplx(&g, "e_reg")).max(ecart_c(&c0[1], &cplx(&g, "e_inv")));
+            verifier(format!("{plan} sensibilités initiales"), e, SEUIL);
+            // G3.2
+            let w = poids_zone(&rec, [115, 115, 45], pas_br, plancher);
+            let w_ref = reel(&g, "w_zone");
+            let e = (w
+                .iter()
+                .zip(w_ref.iter())
+                .map(|(a, b)| (a - *b as f64).powi(2))
+                .sum::<f64>()
+                / w_ref.iter().map(|b| (*b as f64).powi(2)).sum::<f64>())
+            .sqrt();
+            verifier(format!("{plan} poids de zone"), e, 1e-6);
+            let kp = PonderationK::new(&w, [115, 115, 45], &device, DType::F32);
+            let e = ecart_c(&kp.appliquer(&y_test[0]), &cplx(&g, "k_test_reg"))
+                .max(ecart_c(&kp.appliquer(&y_test[1]), &cplx(&g, "k_test_inv")));
+            verifier(format!("{plan} K"), e, SEUIL);
+            // G3.3 (somme des plans)
+            let zf = zero_remplissage(&tenseur(&reel(&g, "u_br"), &device), [230, 230, 230]);
+            let r = vers_reference(&zf, &rec, dims_ref, repli, DType::F32);
+            init = Some(match init {
+                Some(s) => s + r,
+                None => r,
+            });
+            // état de départ de G3.1
+            let op = OperateurSr::new(
+                [230, 230, 230],
+                &temps,
+                tenseur(&reel(&g, "b0_hr"), &device),
+                tenseur(&reel(&g, "acq"), &device),
+                &device,
+                DType::F32,
+            )
+            .avec_sensibilites(
+                complexe(&cplx(&g, "e_reg"), &device),
+                complexe(&cplx(&g, "e_inv"), &device),
+            );
+            let rp = Reechantillonneur::new(&rec, dims_ref, [230, 230, 230], repli, &device, DType::F32);
+            vs.push(rp.direct(&z));
+            ys.push([
+                complexe(&cplx(&g, "k_reg"), &device),
+                complexe(&cplx(&g, "k_inv"), &device),
+            ]);
+            ops.push(op);
+            profils.push(p_ref);
+        }
+        let init = init.unwrap() / 3.0;
+        verifier("initialisation".into(), ecart_r(&init, &init_ref), SEUIL);
+        let s = support(dims_ref, 230, &device, DType::F32);
+        verifier("support".into(), ecart_r(&s, &masque), 0.0);
+        // G3.1
+        for ((op, v), (y, p)) in ops.iter_mut().zip(&vs).zip(ys.iter().zip(&profils)) {
+            let c = mettre_a_jour(op, v, y, phase_mm, true);
+            op.fixer_sensibilites(appliquer_profil(&c, p));
+        }
+        let gains = gains_globaux(&mut ops, &vs, &ys);
+        let h = f.group("hqs_0").unwrap();
+        let g_ref = vecteur(&h, "gains");
+        let e = gains.iter().zip(&g_ref).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        println!("  gains {gains:?} (fmi {g_ref:?})");
+        verifier("gains globaux".into(), e, SEUIL);
+        for (op, plan) in ops.iter().zip(["yz", "xy", "zx"]) {
+            let c = op.sensibilites().unwrap();
+            let e = ecart_c(&c[0], &cplx(&h, &format!("e_reg_{plan}")))
+                .max(ecart_c(&c[1], &cplx(&h, &format!("e_inv_{plan}"))));
+            verifier(format!("{plan} sensibilités mises à jour"), e, SEUIL);
+        }
+    }
+    assert!(echecs.is_empty(), "au-dessus des seuils : {echecs:#?}");
+}

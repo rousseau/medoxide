@@ -1183,6 +1183,9 @@ norme L2 de l'écart sur norme L2 de la référence.
    la voie de repli.
 
 **G3 : sensibilités, poids, initialisation.**
+0. *(Ajouté le 2026-11-30, avant le code ; le cas de fmi contient déjà ce qu'il faut.)* Sensibilités initiales
+   (`phases_1mm` : CPR de l'étape 1 par ±b0, flou de 8 mm, phase, interpolation à 1 mm) et profil de lecture interpolé :
+   ≤ 1e-5 relatif.
 1. Une mise à jour des sensibilités sur l'état de départ de la référence (phases, gains, profil, gains globaux) :
    c_{p,a} ≤ 1e-5 relatif ; gains globaux à 1e-5 près.
 2. K_p (six plans) : W identique à 1e-6 près, K appliqué à un vecteur aléatoire ≤ 1e-5.
@@ -1258,7 +1261,36 @@ incomplets : `f64` ≤ 9e-16, `f32` ≤ 1,7e-7 (CPU et Metal) ; produit scalaire
   **Amendement proposé** : seuil de R_p (direct et adjoint) porté à 3 fois l'écart CPU–CUDA de la référence mesuré
   ci-dessus, soit 5e-5 ; produit scalaire inchangé (≤ 1e-5, tenu à 2e-11).
   **Décision (2026-11-30, François) : amendement accepté.** R_p tient G2.1 amendé sur sub000 (1,5–2,1e-5 ≤ 5e-5).
+- **subB, trois plans, Metal** : R_p direct et adjoint 1,59e-5 / 2,20e-5 / 2,27e-5 (yz / xy / zx), produit scalaire
+  ≤ 4e-11 ; A_{p,a} direct 2,0–2,2e-6, adjoint 2,3e-6, produit scalaire ≤ 6e-10. **G2.1 amendé et G2.2 tenus sur les
+  deux sujets.**
 - **Durées, critère G2.3 (Metal)** : R_p de l'ordre de la milliseconde ; A_{p,a} 2,7–3,6 s par application (les deux
   acquisitions). Itération HQS estimée sans le débruiteur : 6 pas de gradient conjugué × 3 plans × (direct + adjoint),
   plus le second membre et la mise à jour des sensibilités, environ 150 s, sous la limite de 300 s (4 × 75 s). Mesure
   sur la RTX à faire quand le calcul des enveloppes l'aura libérée.
+
+## G3 : sensibilités, poids, initialisation, résultats (2026-11-30, en cours)
+
+Code : `separable.rs` (flou gaussien et interpolation linéaire séparables, TF 3D centrée, par produits matriciels le
+long de chaque axe), `poids.rs` (W, K), `sensibilites.rs` (sensibilités initiales, profil de lecture, mise à jour,
+gains globaux), `initialisation.rs` (zéro-remplissage, passage vers la référence par le recalage inverse, support).
+Tests synthétiques contre des versions naïves en `f64` (`tests/separable.rs`, `tests/poids.rs`, aller-retour du
+recalage inverse) : `f64` ≤ 1e-15, `f32` ≤ 2,4e-7. Les sensibilités initiales calculent la partie BR (CPR de l'étape 1,
+flou de 8 mm, phase) en `f64` sur le CPU, comme la référence (complex128), puis passent en `f32` sur le dispositif.
+
+**Cas de fmi, deux sujets, Metal** (`tests/sr_cas.rs`, `g3_comme_fmi_sur_les_cas_de_p1`) :
+
+| quantité | sub000 | subB | seuil |
+|---|---|---|---|
+| profil de lecture (G3.0) | ≤ 5,2e-8 | ≤ 4,3e-8 | 1e-5 |
+| sensibilités initiales (G3.0) | ≤ 1,5e-6 | ≤ 2,0e-6 | 1e-5 |
+| poids de zone W (G3.2) | ≤ 1,8e-7 | ≤ 1,9e-7 | 1e-6 |
+| K (G3.2) | ≤ 4,8e-7 | ≤ 4,9e-7 | 1e-5 |
+| initialisation (G3.3) | 7,6e-7 | 7,8e-7 | 1e-5 |
+| support (G3.3) | exact | exact | exact |
+| gains globaux (G3.1) | 5,8e-8 | 4,5e-8 | 1e-5 (absolu) |
+| sensibilités mises à jour (G3.1) | 1,52e-5 / 2,07e-5 / 2,48e-5 | 6,7e-6 / 1,31e-5 / 9,0e-6 | 1e-5 |
+
+G3.0, G3.2 et G3.3 sont tenus. G3.1 : gains tenus, sensibilités mises à jour au-dessus du seuil sur quatre plans sur
+six (entrée : R_p z de Rust, lui-même à 2e-5 de fmi). Mesure en cours de la dispersion CPU–CUDA de la référence sur
+cette quantité, avant toute correction.
