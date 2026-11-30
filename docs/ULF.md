@@ -1310,3 +1310,27 @@ solution exacte en k itérations sur un opérateur diagonal à k valeurs propres
 `g4_gradient_conjugue_comme_fmi`, Metal) : depuis l'état de la première itération HQS de la référence, 6 itérations
 du gradient conjugué à 3,8e-6 (sub000) et 4,8e-6 (subB) de `u_cg` (seuil 1e-4). Diagnostics : second membre 6,4e-6 /
 7,1e-6, opérateur normal appliqué au bruit blanc `u_test` 1,3e-5 / 1,3e-5. Durée des 6 itérations sur Metal : 150–160 s.
+
+**Enveloppes de la référence** (calcul `1130-144807-medoxide-sr-cas`, RTX, fmi @ 904827d ; avec a priori : trois
+ré-exécutions plus la référence de P1 `1120-231000`, soit quatre ; sans a priori : deux). Écart relatif L2 du volume
+final entre exécutions, et écart aux données par plan (α = 0,5) :
+
+| | sub000 | subB |
+|---|---|---|
+| avec a priori, volume (α = 0,5 ; α = 1) | ≤ 1,55e-7 ; ≤ 1,46e-7 | ≤ 1,44e-7 ; ≤ 1,39e-7 |
+| avec a priori, écart aux données yz / xy / zx | 1,4598 / 1,7734 / 1,4991 (identiques) | 1,3598 / 1,3998 / 1,5783 (identiques) |
+| sans a priori, volume | 1,52e-6 | 0,93e-6 |
+| sans a priori, écart aux données yz / xy / zx | 1,3694 / 1,6954 / 1,4248 | 1,2743 / 1,3211 / 1,5099 |
+
+Sur un même GPU, la référence est presque déterministe : les additions atomiques ne la font varier qu'à 1e-7 (avec a
+priori) ou 1e-6 (sans). Conséquences :
+- **G4.3** : seuil tel qu'écrit, 1e-3 (3 fois l'écart entre exécutions, 4,6e-6, est plus petit).
+- **G4.4 n'est pas applicable tel qu'écrit** : « ≤ 3 fois le plus grand écart entre exécutions » donnerait 4,7e-7,
+  alors que chaque opérateur de Rust s'écarte de fmi de 1e-5 (et fmi lui-même de 2e-5 entre CPU et CUDA, G2.1 et
+  G3.1). L'enveloppe mesure la reproductibilité sur un dispositif, pas la tolérance entre deux mises en œuvre.
+  **Amendement proposé (avant le portage du DRUNet)** : remplacer l'enveloppe des ré-exécutions par la sensibilité de
+  la chaîne à un écart de la taille de celui de Rust, mesurée sur la référence elle-même : deux exécutions de fmi avec
+  les coordonnées de R_p calculées en `f64` au lieu de `f32` (la cause, établie en G2.1, d'un écart de 2e-5 par
+  application). Critère : écart relatif du volume final (α = 0,5) à la référence ≤ 3 fois l'écart de ces exécutions à
+  la référence ; écart aux données de chaque plan à ± 0,5 % de la référence (inchangé). Coût : environ 1 h sur la RTX
+  (deux sujets, deux exécutions).
