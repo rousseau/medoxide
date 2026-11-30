@@ -4,11 +4,11 @@
 # `spinloop_recon.ulf_pairs export`) en local, compile `ulf_paire`, puis écrit `<nom>.medoxide-g<graine>.h5` et son
 # journal dans $SORTIE pour chaque graine. Les entrées locales sont effacées à la fin.
 #
-#     lance pgx oxide/medoxide -b <branche> --vers garage:<bucket>/calculs -- \
+#     lance rtx|pgx oxide/medoxide -b <branche> --vers garage:<bucket>/calculs -- \
 #         'bash scripts/ulf_paires.sh garage:<bucket>/<dossier des paires> [cuda|wgpu|cpu] [graines...]'
 #
-# Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). Sur la RTX 2080 Ti (11 Go), l'estimation
-# manque de mémoire GPU, même pour une paire 2D (2026-11-30) : PGX.
+# Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). Sur la RTX 2080 Ti (11 Go), une paire 3D de
+# 115 × 115 × 22 manque de mémoire GPU dans l'estimation jointe (2026-11-30) : PGX ; une paire 2D y passe (≈ 40 s).
 set -euo pipefail
 SOURCE=${1:?dossier Garage des paires}
 DISPOSITIF=${2:-cuda}
