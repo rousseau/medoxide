@@ -1292,5 +1292,11 @@ flou de 8 mm, phase) en `f64` sur le CPU, comme la référence (complex128), pui
 | sensibilités mises à jour (G3.1) | 1,52e-5 / 2,07e-5 / 2,48e-5 | 6,7e-6 / 1,31e-5 / 9,0e-6 | 1e-5 |
 
 G3.0, G3.2 et G3.3 sont tenus. G3.1 : gains tenus, sensibilités mises à jour au-dessus du seuil sur quatre plans sur
-six (entrée : R_p z de Rust, lui-même à 2e-5 de fmi). Mesure en cours de la dispersion CPU–CUDA de la référence sur
-cette quantité, avant toute correction.
+six (entrée : R_p z de Rust, lui-même à 2e-5 de fmi). **Non tenu tel qu'écrit.** Cause mesurée avant toute
+correction, comme en G2.1 : la mise à jour de fmi (R_p z en coordonnées `f32`, `update_phases`, profil, gains globaux)
+refaite en PyTorch `f32` sur CPU depuis le même état s'écarte de la sortie CUDA de la référence de 1,71e-5 / 1,81e-5 /
+3,70e-5 (sub000, yz / xy / zx) et 1,04e-5 / 1,97e-5 / 0,98e-5 (subB) : du même ordre que Rust (quatre plans sur six en
+dessous, deux au-dessus, de 15 % au plus). Les phases y passent par l'angle d'un flou de x, sensible là où |G(x)| est
+petit.
+**Amendement proposé** : seuil des sensibilités mises à jour porté à 3 fois la dispersion CPU–CUDA de la référence,
+soit 1e-4 ; gains globaux inchangés (1e-5 absolu, tenus à 6e-8).
