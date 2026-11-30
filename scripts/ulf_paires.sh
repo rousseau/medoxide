@@ -4,10 +4,11 @@
 # `spinloop_recon.ulf_pairs export`) en local, compile `ulf_paire`, puis écrit `<nom>.medoxide-g<graine>.h5` et son
 # journal dans $SORTIE pour chaque graine. Les entrées locales sont effacées à la fin.
 #
-#     lance rtx oxide/medoxide -b <branche> --vers garage:<bucket>/calculs -- \
+#     lance pgx oxide/medoxide -b <branche> --vers garage:<bucket>/calculs -- \
 #         'bash scripts/ulf_paires.sh garage:<bucket>/<dossier des paires> [cuda|wgpu|cpu] [graines...]'
 #
-# Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`).
+# Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). Sur la RTX 2080 Ti (11 Go), l'estimation
+# manque de mémoire GPU, même pour une paire 2D (2026-11-30) : PGX.
 set -euo pipefail
 SOURCE=${1:?dossier Garage des paires}
 DISPOSITIF=${2:-cuda}
@@ -18,6 +19,11 @@ ENTREES=$(mktemp -d "${TMPDIR:-/tmp}/ulf-paires-XXXXXX")
 trap 'rm -rf "$ENTREES"' EXIT
 
 rclone copy "$SOURCE" "$ENTREES" --include "*.reg.h5" --include "*.inv.h5" --include "*.pair.json"
+# Linux aarch64 (PGX) : cmake de ~/.local/bin, liaison CUDA par lld (README)
+if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then
+    export PATH="$HOME/.local/bin:$PATH"
+    export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=lld}"
+fi
 FEATURES=()
 [ "$DISPOSITIF" = cuda ] && FEATURES=(--features cuda)
 cargo build --release -q -p medoxide-ulf --example ulf_paire "${FEATURES[@]}"
