@@ -1277,7 +1277,7 @@ Sorties : NIfTI à 1 mm pour α = 1 et 0,5, tableau des écarts aux données par
    la lecture et l'assemblage de l'étape 1 et du HQS.
 3. **Chaîne complète** : l'étape 1 de Rust (`ulf_paire`, graine fixée) est calculée une fois par plan ; la même sortie
    alimente fmi (`p1_etape2.py --p1 <sorties de Rust>`, une exécution par sujet sur la RTX, environ 1 h) et `ulf_sr`.
-   Critère : celui de G4.4 tel qu'il aura été tranché, avec fmi nourri par l'étape 1 de Rust pour référence. Ceci
+   Critère : celui de G4.4 amendé (tenu), avec fmi nourri par l'étape 1 de Rust pour référence. Ceci
    remplace « l'enveloppe de G4.4 élargie de l'écart dû à l'étape 1 » : la comparaison directe isole le portage de
    l'étape 2, et l'écart dû à l'étape 1 est rapporté à part (écarts aux données des deux références), sans seuil.
    Un passage de `ulf_sr` sans `--etape1` vérifie en plus que la chaîne tourne d'un bout à l'autre (écarts aux données
