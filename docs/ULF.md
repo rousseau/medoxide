@@ -1081,3 +1081,33 @@ Corrections sans effet sur les résultats rapportés plus haut :
   dans les adjoints n'est détecté qu'ainsi.
 - Commentaires : la coupure du graphe et `Bilan::secondes_operateur` décrivaient encore le modèle CPR sur CPU (avant
   P4 ter) ; la phrase sur la graine du critère 4 de P6 est précisée.
+
+## Grille du champ de la jointe dans `ulf_paire` (2026-12-01)
+
+L'expérience 4 de Spinloop (medoxide contre fmi `estimate_b0_pair` sur 19 paires de lecture réelles) trouvait le B0 de
+medoxide toujours un peu plus haut que celui de fmi (décalage moyen de +0,01 à +0,09 pixel de lecture, 0,06 à 0,20 pixel
+rms), avec des images et des résidus identiques. Cause : `ulf_paire` reprenait pour la jointe la grille du champ du
+réglage de recherche `finest32` de P1 (2 → 32, `ConfigGrille::champ_p1`), alors que `estimate_b0_pair` prend
+`B0_ENCODING` (2 → 16) aux deux étapes. Tout le reste est identique (temps et remplissage, fenêtre, bornes, champ
+offset + amplitude · forme, pertes, poids, lr, itérations). La méthode B, déjà en 2 → 16, s'accordait en moyenne avec
+l'étape 1 de fmi (±0,03 pixel).
+
+`ulf_paire` prend désormais `champ_b()` (2 → 16) pour la jointe ; `--champ-joint 32` redonne le réglage de P1 (`jointe_p1`
+et les références de P4 bis ne changent pas). Vérifié sur les quatre paires de vérification 2D de Spinloop (Mac, wgpu,
+`f32`, graines 0 et 1 contre fmi graines 0 et 1) :
+
+| paire | décalage moyen, 2 → 32 | décalage moyen, 2 → 16 | rms, 2 → 32 | rms, 2 → 16 | 1 − corr. images, 32 → 16 |
+|---|---|---|---|---|---|
+| b0-chk-y | +0,025 | −0,003 | 0,067 | 0,024 | 8,6e-4 → 6,8e-5 |
+| b0-chk-z | +0,025 | −0,011 | 0,064 | 0,058 | 4,9e-5 → 1,2e-5 |
+| b4-chk-y | +0,042 | +0,037 | 0,141 | 0,127 | 1,5e-3 → 2,2e-3 |
+| b4-chk-z | +0,043 | −0,027 | 0,119 | 0,086 | 2,3e-4 → 6,9e-5 |
+
+(pixels de lecture). En 2 → 32, le Mac (wgpu) redonne le décalage moyen de la RTX (CUDA) à 0,02 pixel près : ni le
+dispositif ni le `f32` n'expliquent le décalage. En 2 → 16, il change de signe d'une paire à l'autre et reste dans
+l'écart entre deux graines de medoxide (0,03 à 0,11 pixel rms) ; ce qui sépare encore medoxide de fmi est surtout
+l'initialisation des réseaux (générateurs de Burn et de PyTorch différents), pas le réglage.
+
+**Attention : la PGX (GB10, CUDA) donne le 2026-12-01 des résultats faux** sur ces mêmes paires (méthode B qui ne
+converge pas, perte finale positive au lieu de −0,58 sur la RTX ; B0 décalé de plusieurs pixels ; graines incohérentes),
+avec l'une ou l'autre grille. À comprendre avant tout calcul de medoxide sur la PGX.
