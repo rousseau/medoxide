@@ -28,3 +28,7 @@ medoxide-core = { path = "../medoxide-core" }
 
 [features]
 cuda = ["burn/cuda"]
+# Autoréglage des noyaux et fusion des opérations de CubeCL (CUDA, wgpu), absents sans les options par défaut de burn
+# (workspace) : à l'essai (docs/ULF.md, durée du DRUNet), non activés par défaut.
+autotune = ["burn/autotune"]
+fusion = ["burn/fusion"]
