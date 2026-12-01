@@ -1513,4 +1513,17 @@ P6), la même pour fmi (`p1_etape2.py`, a priori affiné) et pour `ulf_sr --etap
 volume (α = 0,5) ; écarts aux données 1,4641 / 1,7737 / 1,4972 contre 1,4598 / 1,7734 / 1,4991 (≤ 0,3 %). Durée : fmi
 fait la SR en 15 min sur la RTX, `ulf_sr` en 1 h 52. Le débruitage 2,5D par le DRUNet en prend l'essentiel (≈ 490 s sur
 554 par itération, estimé à partir de G4.1 à G4.4) ; burn est compilé sans `autotune` ni `fusion` dans le workspace,
-mesure en cours (`scripts/mesure_drunet.sh`). Restent : sub000 avec l'étape 1 calculée dans `ulf_sr`, subB.
+mesure en cours (`scripts/mesure_drunet.sh`).
+
+**G5.3, subB : tenu sur CUDA** (même calcul) : volume à 2,39e-6 de fmi à α = 0,5 (seuil 2,69e-6), 2,23e-6 à α = 1 ;
+écarts aux données 1,3615 / 1,4017 / 1,5910 contre 1,3600 / 1,4012 / 1,5911 pour fmi (≤ 0,11 %) ; `ulf_sr` 62 + 6627 s.
+
+**De bout en bout (`ulf_sr` sans `--etape1`), rapporté sans seuil.** sub000, CUDA : volume à 1,05e-2 de fmi nourri par
+l'étape 1 de `ulf_paire` (9,0e-3 à α = 1) ; écarts aux données 1,4606 / 1,7740 / 1,4969 (≤ 0,24 % de fmi) ; 441 s
+d'étape 1 pour les trois plans, durée totale 2 h. L'écart vient de l'étape 1, pas de l'étape 2 : `ulf_sr` tire la
+graine une fois pour les trois plans, `ulf_paire` une fois par plan, et la méthode B part d'une initialisation
+aléatoire. Les deux étapes 1 atteignent des pertes à ± 1 % l'une de l'autre (méthode B, yz : −0,3667 contre −0,3635 ;
+jointe : −1,9075e-2 contre −1,9013e-2) mais des minima différents : b0 à 49 % / 3,6 % / 38 % (yz / xy / zx), u à
+4,3 % / 0,31 % / 3,0 %. La SR en hérite à 1 % près, l'ordre de l'écart entre l'étape 1 de Rust et celle de P1
+(1,18e-2). Cette variabilité de l'étape 1 est celle de fmi (initialisation aléatoire de la méthode B) ; elle n'est pas
+un critère du portage.
