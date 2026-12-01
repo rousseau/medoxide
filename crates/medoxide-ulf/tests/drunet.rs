@@ -1,6 +1,7 @@
 //! DRUNet (docs/ULF.md, G4.2), tests sans poids privés : complément des coupes au multiple de 8 contre une version
 //! naïve (réflexion, répétition du bord), forme de la sortie du réseau (poids aléatoires), chargement des poids gris de
-//! deepinv convertis (`MEDOXIDE_ULF_DRUNET_GRIS`, ignoré sans elle). La comparaison à deepinv est dans `sr_cas.rs`.
+//! deepinv convertis (`MEDOXIDE_ULF_DRUNET_GRIS`, ignoré sans elle), convolution 3 × 3 par im2col contre `Conv2d`. La
+//! comparaison à deepinv est dans `sr_cas.rs`.
 
 use std::path::Path;
 
@@ -62,4 +63,26 @@ fn charge_les_poids_gris() {
     Drunet::charger(Path::new(&chemin), Some(SHA256_GRIS), &device).unwrap();
     let err = Drunet::charger(Path::new(&chemin), Some(&"0".repeat(64)), &device).unwrap_err();
     assert!(err.contains("SHA-256"), "{err}");
+}
+
+#[test]
+fn conv3_im2col_comme_conv2d() {
+    use burn::nn::conv::Conv2dConfig;
+    use burn::nn::PaddingConfig2d;
+    use burn::tensor::{DType, Distribution};
+    use medoxide_ulf::drunet::conv3_im2col;
+    let device = Device::flex();
+    for (b, c, co, h, w) in [(2, 3, 5, 7, 9), (1, 8, 8, 16, 12)] {
+        let conv = Conv2dConfig::new([c, co], [3, 3])
+            .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
+            .with_bias(false)
+            .init(&device);
+        let x = Tensor::<4>::random([b, c, h, w], Distribution::Uniform(-1.0, 1.0), (&device, DType::F32));
+        let r = conv.forward(x.clone());
+        let d = conv3_im2col(&conv, x);
+        assert_eq!(d.dims(), r.dims());
+        let n = |t: Tensor<4>| t.powi_scalar(2).sum().into_scalar::<f64>().sqrt();
+        let e = n(d - r.clone()) / n(r);
+        assert!(e < 1e-6, "écart {e}");
+    }
 }

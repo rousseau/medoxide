@@ -98,9 +98,34 @@ impl BlocResiduel {
     }
 
     fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let r = self.conv2.forward(relu(self.conv1.forward(x.clone())));
+        let r = conv3_im2col(&self.conv2, relu(conv3_im2col(&self.conv1, x.clone())));
         x + r
     }
+}
+
+/// Convolution 3 × 3 (complément 1, sans biais) par im2col : neuf tranches décalées de l'entrée complétée de zéros,
+/// puis un produit matriciel. Même résultat que `conv.forward` (écart relatif ≤ 1,5e-6 en `f32`) ; en `f32`, burn
+/// 0.22 n'a pour cette convolution qu'un noyau direct, 2,5 à 10 fois plus lent sur la RTX (docs/ULF.md, profil du
+/// DRUNet). Mémoire de travail : 9 × l'entrée.
+pub fn conv3_im2col(conv: &Conv2d, x: Tensor<4>) -> Tensor<4> {
+    let w = conv.weight.val();
+    let [b, c, h, l] = x.dims();
+    let [co, _, _, _] = w.dims();
+    let xp = x.pad([(1, 1), (1, 1)], PadMode::Constant(0.0));
+    let mut tranches = Vec::with_capacity(9);
+    for dy in 0..3 {
+        for dx in 0..3 {
+            tranches.push(
+                xp.clone()
+                    .slice([0..b, 0..c, dy..dy + h, dx..dx + l])
+                    .reshape([b, c, 1, h * l]),
+            );
+        }
+    }
+    // colonne c · 9 + ky · 3 + kx, l'ordre de `w.reshape([co, c · 9])`
+    let colonnes = Tensor::cat(tranches, 2).reshape([b, c * 9, h * l]);
+    let wm = w.reshape([1, co, c * 9]).repeat_dim(0, b);
+    wm.matmul(colonnes).reshape([b, co, h, l])
 }
 
 fn blocs(c: usize, device: &Device) -> Vec<BlocResiduel> {
