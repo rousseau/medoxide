@@ -1493,3 +1493,24 @@ poids aléatoires : volumes finis, écart aux données moyen 51,4 à l'initialis
 sur macOS arm64 ; Linux x86_64 avec le calcul de G5.3.
 
 Durée de `ulf_sr` sur Metal, une itération sans a priori (sub000) : assemblage 10 s, itération 153 s.
+
+**G4.1 sur la RTX, relancé seul** (calcul `1201-075133-medoxide-g5-chaine`, CUDA) : 3,82e-6 (sub000) et 4,82e-6 (subB),
+seuil 1e-4 ; 47 s pour les 6 itérations. L'échec mémoire venait de l'enchaînement des tests de G2 à G4.1 dans un même
+processus.
+
+**G5.3, sub000 : tenu sur CUDA et sur Metal** (calcul `1201-082454-medoxide-g5-chaine`, `scripts/g5_chaine.sh` ;
+comparaison `scripts/compare_g5.py`). Étape 1 de Rust (`ulf_paire`, graine 0, CUDA : 47 + 102 s par plan, comme en
+P6), la même pour fmi (`p1_etape2.py`, a priori affiné) et pour `ulf_sr --etape1` :
+
+| | CUDA (RTX) | Metal | seuil |
+|---|---|---|---|
+| volume final, écart à fmi, α = 0,5 | 2,38e-6 | 2,39e-6 | 4,44e-6 |
+| α = 1 | 1,96e-6 | 1,96e-6 | |
+| écart aux données yz / xy / zx (fmi : 1,4641 / 1,7737 / 1,4972) | 1,4651 / 1,7744 / 1,4972 | identiques | ± 0,5 % |
+| durée de `ulf_sr` (assemblage + PnP-HQS) | 47 + 6649 s | 13 + 12215 s | |
+
+Écart dû à l'étape 1, sans seuil : fmi nourri par l'étape 1 de Rust s'écarte de la référence de P1 de 1,18e-2 sur le
+volume (α = 0,5) ; écarts aux données 1,4641 / 1,7737 / 1,4972 contre 1,4598 / 1,7734 / 1,4991 (≤ 0,3 %). Durée : fmi
+fait la SR en 15 min sur la RTX, `ulf_sr` en 1 h 52. Le débruitage 2,5D par le DRUNet en prend l'essentiel (≈ 490 s sur
+554 par itération, estimé à partir de G4.1 à G4.4) ; burn est compilé sans `autotune` ni `fusion` dans le workspace,
+mesure en cours (`scripts/mesure_drunet.sh`). Restent : sub000 avec l'étape 1 calculée dans `ulf_sr`, subB.
