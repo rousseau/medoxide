@@ -1420,6 +1420,19 @@ Seuils tenus : 1e-3 pour le volume, ± 0,5 % pour les écarts aux données (au p
 42 min (190 s par itération environ). L'écart du volume (2e-5) est celui de chaque opérateur : la chaîne sans a
 priori ne l'amortit pas, alors que la référence avec a priori l'amortit d'un facteur 10 (seuil de G4.4 ci-dessus).
 
+**G4.4 tenu** (même test, `MEDOXIDE_ULF_SR_MODE=avec`, DRUNet affiné, Metal), seuil amendé (α = 0,5) :
+
+| | sub000 | subB |
+|---|---|---|
+| volume final, écart à la référence de P1, α = 0,5 (seuil) | 1,35e-6 (4,44e-6) | 0,90e-6 (2,69e-6) |
+| α = 1 (seuil indicatif) | 1,25e-6 (4,05e-6) | 0,80e-6 (2,22e-6) |
+| écart aux données yz / xy / zx (référence) | 1,4608 / 1,7741 / 1,4991 (1,4598 / 1,7734 / 1,4991) | 1,3613 / 1,4002 / 1,5781 (1,3598 / 1,3998 / 1,5783) |
+
+L'écart de Rust à fmi est du même ordre que celui des exécutions de fmi en coordonnées `f64` (1,48e-6 et 0,90e-6) :
+l'a priori amortit l'écart des opérateurs chez Rust comme chez fmi. Écarts aux données à 0,11 % au plus. Durée sur
+Metal : 3 h 05 par sujet (débruitage 2,5D : 13 min par itération) ; la RTX reste à mesurer (G4.5), après correction
+de l'échec mémoire de G4.1. **G4.1 à G4.4 sont tenus sur Metal.**
+
 **G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
 (R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
 application directe ou adjointe (Metal : 2,7–3,6 s).
