@@ -1108,6 +1108,47 @@ dispositif ni le `f32` n'expliquent le décalage. En 2 → 16, il change de sign
 l'écart entre deux graines de medoxide (0,03 à 0,11 pixel rms) ; ce qui sépare encore medoxide de fmi est surtout
 l'initialisation des réseaux (générateurs de Burn et de PyTorch différents), pas le réglage.
 
-**Attention : la PGX (GB10, CUDA) donne le 2026-12-01 des résultats faux** sur ces mêmes paires (méthode B qui ne
-converge pas, perte finale positive au lieu de −0,58 sur la RTX ; B0 décalé de plusieurs pixels ; graines incohérentes),
-avec l'une ou l'autre grille. À comprendre avant tout calcul de medoxide sur la PGX.
+La PGX (GB10, CUDA) donnait le 2026-12-01 des résultats faux sur ces mêmes paires, avec l'une ou l'autre grille : voir
+la section suivante (corrigé).
+
+## Produits matriciels TF32 sur la PGX (2026-12-01)
+
+**Constat.** Sur la PGX (NVIDIA GB10, compute capability 12.1, pilote 580, CUDA 13.0), `ulf_paire` ne convergeait pas :
+perte de la méthode B qui remonte (−0,40 au pas 0, −0,14 au pas 399 sur b0-chk-y, contre −0,58 sur la RTX et le Mac),
+lissage 1 000 fois celui de la RTX dès le pas 0 (3,0 contre 2,6e-3), B0 décalé de 6 à 21 pixels de lecture en moyenne par
+rapport au Mac, graines en désaccord de 1 à 27 pixels. 26 s par paire 2D, plus vite que la RTX (40 s).
+
+**Cause.** Le test du critère 1 de P4 bis (`tests/inr.rs`, `MEDOXIDE_ULF_CUDA=1`, feature `cuda`) échoue sur la PGX :
+l'encodage (lecture des tables par `gather`) y est exact (6e-8), mais la sortie du MLP s'écarte de 1,1e-4 à 1,2e-3 et
+ses gradients de 2,6e-3 (seuils 1e-6 et 1e-5 ; PyTorch `f32` : 4e-8). C'est l'arrondi TF32 (10 bits de mantisse) :
+l'autotune du produit matriciel de Burn 0.22.1 (`burn-cubecl`, `kernel/matmul/tune/base.rs`) compte parmi ses candidats
+`f32` des noyaux à cœurs tenseurs qui convertissent les entrées en TF32 (`adjust_dtypes`, « f32 to tf32 ») dès que le GPU
+le permet (CUDA, Ampere et après) ; ils sont les plus rapides, il les choisit, et aucune option de Burn ne les écarte.
+La RTX 2080 Ti (sm_75) et Metal n'ont pas de TF32. Le bruit de 1e-4 d'un voxel à l'autre sur la sortie du réseau du champ
+suffit à faire exploser son lissage (dérivées secondes), et la méthode B part dans une autre direction. Le compilateur
+(lld, cmake de `~/.local/bin`) n'y est pour rien. Ce n'est pas un défaut de Burn à proprement parler (c'est son choix de
+précision, comme l'ancien `allow_tf32` de PyTorch), mais il n'est pas documenté et ne se règle pas.
+
+**Correctif.** `medoxide_ulf::produit::produit` remplace `matmul` pour les trois produits de l'étape 1 (MLP de l'INR,
+DFT de l'opérateur CPR, flou de la LNCC) : en `f32` sur un GPU CUDA de compute capability ≥ 8.0 (empreinte `ptx_smNN` de
+`Device::identity`), il calcule le produit en `f64` (conversion aller-retour, gradients compris). Ailleurs, rien ne change
+(RTX, Mac, CPU : mêmes résultats qu'avant). `MEDOXIDE_ULF_TF32=1` rend le produit natif, pour reproduire le défaut ou
+mesurer le temps.
+
+**Vérification** (PGX, commit `8fdbf9a`, mêmes quatre paires 2D, grille 2 → 16 ; Mac wgpu au même commit, graine 0 ;
+pixels de lecture, dans le masque) :
+
+| paire | PGX − Mac, avant (moy. / rms) | PGX − Mac, après | graine 0 − 1 sur la PGX, avant | après |
+|---|---|---|---|---|
+| b0-chk-y | −5,90 / 6,16 | −0,003 / 0,025 | +0,96 / 3,97 | −0,002 / 0,026 |
+| b0-chk-z | −0,13 / 8,57 | +0,002 / 0,027 | +26,6 / 28,3 | +0,012 / 0,039 |
+| b4-chk-y | −7,53 / 8,19 | −0,002 / 0,058 | −26,1 / 26,5 | −0,021 / 0,110 |
+| b4-chk-z | −20,8 / 21,3 | +0,038 / 0,087 | −3,71 / 5,66 | +0,059 / 0,128 |
+
+Le test INR passe sur la PGX (sorties 1,0e-6, gradients 7,2e-6), le test de l'opérateur aussi (2,7e-7) ; avec
+`MEDOXIDE_ULF_TF32=1`, le test INR échoue de nouveau comme avant. Pertes finales de la méthode B : −0,581 sur
+b0-chk-y (RTX −0,581, Mac −0,581).
+
+**Coût.** Le `f64` est lent sur la GB10 : 87 s par paire 2D (méthode B 26 s, jointe 60 s), contre 26 s en TF32 et 40 s
+sur la RTX. Les paires 3D sont à mesurer. Si le temps compte, piste : un produit en trois passes TF32 (découpage
+haut/bas des opérandes) avec un retour écrit à la main, ou un noyau `f32` sans cœurs tenseurs si Burn en ouvre l'accès.

@@ -9,8 +9,8 @@
 #
 # Options de plus pour `ulf_paire` dans ULF_PAIRE_OPTIONS (par exemple `--champ-joint 32`, le réglage finest32 de P1).
 # Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). RTX 2080 Ti (11 Go), 2026-11-30 : 115 × 115 × 22
-# en 80 s, 115 × 115 × 45 en 150 s, 2D en 40 s ; 230 × 115 × 45 (lecture suréchantillonnée) manque de mémoire GPU. La PGX
-# (GB10) est environ dix fois plus lente pour ce calcul.
+# en 80 s, 115 × 115 × 45 en 150 s, 2D en 40 s ; 230 × 115 × 45 (lecture suréchantillonnée) manque de mémoire GPU. PGX
+# (GB10), 2026-12-01 : 2D en 87 s (produits matriciels en f64 contre le TF32, docs/ULF.md).
 set -euo pipefail
 SOURCE=${1:?dossier Garage des paires}
 DISPOSITIF=${2:-cuda}
