@@ -7,6 +7,7 @@
 #   lance rtx oxide/medoxide -b <branche> --vers garage:dev-fridge-magnet-imaging/calculs --nom g5-chaine -- \
 #       'MEDOXIDE_ULF_SR=<sujet>:registration_fine.pt,<sujet>:registration_warp.pt \
 #        CAS_GARAGE=garage:dev-fridge-magnet-imaging/calculs/<calcul cas_sr>/cas bash scripts/g5_chaine.sh'
+# (sans CAS_GARAGE : G4.1 sauté)
 #
 # Sorties dans $SORTIE : etape1_rust/<sujet>/<plan>.h5, ulf_sr/<sujet>/ (sr_a*.nii.gz, sr.tsv, journal),
 # ulf_sr_complet/<sujet>/, fmi_rust/<sujet>.h5 (volumes et écarts de fmi, `volumes_sr.py`), recalage/<sujet>.h5.
@@ -16,16 +17,19 @@ C=$HOME/Exp/fridge-magnet-imaging
 PY=$C/.venv/bin/python
 REF=904827d1fe27e73f3c6c66b2231048d09fb4ec85
 G=garage:dev-fridge-magnet-imaging/references-p1
-X=$S/target/release/examples
+# dossier cible de cargo (partagé entre les calculs par `lance`, pas forcément $S/target)
+X=$(cargo metadata --format-version 1 --no-deps | $PY -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/examples
 export MEDOXIDE_ULF_A_PRIORI=$SORTIE/a_priori.safetensors
 
 cargo build -q --release -p medoxide-ulf --features cuda --example ulf_paire --example ulf_sr
 
-echo "== G4.1 seul sur CUDA"
-rclone copy "$CAS_GARAGE" "$SORTIE/cas/"
-MEDOXIDE_ULF_CUDA=1 MEDOXIDE_ULF_SR_CAS="$SORTIE/cas" cargo test -q --release -p medoxide-ulf --features cuda \
-  --test sr_cas -- --nocapture --test-threads 1 g4_gradient_conjugue 2>&1 | grep -vE "^\s*$" || echo "ÉCHEC G4.1"
-rm -rf "$SORTIE/cas"
+if [ -n "${CAS_GARAGE:-}" ]; then
+  echo "== G4.1 seul sur CUDA"
+  rclone copy "$CAS_GARAGE" "$SORTIE/cas/"
+  MEDOXIDE_ULF_CUDA=1 MEDOXIDE_ULF_SR_CAS="$SORTIE/cas" cargo test -q --release -p medoxide-ulf --features cuda \
+    --test sr_cas -- --nocapture --test-threads 1 g4_gradient_conjugue 2>&1 | grep -vE "^\s*$" || echo "ÉCHEC G4.1"
+  rm -rf "$SORTIE/cas"
+fi
 
 rclone copy $G/prior_drunet_1mm_hype.pt "$SORTIE/"
 $PY "$S/scripts/drunet_poids.py" "$SORTIE/prior_drunet_1mm_hype.pt" "$MEDOXIDE_ULF_A_PRIORI"
