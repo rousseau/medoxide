@@ -1525,5 +1525,8 @@ graine une fois pour les trois plans, `ulf_paire` une fois par plan, et la méth
 aléatoire. Les deux étapes 1 atteignent des pertes à ± 1 % l'une de l'autre (méthode B, yz : −0,3667 contre −0,3635 ;
 jointe : −1,9075e-2 contre −1,9013e-2) mais des minima différents : b0 à 49 % / 3,6 % / 38 % (yz / xy / zx), u à
 4,3 % / 0,31 % / 3,0 %. La SR en hérite à 1 % près, l'ordre de l'écart entre l'étape 1 de Rust et celle de P1
-(1,18e-2). Cette variabilité de l'étape 1 est celle de fmi (initialisation aléatoire de la méthode B) ; elle n'est pas
-un critère du portage.
+(1,18e-2). subB : volume à 1,15e-2 (1,08e-2 à α = 1) ; écarts aux données 1,3594 / 1,4019 / 1,6182 contre 1,3600 /
+1,4012 / 1,5911 (zx + 1,7 %) ; étape 1 : pertes à ± 0,8 %, b0 à 32 % / 4,7 % / 33 %, u à 9,7 % / 4,8 % / 8,1 % ;
+762 s d'étape 1, durée totale 2 h 08. Cette variabilité de l'étape 1 est celle de fmi (initialisation aléatoire de la
+méthode B) ; elle n'est pas un critère du portage. Pour spinloop : l'étape 1 ne fixe la SR qu'à 1 % près
+(déterminisme à graine égale non vérifié sur GPU).
