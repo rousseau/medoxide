@@ -1433,6 +1433,31 @@ l'a priori amortit l'écart des opérateurs chez Rust comme chez fmi. Écarts au
 Metal : 3 h 05 par sujet (débruitage 2,5D : 13 min par itération) ; la RTX reste à mesurer (G4.5), après correction
 de l'échec mémoire de G4.1. **G4.1 à G4.4 sont tenus sur Metal.**
 
+**G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
+(R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
+application directe ou adjointe (Metal : 2,7–3,6 s).
+
+**G4.1 sur la RTX : échec d'exécution, à reprendre.** Le test du gradient conjugué, lancé après ceux de G2 et G3 dans
+le même processus, s'arrête sur une erreur du GPU (« The bytes were never written », allocation en échec, probablement
+la mémoire de 11 Go) ; les écarts ne sont pas en cause (G4.1 tient sur Metal). À relancer seul sur la RTX, et à
+corriger avant G4.3 si la mémoire manque encore.
+
+**G4.2 tenu** (`drunet.rs` : `Drunet`, `debruiter_volume` ; `tests/drunet.rs` ; `tests/sr_cas.rs`,
+`g4_drunet_comme_deepinv`, Metal), seuil 1e-4 :
+
+| | sub000 | subB |
+|---|---|---|
+| lot de 8 coupes 232 × 320, poids affinés | 3,91e-7 | 3,75e-7 |
+| lot de 8 coupes, poids gris de deepinv | 3,95e-7 | 3,77e-7 |
+| débruitage 2,5D de max(u_cg, 0), poids affinés | 2,38e-7 | 2,29e-7 |
+
+Durées sur Metal : 9–10 s par lot de 8 coupes, 770–790 s pour un débruitage 2,5D (780 coupes) ; c'est l'étape la plus
+lente de l'itération HQS sur le Mac. Un écart à la conception : les poids ne sont pas convertis en Burnpack mais en
+safetensors (`scripts/drunet_poids.py`, conversion déterministe), lus directement par `burn-store` avec renommage des
+tenseurs ; le lecteur PyTorch de `burn-store` 0.22 refuse les archives des versions récentes de PyTorch (le fichier
+affiné de P1), alors qu'il lit l'ancien fichier gris. Le code vérifie l'empreinte du fichier converti
+(`SHA256_A_PRIORI`, source `1d8e575a…` gardée dans les métadonnées).
+
 ## G5 : chaîne `ulf_sr`, résultats (2026-12-01, en cours)
 
 Code : `bruit.rs` (modèle de bruit, espérance de ρ), `sr.rs` (`assembler`, `reconstruire`, `lire_recalage`,
@@ -1468,28 +1493,3 @@ poids aléatoires : volumes finis, écart aux données moyen 51,4 à l'initialis
 sur macOS arm64 ; Linux x86_64 avec le calcul de G5.3.
 
 Durée de `ulf_sr` sur Metal, une itération sans a priori (sub000) : assemblage 10 s, itération 153 s.
-
-**G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
-(R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
-application directe ou adjointe (Metal : 2,7–3,6 s).
-
-**G4.1 sur la RTX : échec d'exécution, à reprendre.** Le test du gradient conjugué, lancé après ceux de G2 et G3 dans
-le même processus, s'arrête sur une erreur du GPU (« The bytes were never written », allocation en échec, probablement
-la mémoire de 11 Go) ; les écarts ne sont pas en cause (G4.1 tient sur Metal). À relancer seul sur la RTX, et à
-corriger avant G4.3 si la mémoire manque encore.
-
-**G4.2 tenu** (`drunet.rs` : `Drunet`, `debruiter_volume` ; `tests/drunet.rs` ; `tests/sr_cas.rs`,
-`g4_drunet_comme_deepinv`, Metal), seuil 1e-4 :
-
-| | sub000 | subB |
-|---|---|---|
-| lot de 8 coupes 232 × 320, poids affinés | 3,91e-7 | 3,75e-7 |
-| lot de 8 coupes, poids gris de deepinv | 3,95e-7 | 3,77e-7 |
-| débruitage 2,5D de max(u_cg, 0), poids affinés | 2,38e-7 | 2,29e-7 |
-
-Durées sur Metal : 9–10 s par lot de 8 coupes, 770–790 s pour un débruitage 2,5D (780 coupes) ; c'est l'étape la plus
-lente de l'itération HQS sur le Mac. Un écart à la conception : les poids ne sont pas convertis en Burnpack mais en
-safetensors (`scripts/drunet_poids.py`, conversion déterministe), lus directement par `burn-store` avec renommage des
-tenseurs ; le lecteur PyTorch de `burn-store` 0.22 refuse les archives des versions récentes de PyTorch (le fichier
-affiné de P1), alors qu'il lit l'ancien fichier gris. Le code vérifie l'empreinte du fichier converti
-(`SHA256_A_PRIORI`, source `1d8e575a…` gardée dans les métadonnées).
