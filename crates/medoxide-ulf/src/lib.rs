@@ -9,5 +9,6 @@ pub mod jointe;
 pub mod methode_b;
 pub mod operateur;
 pub mod pertes;
+pub mod produit;
 
 pub use cpr::{ModeleCpr, Reel};

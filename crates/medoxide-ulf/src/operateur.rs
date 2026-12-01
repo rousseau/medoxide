@@ -16,6 +16,8 @@ use std::f64::consts::TAU;
 use burn::prelude::*;
 use burn::tensor::{DType, TensorData};
 
+use crate::produit::produit;
+
 /// Tenseur complexe : parties réelle et imaginaire.
 #[derive(Clone, Debug)]
 pub struct Complexe<const D: usize> {
@@ -87,8 +89,8 @@ impl<const D: usize> Complexe<D> {
 /// Produit matriciel complexe (lots compris).
 fn cmatmul<const D: usize>(a: &Complexe<D>, b: &Complexe<D>) -> Complexe<D> {
     Complexe {
-        re: a.re.clone().matmul(b.re.clone()) - a.im.clone().matmul(b.im.clone()),
-        im: a.re.clone().matmul(b.im.clone()) + a.im.clone().matmul(b.re.clone()),
+        re: produit(a.re.clone(), b.re.clone()) - produit(a.im.clone(), b.im.clone()),
+        im: produit(a.re.clone(), b.im.clone()) + produit(a.im.clone(), b.re.clone()),
     }
 }
 
