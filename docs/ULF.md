@@ -1433,6 +1433,42 @@ l'a priori amortit l'écart des opérateurs chez Rust comme chez fmi. Écarts au
 Metal : 3 h 05 par sujet (débruitage 2,5D : 13 min par itération) ; la RTX reste à mesurer (G4.5), après correction
 de l'échec mémoire de G4.1. **G4.1 à G4.4 sont tenus sur Metal.**
 
+## G5 : chaîne `ulf_sr`, résultats (2026-12-01, en cours)
+
+Code : `bruit.rs` (modèle de bruit, espérance de ρ), `sr.rs` (`assembler`, `reconstruire`, `lire_recalage`,
+`plans_depuis_fichiers`), `etape1.rs` (méthode B et jointe sorties de `ulf_paire`, même ordre de tirages), exemple
+`ulf_sr` ; scripts `recalage_h5.py`, `etape1_h5.py`, `etape1_npz.py`, `rho_fmi.py`, `g5_chaine.sh`. Un écart à la
+règle, sans effet sur les critères : `Entrees` garde le k-space non fenêtré et la fenêtre, et le modèle de bruit est
+calculé par l'étape 2 (`ModeleBruit::depuis_entrees`), pour que l'étape 1 n'échoue pas sur une paire sans assez de fond.
+
+**G5.1 tenu** (`tests/sr_g5.rs`, CPU, depuis les fichiers ISMRMRD) :
+
+| | sub000 | subB | seuil |
+|---|---|---|---|
+| profil du bruit (trois plans) | ≤ 2,8e-8 | ≤ 2,4e-8 | 1e-6 |
+| σ_p, w_p, σ_y | ≤ 1,1e-15 | ≤ 8,9e-16 | 1e-6 |
+| lignes acquises | identiques | identiques | |
+| acq | ≤ 4,8e-9 | ≤ 4,1e-9 | 1e-6 |
+| ρ de Rust (espérance) | 1,000631 | 1,000850 | |
+| ρ de fmi, moyenne de 200 tirages (écart-type de l'estimateur) | 1,000628 (3,5e-5) | 1,000848 (3,8e-5) | |
+| écart en erreurs-types | 1,24 | 1,03 | 3 |
+
+Le profil de référence est en `float32` dans les cas : l'écart de 2e-8 est l'arrondi. La référence a tiré ρ = 1,000577
+et 1,000813 : σ_HR de Rust est plus grand de 5e-5 et 4e-5 en relatif, dans la dispersion de l'estimateur de fmi.
+
+**G5.2 tenu** (`tests/sr_g5.rs`, Metal) : depuis les fichiers ISMRMRD, l'étape 1 de P1 et le fichier de recalage,
+les états de départ des cas de G4 : profil de lecture ≤ 2,6e-8, sensibilités initiales ≤ 2,0e-6, K_p ≤ 4,9e-7, R_p
+direct ≤ 2,3e-5 (seuil 5e-5), A_{p,a} assemblé (b0 à 1 mm, acq) ≤ 2,5e-6, mesures identiques, initialisation 7,3e-7 /
+7,5e-7, support identique, w_p et σ_y au 1e-15 (seuils 1e-5 et 1e-6).
+
+**G5.4, tests unitaires** (`tests/bruit.rs`, `tests/sr.rs`, CPU, sans données ni poids privés) : médiane et MAD,
+lissage, profil synthétique dans le fond, ρ contre un zéro-remplissage explicite par rustfft (≤ 1e-12) ; recalage HDF5
+(aller-retour, refus) ; plans refusés ; `reconstruire` sur un cas synthétique (grille fine 64³), avec et sans DRUNet aux
+poids aléatoires : volumes finis, écart aux données moyen 51,4 à l'initialisation, 38,6 après trois itérations. Tenus
+sur macOS arm64 ; Linux x86_64 avec le calcul de G5.3.
+
+Durée de `ulf_sr` sur Metal, une itération sans a priori (sub000) : assemblage 10 s, itération 153 s.
+
 **G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
 (R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
 application directe ou adjointe (Metal : 2,7–3,6 s).
