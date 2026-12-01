@@ -1225,7 +1225,7 @@ Hors de ces critères : la validation de la méthode elle-même (géométrie aux
 4. **Enveloppes des critères G4.3 et G4.4** : trois ré-exécutions de la référence et deux sans a priori sur la RTX, soit
    environ 2 h 30 de calcul (deux sujets, 15 min par exécution), lancées par `scripts/cas_sr.py`.
 
-### G5 : règle détaillée (proposée le 2026-11-30, à valider avant le code)
+### G5 : règle détaillée (proposée le 2026-11-30 ; **validée par François le 2026-12-01**)
 
 But : `medoxide-ulf` reconstruit à 1 mm depuis les six fichiers ISMRMRD d'un sujet, un fichier de recalage et
 (optionnellement) les poids de l'a priori, par une API que spinloop appelle sans passer par les fichiers de test.

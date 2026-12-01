@@ -4,11 +4,14 @@
 //! Étape 2, super-résolution multi-plans (G2 à G5) : rééchantillonnage R_p ([`reechantillonnage`]), modèle direct A_{p,a} ([`operateur_sr`]), flou et
 //! interpolation séparables ([`separable`]), pondération de l'attache ([`poids`]),
 //! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
-//! modèle multi-plans et gradient conjugué ([`multiplan`]).
+//! modèle multi-plans et gradient conjugué ([`multiplan`]), DRUNet ([`drunet`]), PnP-HQS ([`hqs`]), modèle de bruit
+//! ([`bruit`]), chaîne complète ([`sr`]).
 
+pub mod bruit;
 pub mod cpr;
 pub mod drunet;
 pub mod entrees;
+pub mod etape1;
 pub mod hqs;
 pub mod initialisation;
 pub mod inr;
@@ -22,5 +25,6 @@ pub mod poids;
 pub mod reechantillonnage;
 pub mod sensibilites;
 pub mod separable;
+pub mod sr;
 
 pub use cpr::{ModeleCpr, Reel};

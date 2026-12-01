@@ -15,13 +15,8 @@ use std::time::Instant;
 use burn::prelude::*;
 use burn::tensor::DType;
 use medoxide_ulf::entrees::depuis_fichiers;
-use medoxide_ulf::inr::{ChampB0, ConfigGrille, Encodage, ImageInr, InrHachage};
-use medoxide_ulf::jointe::{estimer, Reglages};
-use medoxide_ulf::methode_b::{estimer_b, ReglagesB};
-use medoxide_ulf::pertes::Donnees;
+use medoxide_ulf::etape1::etape1;
 use medoxide_ulf::Reel;
-use ndarray::Zip;
-use rustfft::num_complex::Complex64;
 
 struct Options {
     reg: String,
@@ -75,61 +70,8 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     );
     let device = dispositif(&o.dispositif);
     device.seed(o.graine);
-    let d = Donnees::<T>::nouveau(&e.k_reg, &e.k_inv, &e.temps, e.espacement_mm, &device);
-    let dims = d.dims;
-
-    // méthode B : champ de départ
-    let t_b = Instant::now();
-    let cfg_b = ConfigGrille::champ_b();
-    let enc_b = Encodage::nouveau(&cfg_b, dims, &device, dtype);
-    let champ_b = ChampB0::nouveau(
-        InrHachage::nouveau(&cfg_b, 1, 64, 2, &device, dtype),
-        e.bornes_b0[0],
-        e.bornes_b0[1],
-    );
-    let reglages_b = ReglagesB::default();
-    let (b0_init, _) = estimer_b(&d, champ_b, &enc_b, &reglages_b, |it, b| {
-        if it % 100 == 0 || it + 1 == reglages_b.n_iter {
-            println!(
-                "méthode B, pas {it:>3} : perte {:+.5e} (b0 {:+.5}, lissage {:.3e})",
-                b.totale, b.b0, b.lissage
-            );
-        }
-    });
-    let secondes_b = t_b.elapsed().as_secs_f64();
-
-    // estimation jointe
-    let t_j = Instant::now();
-    let (cfg_champ, cfg_image) = (ConfigGrille::champ_p1(), ConfigGrille::image_p1());
-    let enc_champ = Encodage::nouveau(&cfg_champ, dims, &device, dtype);
-    let enc_image = Encodage::nouveau(&cfg_image, dims, &device, dtype);
-    let champ = ChampB0::nouveau(
-        InrHachage::nouveau(&cfg_champ, 1, 64, 2, &device, dtype),
-        e.bornes_b0[0],
-        e.bornes_b0[1],
-    );
-    let image = ImageInr {
-        reseau: InrHachage::nouveau(&cfg_image, 2, 64, 2, &device, dtype),
-    };
-    let reglages = Reglages::default();
-    let r = estimer(
-        &d,
-        champ,
-        image,
-        &enc_champ,
-        &enc_image,
-        &b0_init,
-        &reglages,
-        |it, b| {
-            if it % 50 == 0 || it + 1 == reglages.n_iter {
-                println!(
-                    "jointe, pas {it:>3} : perte {:+.4e} (fidélité {:.3e}, image {:+.4}, b0 {:+.4})",
-                    b.totale, b.fidelite, b.image, b.b0
-                );
-            }
-        },
-    );
-    let secondes_j = t_j.elapsed().as_secs_f64();
+    let r = etape1::<T>(&e, &device, dtype, |l| println!("{l}"));
+    let (secondes_b, secondes_j) = (r.secondes_methode_b, r.secondes_jointe);
     let secondes = t0.elapsed().as_secs_f64();
     println!(
         "{} + {} : {secondes:.1} s (méthode B {secondes_b:.1} s, jointe {secondes_j:.1} s)",
@@ -137,13 +79,10 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     );
 
     let s = hdf5::File::create(&o.sortie).unwrap();
-    s.new_dataset_builder().with_data(&r.b0).create("b0_hz").unwrap();
-    let u = Zip::from(&r.u_re)
-        .and(&r.u_im)
-        .map_collect(|a, b| Complex64::new(*a, *b));
-    s.new_dataset_builder().with_data(&u).create("u").unwrap();
+    s.new_dataset_builder().with_data(&r.b0_hz).create("b0_hz").unwrap();
+    s.new_dataset_builder().with_data(&r.u).create("u").unwrap();
     s.new_dataset_builder()
-        .with_data(&b0_init)
+        .with_data(&r.b0_methode_b)
         .create("b0_methode_b")
         .unwrap();
     s.new_dataset_builder()
