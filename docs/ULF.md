@@ -1525,9 +1525,26 @@ fait la SR en 15 min sur la RTX, `ulf_sr` en 1 h 52. Le débruitage 2,5D par le 
 | PyTorch 2.10 (cuDNN 9.10) | 23 / 18 / 18 ms | 16,5 s |
 
 `autotune` et `fusion` ne changent rien (± 3 %) : on ne les active pas, et G4.2 et G4.4 restent valables tels quels.
-Burn est 30 fois plus lent que PyTorch sur ce réseau, et le coût par coupe croît avec la taille du lot. La cause
-probable est dans les noyaux de burn-cuda (convolutions f32 sans cuDNN) plutôt que dans le code du portage ; elle
-reste à localiser couche par couche.
+Burn est 30 fois plus lent que PyTorch sur ce réseau, et le coût par coupe croît avec la taille du lot.
+
+**Profil par couche** (calcul `1202-000153-medoxide-profil-drunet`, exemple `profil_drunet`, `scripts/profil_drunet.sh`,
+lot de 8 coupes 232 × 320, RTX). Les 56 convolutions 3 × 3 prennent 4,98 s des 5,11 s d'un passage (97 %) : 88 ms
+chacune à tous les niveaux, soit 490 Gflop/s. En `f32`, burn 0.22 n'a pour elles qu'un noyau direct ; ses GEMM
+implicites passent par les tensor cores, que la 2080 Ti n'offre pas en `f32`, d'où l'absence d'effet d'`autotune`.
+cuDNN fait la même convolution en 2,1 à 2,9 ms (15 à 20 « Tflop/s » nominaux, au-delà du pic `f32` de la carte :
+Winograd). Le reste (ReLU et sommes, convolutions 2 × 2, transposées) pèse 130 ms.
+
+| convolution 3 × 3, lot de 8 | niveau 0 (64) | 1 (128) | 2 (256) | 3 (512) | écart à `conv2d` f32 |
+|---|---|---|---|---|---|
+| `conv2d` f32 (direct) | 88,2 ms | 88,8 ms | 88,2 ms | 91,6 ms | |
+| im2col par 9 tranches décalées + `matmul`, f32 | 35,8 ms | 19,0 ms | 13,9 ms | 9,4 ms | 5e-7 à 1,5e-6 |
+| `conv2d` f16 avec `autotune` (tensor cores) | 3,9 ms | 2,1 ms | 1,9 ms | 1,9 ms | 3,4e-4 |
+| PyTorch f32 (cuDNN) | 2,5 ms | 2,1 ms | 2,3 ms | 2,9 ms | |
+
+Le f16 dépasse à lui seul le seuil de G4.2 (1e-4) : écarté. L'im2col en f32 garde la précision et ramènerait un passage
+à ≈ 1,3 s (débruitage 2,5D ≈ 125 s au lieu de 494, `ulf_sr` ≈ 40 min au lieu de 1 h 52 sur la RTX) ; il demande
+1,4 Go de mémoire de travail au niveau 0. Sur Metal, même gain aux niveaux 1 à 3 (800 Gflop/s contre 220 à 280), pas
+au niveau 0 (43 ms contre 15).
 
 **G5.3, subB : tenu sur CUDA** (même calcul) : volume à 2,39e-6 de fmi à α = 0,5 (seuil 2,69e-6), 2,23e-6 à α = 1 ;
 écarts aux données 1,3615 / 1,4017 / 1,5910 contre 1,3600 / 1,4012 / 1,5911 pour fmi (≤ 0,11 %) ; `ulf_sr` 62 + 6627 s.
