@@ -2,11 +2,16 @@
 //! l'écho, temps, bornes, espacement, masque), méthode B (champ de départ), puis estimation jointe B0 + image.
 //!
 //!     cargo run --release -p medoxide-ulf --example ulf_paire [--features cuda] -- \
-//!         <reg.h5> <inv.h5> <sortie.h5> [--dispositif cpu|wgpu|cuda] [--f64] [--graine n] [--ecrire-entrees]
+//!         <reg.h5> <inv.h5> <sortie.h5> [--dispositif cpu|wgpu|cuda] [--f64] [--graine n] [--champ-joint 16|32]
+//!         [--ecrire-entrees]
+//!
+//! Grille du champ de l'estimation jointe : par défaut celle de fmi `estimate_b0_pair` (`B0_ENCODING`, résolution 2 → 16,
+//! la même que la méthode B) ; `--champ-joint 32` reprend le réglage de recherche `finest32` de P1 (2 → 32). Avec 2 → 32,
+//! le champ joint s'écartait de celui de fmi de 0,1 à 0,3 pixel de lecture, avec un décalage moyen (docs/ULF.md, P6).
 //!
 //! `reg.h5` : lecture normale ; `inv.h5` : lecture inversée (format fmi). Sortie : `b0_hz`, `u` (complexe, à l'échelle
 //! des données), `b0_methode_b`, `masque` (uint8) ; attributs `secondes`, `secondes_methode_b`, `secondes_jointe`,
-//! `graine`, `dispositif`, `precision`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les images de la paire
+//! `graine`, `dispositif`, `precision`, `champ_joint`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les images de la paire
 //! (complexes, sur la grille, k-space fenêtré) servent à mesurer le résidu de la paire : `reg_brut`, `inv_brut` (Aᴴ(0) k),
 //! `reg_corrige` (Aᴴ(+b0) k_reg) et `inv_corrige` (Aᴴ(−b0) k_inv), calculées en `f64` sur l'hôte avec le champ final.
 //! `--ecrire-entrees` ajoute les
@@ -33,6 +38,7 @@ struct Options {
     dispositif: String,
     f64: bool,
     graine: u64,
+    champ_joint: u32,
     ecrire_entrees: bool,
 }
 
@@ -45,6 +51,7 @@ fn options() -> Options {
         dispositif: "cpu".into(),
         f64: false,
         graine: 0,
+        champ_joint: 16,
         ecrire_entrees: false,
     };
     while let Some(a) = args.next() {
@@ -52,6 +59,10 @@ fn options() -> Options {
             "--dispositif" => o.dispositif = args.next().expect("cpu, wgpu ou cuda"),
             "--f64" => o.f64 = true,
             "--graine" => o.graine = args.next().expect("graine").parse().expect("entier"),
+            "--champ-joint" => {
+                o.champ_joint = args.next().expect("16 ou 32").parse().expect("entier");
+                assert!(matches!(o.champ_joint, 16 | 32), "--champ-joint : 16 ou 32");
+            }
             "--ecrire-entrees" => o.ecrire_entrees = true,
             _ => panic!("option inconnue : {a}"),
         }
@@ -103,7 +114,12 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
 
     // estimation jointe
     let t_j = Instant::now();
-    let (cfg_champ, cfg_image) = (ConfigGrille::champ_p1(), ConfigGrille::image_p1());
+    let cfg_champ = if o.champ_joint == 32 {
+        ConfigGrille::champ_p1()
+    } else {
+        ConfigGrille::champ_b()
+    };
+    let cfg_image = ConfigGrille::image_p1();
     let enc_champ = Encodage::nouveau(&cfg_champ, dims, &device, dtype);
     let enc_image = Encodage::nouveau(&cfg_image, dims, &device, dtype);
     let champ = ChampB0::nouveau(
@@ -190,6 +206,7 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     attr("secondes_methode_b", secondes_b);
     attr("secondes_jointe", secondes_j);
     attr("graine", o.graine as f64);
+    attr("champ_joint", f64::from(o.champ_joint));
     attr("echo_reg", e.echo_reg);
     attr("echo_inv", e.echo_inv);
     attr("demi_largeur", e.demi_largeur);

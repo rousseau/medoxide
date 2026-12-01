@@ -7,6 +7,7 @@
 #     lance rtx|pgx oxide/medoxide -b <branche> --vers garage:<bucket>/calculs -- \
 #         'bash scripts/ulf_paires.sh garage:<bucket>/<dossier des paires> [cuda|wgpu|cpu] [graines...]'
 #
+# Options de plus pour `ulf_paire` dans ULF_PAIRE_OPTIONS (par exemple `--champ-joint 32`, le réglage finest32 de P1).
 # Sans graine : 0. Sans dispositif : cuda (compilé avec `--features cuda`). RTX 2080 Ti (11 Go), 2026-11-30 : 115 × 115 × 22
 # en 80 s, 115 × 115 × 45 en 150 s, 2D en 40 s ; 230 × 115 × 45 (lecture suréchantillonnée) manque de mémoire GPU. La PGX
 # (GB10) est environ dix fois plus lente pour ce calcul.
@@ -25,6 +26,8 @@ if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then
     export PATH="$HOME/.local/bin:$PATH"
     export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=lld}"
 fi
+# shellcheck disable=SC2206 # options séparées par des espaces
+OPTIONS=(${ULF_PAIRE_OPTIONS:-})
 FEATURES=()
 [ "$DISPOSITIF" = cuda ] && FEATURES=(--features cuda)
 cargo build --release -q -p medoxide-ulf --example ulf_paire "${FEATURES[@]}"
@@ -38,6 +41,7 @@ for reg in "$ENTREES"/*.reg.h5; do
     for g in "${GRAINES[@]}"; do
         echo "== $nom, graine $g"
         if "$BIN" "$reg" "$inv" "$SORTIE/$nom.medoxide-g$g.h5" --dispositif "$DISPOSITIF" --graine "$g" \
+            "${OPTIONS[@]}" \
             > "$SORTIE/$nom.medoxide-g$g.log" 2>&1; then
             tail -1 "$SORTIE/$nom.medoxide-g$g.log"
             n=$((n + 1))
