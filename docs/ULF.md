@@ -1512,8 +1512,22 @@ P6), la même pour fmi (`p1_etape2.py`, a priori affiné) et pour `ulf_sr --etap
 Écart dû à l'étape 1, sans seuil : fmi nourri par l'étape 1 de Rust s'écarte de la référence de P1 de 1,18e-2 sur le
 volume (α = 0,5) ; écarts aux données 1,4641 / 1,7737 / 1,4972 contre 1,4598 / 1,7734 / 1,4991 (≤ 0,3 %). Durée : fmi
 fait la SR en 15 min sur la RTX, `ulf_sr` en 1 h 52. Le débruitage 2,5D par le DRUNet en prend l'essentiel (≈ 490 s sur
-554 par itération, estimé à partir de G4.1 à G4.4) ; burn est compilé sans `autotune` ni `fusion` dans le workspace,
-mesure en cours (`scripts/mesure_drunet.sh`).
+554 par itération, estimé à partir de G4.1 à G4.4), ce que confirme la mesure ci-dessous.
+
+**Durée du DRUNet sur la RTX** (calcul `1201-210053-medoxide-mesure-drunet`, `scripts/mesure_drunet.sh` : coupes
+232 × 320, débruitage 2,5D d'un volume 230 × 230 × 320, soit 780 coupes en lots de 8) :
+
+| | par coupe (lots de 8 / 16 / 32) | débruitage 2,5D |
+|---|---|---|
+| Burn 0.22.1, CUDA, tel quel | 662 / 686 / 701 ms | 494 s |
+| avec `autotune` | 687 / 713 / 725 ms | 499 s |
+| avec `autotune` et `fusion` | 651 / 674 / 694 ms | 481 s |
+| PyTorch 2.10 (cuDNN 9.10) | 23 / 18 / 18 ms | 16,5 s |
+
+`autotune` et `fusion` ne changent rien (± 3 %) : on ne les active pas, et G4.2 et G4.4 restent valables tels quels.
+Burn est 30 fois plus lent que PyTorch sur ce réseau, et le coût par coupe croît avec la taille du lot. La cause
+probable est dans les noyaux de burn-cuda (convolutions f32 sans cuDNN) plutôt que dans le code du portage ; elle
+reste à localiser couche par couche.
 
 **G5.3, subB : tenu sur CUDA** (même calcul) : volume à 2,39e-6 de fmi à α = 0,5 (seuil 2,69e-6), 2,23e-6 à α = 1 ;
 écarts aux données 1,3615 / 1,4017 / 1,5910 contre 1,3600 / 1,4012 / 1,5911 pour fmi (≤ 0,11 %) ; `ulf_sr` 62 + 6627 s.
