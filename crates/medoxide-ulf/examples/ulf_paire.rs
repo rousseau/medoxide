@@ -6,7 +6,10 @@
 //!
 //! `reg.h5` : lecture normale ; `inv.h5` : lecture inversée (format fmi). Sortie : `b0_hz`, `u` (complexe, à l'échelle
 //! des données), `b0_methode_b`, `masque` (uint8) ; attributs `secondes`, `secondes_methode_b`, `secondes_jointe`,
-//! `graine`, `dispositif`, `precision`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`. `--ecrire-entrees` ajoute les
+//! `graine`, `dispositif`, `precision`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les images de la paire
+//! (complexes, sur la grille, k-space fenêtré) servent à mesurer le résidu de la paire : `reg_brut`, `inv_brut` (Aᴴ(0) k),
+//! `reg_corrige` (Aᴴ(+b0) k_reg) et `inv_corrige` (Aᴴ(−b0) k_inv), calculées en `f64` sur l'hôte avec le champ final.
+//! `--ecrire-entrees` ajoute les
 //! entrées de la méthode (`k_reg`, `k_inv`, `temps`, `espacement_mm`, `bornes_b0`), pour le critère 4 de P6.
 
 use std::path::Path;
@@ -19,7 +22,7 @@ use medoxide_ulf::inr::{ChampB0, ConfigGrille, Encodage, ImageInr, InrHachage};
 use medoxide_ulf::jointe::{estimer, Reglages};
 use medoxide_ulf::methode_b::{estimer_b, ReglagesB};
 use medoxide_ulf::pertes::Donnees;
-use medoxide_ulf::Reel;
+use medoxide_ulf::{ModeleCpr, Reel};
 use ndarray::Zip;
 use rustfft::num_complex::Complex64;
 
@@ -150,6 +153,22 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
         .with_data(&e.masque.mapv(u8::from))
         .create("masque")
         .unwrap();
+    // images de la paire, non corrigées puis corrigées par le champ final (résidu de la paire, critère 3 de l'expérience 4
+    // de Spinloop) ; inv est corrigé par −b0, comme dans les pertes
+    let modele = ModeleCpr::<f64>::new(dims, &e.temps);
+    let zero = r.b0.mapv(|_| 0.0);
+    let moins_b0 = r.b0.mapv(|v| -v);
+    for (nom, k, champ) in [
+        ("reg_brut", &e.k_reg, &zero),
+        ("inv_brut", &e.k_inv, &zero),
+        ("reg_corrige", &e.k_reg, &r.b0),
+        ("inv_corrige", &e.k_inv, &moins_b0),
+    ] {
+        s.new_dataset_builder()
+            .with_data(&modele.adjoint(k, champ))
+            .create(nom)
+            .unwrap();
+    }
     if o.ecrire_entrees {
         s.new_dataset_builder().with_data(&e.k_reg).create("k_reg").unwrap();
         s.new_dataset_builder().with_data(&e.k_inv).create("k_inv").unwrap();
@@ -183,6 +202,7 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
             .unwrap()
     };
     texte("dispositif", &o.dispositif);
+    texte("methode", "medoxide");
     texte("precision", if o.f64 { "f64" } else { "f32" });
     texte("plan", e.plan.as_deref().unwrap_or(""));
 }
