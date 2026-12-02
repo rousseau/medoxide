@@ -2,11 +2,14 @@
 //! inv), un fichier de recalage, l'étape 1 (calculée, ou lue), PnP-HQS avec l'a priori DRUNet → volumes à 1 mm.
 //!
 //!     cargo run --release -p medoxide-ulf --example ulf_sr [--features cuda] -- \
-//!         <dossier ISMRMRD> <recalage.h5> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
-//!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n]
+//!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
+//!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
-//! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ;
+//! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
+//!   calculé depuis l'étape 1 (`recalage::recaler`, G6 : rigide, κ, SR intermédiaire, recalage fin, puis, sauf avec
+//!   `--sans-deformation`, seconde SR et déformation de lecture), écrit dans `<sortie>/recalage.h5` ; tous les plans du
+//!   dossier ;
 //! - `--etape1` : dossier de `<plan>.h5` (`b0_hz`, `u`), sorties de `ulf_paire` ou `scripts/etape1_h5.py` ; sans lui,
 //!   l'étape 1 est calculée (graine `--graine`, fixée une fois avant le premier plan) et écrite dans
 //!   `<sortie>/etape1/` ;
@@ -24,7 +27,14 @@ use burn::tensor::DType;
 use medoxide_ulf::drunet::Drunet;
 use medoxide_ulf::entrees::depuis_fichiers;
 use medoxide_ulf::etape1::etape1;
-use medoxide_ulf::sr::{lire_recalage, paires_du_dossier, plans_depuis_fichiers, reconstruire, PlanEntree, ReglagesSr};
+use std::collections::BTreeMap;
+
+use medoxide_ulf::recalage::{recaler, ReglagesChaine};
+use medoxide_ulf::reechantillonnage::Recalage;
+use medoxide_ulf::sr::{
+    ecrire_recalage, lire_recalage, paires_du_dossier, plans_depuis_dossiers, plans_depuis_fichiers, reconstruire,
+    PlanEntree, ReglagesSr, PLANS,
+};
 
 struct Options {
     ismrmrd: PathBuf,
@@ -35,6 +45,7 @@ struct Options {
     dispositif: String,
     graine: u64,
     iterations: Option<usize>,
+    deformation: bool,
 }
 
 fn options() -> Options {
@@ -48,6 +59,7 @@ fn options() -> Options {
         dispositif: "cpu".into(),
         graine: 0,
         iterations: None,
+        deformation: true,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -56,6 +68,7 @@ fn options() -> Options {
             "--dispositif" => o.dispositif = args.next().expect("cpu, wgpu ou cuda"),
             "--graine" => o.graine = args.next().expect("graine").parse().expect("entier"),
             "--iterations" => o.iterations = Some(args.next().expect("n").parse().expect("entier")),
+            "--sans-deformation" => o.deformation = false,
             _ => panic!("option inconnue : {a}"),
         }
     }
@@ -76,10 +89,9 @@ fn dispositif(nom: &str) -> Device {
 fn calculer_etape1(o: &Options, dossier: &Path) {
     std::fs::create_dir_all(dossier).unwrap();
     let paires = paires_du_dossier(&o.ismrmrd).unwrap_or_else(|e| panic!("{e}"));
-    let recalages = lire_recalage(&o.recalage).unwrap_or_else(|e| panic!("{e}"));
     let device = dispositif(&o.dispositif).autodiff();
     device.seed(o.graine);
-    for nom in recalages.keys() {
+    for nom in noms_des_plans(o).iter() {
         let (reg, inv) = &paires[nom];
         let e = depuis_fichiers(reg, inv).unwrap_or_else(|err| panic!("{err}"));
         let t = Instant::now();
@@ -93,6 +105,28 @@ fn calculer_etape1(o: &Options, dossier: &Path) {
             .unwrap()
             .write_scalar(&(o.graine as f64))
             .unwrap();
+    }
+}
+
+/// Le recalage est-il à calculer (G6) ?
+fn recalage_calcule(o: &Options) -> bool {
+    o.recalage.as_os_str() == "calcul"
+}
+
+/// Plans traités : ceux du recalage, ou tous ceux du dossier s'il est calculé.
+fn noms_des_plans(o: &Options) -> Vec<String> {
+    if recalage_calcule(o) {
+        let paires = paires_du_dossier(&o.ismrmrd).unwrap_or_else(|e| panic!("{e}"));
+        PLANS
+            .iter()
+            .filter(|p| paires.contains_key(**p))
+            .map(|p| p.to_string())
+            .collect()
+    } else {
+        lire_recalage(&o.recalage)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into_keys()
+            .collect()
     }
 }
 
@@ -118,14 +152,49 @@ fn main() {
             d
         }
     };
-    let plans: Vec<PlanEntree> =
-        plans_depuis_fichiers(&o.ismrmrd, &o.recalage, &dossier_etape1).unwrap_or_else(|e| panic!("{e}"));
     let device = dispositif(&o.dispositif);
     let a_priori = (!o.sans_a_priori).then(|| Drunet::a_priori(&device).unwrap_or_else(|e| panic!("{e}")));
     let mut reglages = ReglagesSr::default();
     if let Some(n) = o.iterations {
         reglages.hqs.n_iter = n;
     }
+    let plans: Vec<PlanEntree> = if recalage_calcule(&o) {
+        let provisoire: BTreeMap<String, Recalage> = noms_des_plans(&o)
+            .into_iter()
+            .map(|n| {
+                (
+                    n,
+                    Recalage {
+                        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                        t: [0.0; 3],
+                        deformation: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        let plans = plans_depuis_dossiers(&o.ismrmrd, provisoire, &dossier_etape1).unwrap_or_else(|e| panic!("{e}"));
+        let t = Instant::now();
+        let chaine = ReglagesChaine {
+            sr: reglages.clone(),
+            deformation: o.deformation,
+            ..ReglagesChaine::default()
+        };
+        let recalages = recaler(&plans, a_priori.as_ref(), &chaine, &device, |l| {
+            println!("recalage : {l}")
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        println!("recalage : {:.0} s", t.elapsed().as_secs_f64());
+        ecrire_recalage(&o.sortie.join("recalage.h5"), &recalages).unwrap_or_else(|e| panic!("{e}"));
+        plans
+            .into_iter()
+            .map(|mut p| {
+                p.recalage = recalages[&p.nom].clone();
+                p
+            })
+            .collect()
+    } else {
+        plans_depuis_fichiers(&o.ismrmrd, &o.recalage, &dossier_etape1).unwrap_or_else(|e| panic!("{e}"))
+    };
     let t_sr = Instant::now();
     let r = reconstruire(&plans, a_priori.as_ref(), &reglages, &device, |it| {
         println!(

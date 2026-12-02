@@ -246,7 +246,7 @@ fn g5_2_assemblage_comme_fmi() {
         .unwrap();
         let reglages = ReglagesSr {
             extension: f.attr("ext").unwrap().read_scalar::<i64>().unwrap() as usize,
-            plancher_poids: attr(f, "plancher"),
+            plancher_poids: Some(attr(f, "plancher")),
             ..ReglagesSr::default()
         };
         let pb = assembler(&plans, &reglages, &device).unwrap();

@@ -31,10 +31,18 @@ use ndarray::{Array3, Axis};
 use rustfft::num_complex::Complex64;
 use rustfft::FftPlanner;
 
+use std::collections::BTreeMap;
+
+use crate::bruit::ModeleBruit;
+use crate::drunet::Drunet;
+use crate::hqs::mettre_a_jour_sensibilites;
 use crate::operateur::Complexe;
 use crate::operateur_sr::OperateurSr;
 use crate::poids::PonderationK;
+use crate::poids::AXE_X_REF;
+use crate::reechantillonnage::Recalage;
 use crate::reechantillonnage::{exposants_deformation, ECHELLE_DEFORMATION};
+use crate::sr::{assembler, axe_repli, reconstruire, ErreurSr, PlanEntree, ReglagesSr};
 
 /// Pas (mm) de la grille isotrope du recalage.
 pub const PAS: f64 = 2.0;
@@ -1218,4 +1226,185 @@ pub fn recaler_sur_attache(u: &Volume, plan: &PlanAttache, reglages: &ReglagesAt
         perte0,
         grad0,
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// G6.5 : chaîne complète
+
+/// Réglages de la chaîne du recalage ; `Default` : ceux de fmi @ 904827d (référence de P1).
+#[derive(Clone, Debug)]
+pub struct ReglagesChaine {
+    pub recalage: ReglagesRecalage,
+    /// Réglages de la SR ; les deux SR intermédiaires en dérivent (α = 1 ; la première sans K_p, la seconde avec
+    /// plancher 0,1 et λ = 0,05, comme `sr1mm_…_k_f320i_p_a1` et `sr1mm_…_kr_f320i_p_w0.1_l0.05_a1`).
+    pub sr: ReglagesSr,
+    /// Déformation de lecture (G6.4) ; sans elle, la chaîne s'arrête au recalage fin (référence de sub000).
+    pub deformation: bool,
+}
+
+impl Default for ReglagesChaine {
+    fn default() -> Self {
+        Self {
+            recalage: ReglagesRecalage::default(),
+            sr: ReglagesSr::default(),
+            deformation: true,
+        }
+    }
+}
+
+/// SR intermédiaire à α = 1, rendue sur le dispositif (référence étendue).
+fn sr_intermediaire<J: FnMut(String)>(
+    plans: &[PlanEntree],
+    a_priori: Option<&Drunet>,
+    reglages: &ReglagesSr,
+    device: &Device,
+    journal: &mut J,
+) -> Result<Volume, ErreurSr> {
+    let r = reconstruire(plans, a_priori, reglages, device, |it| {
+        journal(format!("  SR, itération {} : σ_k {:.4e}", it.k, it.sigma_k))
+    })?;
+    let (_, v) = r.volumes.into_iter().find(|(a, _)| *a == 1.0).expect("α = 1");
+    Ok(Volume::depuis(&v, device))
+}
+
+/// Plans d'attache (sensibilités mises à jour sur `u`, `mo_sr1mm.update_sensitivities`) pour G6.3 et G6.4.
+fn plans_attache(
+    plans: &[PlanEntree],
+    u: &Volume,
+    reglages: &ReglagesSr,
+    device: &Device,
+) -> Result<Vec<(String, PlanAttache)>, ErreurSr> {
+    let mut pb = assembler(plans, reglages, device)?;
+    let z = u.valeurs.clone().reshape(u.dims);
+    mettre_a_jour_sensibilites(&mut pb.plans, &z, reglages.hqs.lissage_phase_mm, reglages.hqs.gain);
+    let n_fov = pb.plans[0].op.dims_hr()[AXE_X_REF];
+    let mut out = Vec::new();
+    for (nom, p) in pb.noms.iter().zip(pb.plans) {
+        let e = plans.iter().find(|q| &q.nom == nom).expect("plan assemblé");
+        let bruit = ModeleBruit::depuis_entrees(&e.entrees).map_err(|m| ErreurSr(format!("plan {nom} : {m}")))?;
+        out.push((
+            nom.clone(),
+            PlanAttache {
+                op: p.op,
+                y: p.y,
+                m0: e.recalage.m,
+                t0: e.recalage.t,
+                repli: axe_repli(nom)
+                    .filter(|_| reglages.extension > n_fov)
+                    .map(|a| (a, reglages.extension)),
+                ponderation: p.k,
+                n2: bruit.norme2_attendue(),
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// Recalage des plans depuis l'étape 1 (docs/ULF.md, G6) : rigide (G6.1) et échelle de lecture (G6.2) sur les |u|,
+/// SR intermédiaire, recalage fin sur l'attache (G6.3), puis, avec `reglages.deformation`, seconde SR intermédiaire et
+/// déformation de lecture (G6.4). Le recalage de `plans` est ignoré. Rend un recalage par plan, pour
+/// [`crate::sr::reconstruire`] ; `journal` reçoit les lignes de suivi.
+pub fn recaler<J: FnMut(String)>(
+    plans: &[PlanEntree],
+    a_priori: Option<&Drunet>,
+    reglages: &ReglagesChaine,
+    device: &Device,
+    mut journal: J,
+) -> Result<BTreeMap<String, Recalage>, ErreurSr> {
+    let iyz = plans
+        .iter()
+        .position(|p| p.nom == "yz")
+        .ok_or_else(|| ErreurSr("le plan yz (référence) manque".into()))?;
+    let iso: Vec<(String, Array3<f32>)> = plans.iter().map(|p| (p.nom.clone(), iso2mm(&p.u))).collect();
+    // G6.1
+    let mut departs = Vec::new();
+    for (i, p) in plans.iter().enumerate() {
+        let perm = permutation_plan(&p.nom).ok_or_else(|| ErreurSr(format!("plan inconnu : {}", p.nom)))?;
+        if i == iyz {
+            departs.push(DepartKappa {
+                perm,
+                retournements: [false; 3],
+                angles_deg: [0.0; 3],
+                translation_mm: [0.0; 3],
+            });
+            continue;
+        }
+        let r = rigide(&iso[iyz].1, &iso[i].1, perm, &reglages.recalage, device);
+        journal(format!(
+            "G6.1 {} : retournements {:?}, angles {:?} °, translation {:?} mm, NCC {:.4}",
+            p.nom, r.retournements, r.angles_deg, r.translation_mm, r.ncc
+        ));
+        departs.push(DepartKappa::from(&r));
+    }
+    // G6.2
+    let k = echelle_lecture(&iso, &departs, &reglages.recalage, device);
+    journal(format!("G6.2 : κ = {:.5}", k.kappa));
+    let mut courant: Vec<PlanEntree> = plans.to_vec();
+    for (p, (_, pk)) in courant.iter_mut().zip(&k.plans) {
+        p.recalage = Recalage {
+            m: pk.m,
+            t: pk.t,
+            deformation: Vec::new(),
+        };
+    }
+    // SR intermédiaire 1, puis G6.3
+    let sr1 = ReglagesSr {
+        plancher_poids: None,
+        alphas: vec![1.0],
+        ..reglages.sr.clone()
+    };
+    journal("SR intermédiaire 1 (sans K_p, α = 1)".into());
+    let u1 = sr_intermediaire(&courant, a_priori, &sr1, device, &mut journal)?;
+    for (nom, plan) in plans_attache(&courant, &u1, &sr1, device)? {
+        if nom == "yz" {
+            continue;
+        }
+        let r = recaler_sur_attache(&u1, &plan, &ReglagesAttache::fin());
+        journal(format!(
+            "G6.3 {nom} : rotation {:?} °, translation {:?} mm, échelle × {:.5}",
+            r.rotation_deg, r.translation_mm, r.echelle_lecture
+        ));
+        let p = courant.iter_mut().find(|p| p.nom == nom).unwrap();
+        p.recalage = Recalage {
+            m: r.m,
+            t: r.t,
+            deformation: Vec::new(),
+        };
+    }
+    if reglages.deformation {
+        // SR intermédiaire 2, puis G6.4
+        let mut hqs = reglages.sr.hqs.clone();
+        hqs.lam = 0.05;
+        let sr2 = ReglagesSr {
+            plancher_poids: Some(0.1),
+            alphas: vec![1.0],
+            hqs,
+            ..reglages.sr.clone()
+        };
+        journal("SR intermédiaire 2 (plancher 0,1, λ = 0,05, α = 1)".into());
+        let u2 = sr_intermediaire(&courant, a_priori, &sr2, device, &mut journal)?;
+        let mut nouveaux = Vec::new();
+        for (nom, plan) in plans_attache(&courant, &u2, &sr2, device)? {
+            let r = recaler_sur_attache(&u2, &plan, &ReglagesAttache::deformation(nom != "yz"));
+            journal(format!(
+                "G6.4 {nom} : rotation {:?} °, translation {:?} mm, échelle × {:.5}, Σ|c| {:.2} mm",
+                r.rotation_deg,
+                r.translation_mm,
+                r.echelle_lecture,
+                r.deformation.iter().map(|c| c.abs()).sum::<f64>()
+            ));
+            nouveaux.push((
+                nom,
+                Recalage {
+                    m: r.m,
+                    t: r.t,
+                    deformation: r.deformation,
+                },
+            ));
+        }
+        for (nom, rec) in nouveaux {
+            courant.iter_mut().find(|p| p.nom == nom).unwrap().recalage = rec;
+        }
+    }
+    Ok(courant.into_iter().map(|p| (p.nom, p.recalage)).collect())
 }

@@ -79,6 +79,17 @@ impl ModeleBruit {
         )
     }
 
+    /// Espérance de la norme² de deux réalisations du bruit dans le k-space mesuré (`NoiseModel.sample_kspace`, tirée
+    /// deux fois par `mo_register_fine` et `mo_register_warp` pour normaliser l'attache) : 2 × Σ acq² × E|k|², avec
+    /// E|k|² = 2 · moyenne(profil²) / fraction des lignes acquises (bruit blanc complexe modulé par le profil, TF
+    /// unitaire).
+    pub fn norme2_attendue(&self) -> f64 {
+        let fraction = self.lignes.iter().filter(|&&l| l).count() as f64 / self.lignes.len() as f64;
+        let p2 = self.profil.iter().map(|p| p * p).sum::<f64>() / self.profil.len() as f64;
+        let s_acq: f64 = self.acq().iter().map(|a| a * a).sum();
+        2.0 * s_acq * 2.0 * p2 / fraction
+    }
+
     /// acq = lignes × fenêtre (grille BR).
     pub fn acq(&self) -> Array3<f64> {
         let (n1, n2) = self.lignes.dim();

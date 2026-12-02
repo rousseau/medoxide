@@ -1329,7 +1329,7 @@ But : `medoxide-ulf` reconstruit à 1 mm depuis les six fichiers ISMRMRD d'un su
 
 **API publique** (module `sr`) :
 - `PlanEntree { nom, entrees: Entrees, b0_hz: Array3<f64>, u: Array3<Complex64>, recalage: Recalage }` ;
-- `ReglagesSr { hqs: ReglagesHqs, extension: usize (320), plancher_poids: f64 (0,1), alphas: Vec<f64> ([1, 0,5]) }`,
+- `ReglagesSr { hqs: ReglagesHqs, extension: usize (320), plancher_poids: Option<f64> (Some(0,1) ; None depuis G6 : sans K_p), alphas: Vec<f64> ([1, 0,5]) }`,
   `Default` = réglages de P1 ;
 - `reconstruire(plans: Vec<PlanEntree>, a_priori: Option<&Drunet>, reglages, device, suivi: FnMut(&Iteration))
   -> Result<ResultatSr, ErreurSr>` ; `ResultatSr { volumes: Vec<(f64, Array3<f32>)>, pas_mm: [1; 3],
