@@ -211,11 +211,17 @@ fn main() {
             reglages.tranche,
         );
         let s_pas = t0.elapsed().as_secs_f64();
+        // l'autre exécution de fmi tire sa norme du bruit `n2` sur son dispositif (graine 0, mais suites différentes
+        // sur CPU et CUDA : ≈ 1e-3 relatif) ; sa perte et son gradient au départ, proportionnels à 1/n2 (le terme β
+        // est nul au départ), sont ramenés au `n2` de ce cas
         let d = |a: &str| autre.as_ref().map(|h| (attr(&g, a), attr(h, a)));
+        let echelle = |h: &hdf5::Group| attr(h, "n2")[0] / attr(&g, "n2")[0];
         b.ligne(
             &format!("{p} : perte au départ (relatif)"),
             rel(perte, attr(&g, "perte0")[0]),
-            d("perte0").map(|(x, y)| rel(x[0], y[0])),
+            autre
+                .as_ref()
+                .map(|h| rel(attr(h, "perte0")[0] * echelle(h), attr(&g, "perte0")[0])),
             1e-5,
         );
         let grad = |h: &hdf5::Group| {
@@ -237,7 +243,10 @@ fn main() {
         b.ligne(
             &format!("{p} : gradient au départ (L2 relatif)"),
             rel_l2(&gr_r, &grad(&g)),
-            autre.as_ref().map(|h| rel_l2(&grad(h), &grad(&g))),
+            autre.as_ref().map(|h| {
+                let e = echelle(h);
+                rel_l2(&grad(h).iter().map(|x| x * e).collect::<Vec<_>>(), &grad(&g))
+            }),
             1e-5,
         );
         // sensibilité du gradient à l'arrondi des positions : translation décalée de 1e-5 voxel de u (1e-5 mm) sur

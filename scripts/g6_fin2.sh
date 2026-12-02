@@ -12,7 +12,8 @@
 #       'MEDOXIDE_ULF_RECALAGE=<sujet>:<dossier>,… G6_GARDE=<dossier des cas fin_cuda> bash scripts/g6_fin2.sh'
 set -uo pipefail
 : "${SORTIE:?}" "${G6_GARDE:?}"
-trap 'rm -f "$SORTIE"/*.h5' EXIT
+# les cas repris sont aussi gardés (liens) dans G6_GARDE, pour rejouer Rust sans refaire fmi
+trap 'cp -l "$SORTIE"/*_ref_*.h5 "$G6_GARDE"/ 2>/dev/null; rm -f "$SORTIE"/*.h5' EXIT
 cargo build -q --release -p medoxide-ulf --features cuda --example cas_recalage_fin
 rust() { cargo run -q --release -p medoxide-ulf --features cuda --example cas_recalage_fin -- "$@" --dispositif cuda; }
 
