@@ -330,7 +330,7 @@ fn gradient_attache_par_differences_finies() {
         (f(rot0, tr0, lk0 + h, &def) - f(rot0, tr0, lk0 - h, &def)) / (2.0 * h),
         1e-1,
     );
-    for l in [0, 5, 17] {
+    for l in [0, 3, 17] {
         let h = 2e-2;
         let (mut a, mut b) = (def.clone(), def.clone());
         a[l] += h;

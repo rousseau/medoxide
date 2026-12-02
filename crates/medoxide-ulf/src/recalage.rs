@@ -230,7 +230,22 @@ fn vecteur(t: Tensor<1>) -> Vec<f64> {
 
 /// Sommes de plusieurs tenseurs, lues en une fois.
 fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
-    vecteur(Tensor::cat(t.into_iter().map(|x| x.sum()).collect(), 0))
+    let f64_possible = t.first().is_some_and(|x| somme_f64_possible(&x.device()));
+    vecteur(Tensor::cat(
+        t.into_iter()
+            .map(|x| if f64_possible { x.cast(DType::F64).sum() } else { x.sum() })
+            .collect(),
+        0,
+    ))
+}
+
+/// Réductions accumulées en `f64` là où le dispositif le permet (CPU, CUDA ; pas Metal) : sur 1,5 à 17 millions de
+/// points, la somme en `f32` s'écarte d'environ 1e-5 en relatif selon l'ordre des additions.
+fn somme_f64_possible(device: &Device) -> bool {
+    match device.identity() {
+        None => true,
+        Some(i) => i.fingerprint.starts_with("ptx"),
+    }
 }
 
 /// Interpolation trilinéaire de `v` aux positions `p` (indices fractionnaires, une colonne par axe), voisins hors du
