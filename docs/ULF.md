@@ -1752,8 +1752,9 @@ des nœuds de la grille, là où l'interpolation trilinéaire n'est pas dérivab
 ou à gauche selon l'arrondi de chaque position : Rust prend la dérivée à droite (partie entière exacte), fmi l'une ou
 l'autre selon l'arrondi des coordonnées normalisées de `grid_sample`. D'où la dispersion de fmi lui-même (1,3e-2 à
 2,6e-2 entre CPU et CUDA), sans commune mesure avec celle de la perte (≤ 4e-6). Le point de départ de G6.2 n'est pas sur
-les nœuds : son gradient tient à 7e-6. Amendement proposé : évaluer la perte et le gradient de G6.1 en un point hors des
-nœuds (départ décalé d'une fraction de voxel et d'angles non nuls), seuils inchangés.
+les nœuds : son gradient tient à 7e-6. **Amendement (validé par François le
+2026-12-02)** : la perte et le gradient de G6.1 sont évalués en un point hors des nœuds (départ décalé de
+(0,37 ; −0,53 ; 0,29) mm et angles (0,01 ; −0,008 ; 0,012) rad), seuils inchangés.
 
 **Durées** (RTX) : 165 s par plan pour G6.1 et 670 s pour G6.2, contre 1,6 s et 6 s pour fmi : cent fois plus lent.
 L'interpolation dérivable (huit `gather` et leurs poids, environ 250 opérations par pas sur 1,5 million de points) est à
