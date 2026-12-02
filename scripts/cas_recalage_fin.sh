@@ -16,8 +16,9 @@ PY=$C/.venv/bin/python
 REF=904827d1fe27e73f3c6c66b2231048d09fb4ec85
 G=garage:dev-fridge-magnet-imaging/results-pgx/super_resolution
 
-W=$SORTIE/fmi
+W=${SORTIE:?}/fmi
 mkdir -p "$W"
+trap 'rm -rf "$W"' EXIT
 git -C "$C" fetch -q origin "$REF"
 git -C "$C" archive "$REF" notebooks src | tar -x -C "$W"
 cd "$W/notebooks/francois/super_resolution"

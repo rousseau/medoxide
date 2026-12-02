@@ -21,6 +21,7 @@ attributs `rotation_deg`, `translation_mm`, `echelle_lecture`, `secondes`.
 """
 
 import argparse
+import os
 import time
 
 import h5py
@@ -33,6 +34,10 @@ import mo_register_warp as RW
 from mo_joint import OUT
 from mo_sr1mm import FOLD_AXIS, Plane, data_weight, update_sensitivities
 from sr1mm_operators import LR_SHAPE, SCALE
+
+# lignes de lecture par bloc : 16 dans fmi @ 904827d (PGX) ; 4 tient dans les 11 Go de la RTX (fmi l'a rendu réglable
+# depuis, `--block 4`) ; le découpage ne change pas le calcul
+RF.BLOCK = RW.BLOCK = int(os.environ.get("MEDOXIDE_ULF_BLOC", "4"))
 
 DEPARTS = {
     "fin": ("registration_kappa.pt", "sr1mm_yz+xy+zx_k_f320i_p_a1", ("xy", "zx")),
@@ -141,6 +146,8 @@ def main():
             if warp is not None:
                 g["warp"] = warp.cpu().numpy().astype(np.float64)
             print(name, corr, f"{secondes:.0f} s", flush=True)
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
