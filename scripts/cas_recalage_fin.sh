@@ -8,7 +8,9 @@
 #
 # MEDOXIDE_ULF_RECALAGE : <sujet>:<dossier des sorties de fmi sous results-pgx/super_resolution/> (identifiants hors
 # dépôt). ETAGES : fin, deformation (deformation : sujets dont la référence a une déformation). Sorties dans $SORTIE :
-# <sujet>_<étage>_<dispositif>.h5.
+# <sujet>_<étage>_<dispositif>.h5. REFERENCE=1 : sorties de fmi reprises de Garage (`registration_fine.pt`,
+# `registration_warp.pt` de la PGX) au lieu d'optimiser (`cas_recalage_fin.py --reference`) ; fichiers
+# <sujet>_<étage>_ref_<dispositif>.h5.
 set -euo pipefail
 S=$PWD
 C=$HOME/Exp/fridge-magnet-imaging
@@ -32,7 +34,7 @@ for paire in ${MEDOXIDE_ULF_RECALAGE//,/ }; do
   for p in yz xy zx; do
     rclone copy "$G/$DOS/$p/cache/" "$O/$p/cache/" --include joint_none.pt --include inr_none.pt
   done
-  rclone copy "$G/$DOS/" "$O/" --include "registration_kappa.pt" --include "registration_fine.pt" \
+  rclone copy "$G/$DOS/" "$O/" --include "registration_kappa.pt" --include "registration_fine.pt" --include "registration_warp.pt" \
     --include "sr1mm_yz+xy+zx_k_f320i_p_a1.nii.gz" --include "sr1mm_yz+xy+zx_kr_f320i_p_w0.1_l0.05_a1.nii.gz"
   for e in ${ETAGES:-fin}; do
     if [ "$e" = deformation ] && [ ! -e "$O/sr1mm_yz+xy+zx_kr_f320i_p_w0.1_l0.05_a1.nii.gz" ]; then
@@ -40,9 +42,16 @@ for paire in ${MEDOXIDE_ULF_RECALAGE//,/ }; do
       continue
     fi
     for d in ${DISPOSITIFS:-cuda cpu}; do
-      echo "== $SUJ : $e, $d"
-      MO_SUBJECT=$SUJ $PY "$S/scripts/cas_recalage_fin.py" --etage $e --dispositif $d \
-        --sortie "$SORTIE/${SUJ}_${e}_$d.h5"
+      if [ -n "${REFERENCE:-}" ]; then
+        [ $e = fin ] && R=registration_fine.pt || R=registration_warp.pt
+        echo "== $SUJ : $e, $d, sortie de fmi reprise de $R"
+        MO_SUBJECT=$SUJ $PY "$S/scripts/cas_recalage_fin.py" --etage $e --dispositif $d --reference $R \
+          --sortie "$SORTIE/${SUJ}_${e}_ref_$d.h5"
+      else
+        echo "== $SUJ : $e, $d"
+        MO_SUBJECT=$SUJ $PY "$S/scripts/cas_recalage_fin.py" --etage $e --dispositif $d \
+          --sortie "$SORTIE/${SUJ}_${e}_$d.h5"
+      fi
     done
   done
 done

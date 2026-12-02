@@ -12,6 +12,12 @@ son gradient au départ (corrections nulles) sont recalculés avec les fonctions
 tirée une fois (graine 0) et écrite ; `refine_plane` de fmi, appelé tel quel, tire la sienne (Adam y est insensible,
 à ε près).
 
+Avec `--reference <fichier .pt de fmi dans <OUT>>` (`registration_fine.pt`, `registration_warp.pt`), l'optimisation
+n'est pas refaite : `m`, `t`, `warp` et les corrections sont lus dans ce fichier (une exécution antérieure de fmi, sur
+la PGX, mêmes entrées) ; seuls la perte et le gradient au départ sont calculés (`secondes` : NaN). Sert à mesurer la
+dispersion de fmi sans refaire ses heures d'optimisation sur CPU, et pour la déformation, que `mo_register_warp` ne
+peut pas optimiser sur CUDA dans les 11 Go de la RTX.
+
 Contenu : `u` (SR de départ, référence étendue) ; `plans/<p>` (plans recalés : xy, zx pour `fin` ; yz, xy, zx pour
 `deformation`) : `y_reg`, `y_inv` (k-space BR, complex64), `temps`, `acq` (masque × fenêtre, BR), `b0_hr` (230³),
 `e_reg`, `e_inv` (sensibilités après mise à jour, profil compris), `m0`, `t0` (recalage de départ), `poids` (W, BR ;
@@ -92,10 +98,12 @@ def main():
     a.add_argument("--etage", choices=tuple(DEPARTS), required=True)
     a.add_argument("--sortie", required=True)
     a.add_argument("--dispositif", default="cuda" if torch.cuda.is_available() else "cpu")
+    a.add_argument("--reference", help="sortie de fmi à reprendre (dans <OUT>) au lieu d'optimiser")
     args = a.parse_args()
     device = torch.device(args.dispositif)
     fichier_reg, depart, recales = DEPARTS[args.etage]
     reg = torch.load(OUT / fichier_reg)
+    ref = torch.load(OUT / args.reference) if args.reference else None
     u = torch.tensor(nib.load(OUT / f"{depart}.nii.gz").get_fdata(), device=device).float()
     planes = {n: Plane(n, device, reg, u.shape[2]) for n in ("yz", "xy", "zx")}
     sigma_ref = planes["yz"].sigma
@@ -127,15 +135,23 @@ def main():
             if args.etage == "fin":
                 perte0, gr, gt, gk, gw = depart_fin(pl, u, n2)
                 t0 = time.time()
-                m, t, corr = RF.refine_plane(pl, u)
+                if ref is None:
+                    m, t, corr = RF.refine_plane(pl, u)
+                else:
+                    m, t, corr = torch.tensor(ref[name]["m"]), torch.tensor(ref[name]["t"]), ref[name]["correction_fine"]
                 warp = None
             else:
                 kw = data_weight(pl, 0.1, device)
                 g["poids"] = pl.weight_map.numpy().astype(np.float32)
                 perte0, gr, gt, gk, gw = depart_deformation(pl, u, kw, n2, rigid=name != "yz")
                 t0 = time.time()
-                m, t, warp, corr = RW.refine_plane(pl, u, kw, rigid=name != "yz")
-            secondes = time.time() - t0
+                if ref is None:
+                    m, t, warp, corr = RW.refine_plane(pl, u, kw, rigid=name != "yz")
+                else:
+                    r_ = ref[name]
+                    m, t, warp = (torch.tensor(r_[k]) for k in ("m", "t", "warp"))
+                    corr = r_["correction_warp"]
+            secondes = time.time() - t0 if ref is None else float("nan")
             g.attrs.update(perte0=perte0, grad0_rotation=gr, grad0_translation=gt, grad0_log_echelle=gk,
                            rotation_deg=corr["rotation_deg"], translation_mm=corr["translation_mm"],
                            echelle_lecture=corr["echelle_lecture"], secondes=secondes)
