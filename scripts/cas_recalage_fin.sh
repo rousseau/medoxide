@@ -29,7 +29,7 @@ for paire in ${MEDOXIDE_ULF_RECALAGE//,/ }; do
   DOS=${paire#*:}
   O=$(MO_SUBJECT=$SUJ $PY -c 'import mo_joint; print(mo_joint.OUT)')
   for p in yz xy zx; do
-    rclone copy "$G/$DOS/$p/cache/joint_none.pt" "$O/$p/cache/"
+    rclone copy "$G/$DOS/$p/cache/" "$O/$p/cache/" --include joint_none.pt --include inr_none.pt
   done
   rclone copy "$G/$DOS/" "$O/" --include "registration_kappa.pt" --include "registration_fine.pt" \
     --include "sr1mm_yz+xy+zx_k_f320i_p_a1.nii.gz" --include "sr1mm_yz+xy+zx_kr_f320i_p_w0.1_l0.05_a1.nii.gz"
