@@ -245,13 +245,11 @@ fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
     ))
 }
 
-/// Réductions accumulées en `f64` là où le dispositif le permet (CPU, CUDA ; pas Metal) : sur 1,5 à 17 millions de
-/// points, la somme en `f32` s'écarte d'environ 1e-5 en relatif selon l'ordre des additions.
+/// Réductions accumulées en `f64` sur CPU seulement. Sur CUDA, essayé (G6.1, RTX) : écarts à fmi inchangés à 1e-7 près
+/// (ils viennent de l'arrondi des positions près des nœuds, pas des sommes) et durées doublées (`f64` lent sur les
+/// GPU grand public) ; Metal n'a pas de `f64`.
 fn somme_f64_possible(device: &Device) -> bool {
-    match device.identity() {
-        None => true,
-        Some(i) => i.fingerprint.starts_with("ptx"),
-    }
+    device.identity().is_none()
 }
 
 /// Interpolation trilinéaire de `v` aux positions `p` (indices fractionnaires, une colonne par axe), voisins hors du
