@@ -246,8 +246,8 @@ fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
 }
 
 /// Réductions accumulées en `f64` sur CPU seulement. Sur CUDA, essayé (G6.1, RTX) : écarts à fmi inchangés à 1e-7 près
-/// (ils viennent de l'arrondi des positions près des nœuds, pas des sommes) et durées doublées (`f64` lent sur les
-/// GPU grand public) ; Metal n'a pas de `f64`.
+/// (ils viennent de l'arrondi des positions près des nœuds, pas des sommes), donc pas de calcul `f64` sur les GPU
+/// grand public, où il est lent ; Metal n'a pas de `f64`.
 fn somme_f64_possible(device: &Device) -> bool {
     device.identity().is_none()
 }
