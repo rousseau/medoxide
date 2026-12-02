@@ -212,7 +212,7 @@ fn main() {
             "gradient hors des nœuds (L2 relatif)",
             rel_l2(&gr, &grad(&f)),
             g.as_ref().map(|g| rel_l2(&grad(g), &grad(&f))),
-            1e-5,
+            1e-4, // amendé le 2026-12-02 (docs/ULF.md, G6)
         );
         // sensibilité du gradient à l'arrondi des positions : même évaluation, translation décalée de 1e-5 voxel
         // (2e-5 mm) sur chaque axe ; la dérivée de l'interpolation trilinéaire saute aux nœuds, et l'arrondi `f32` des
@@ -293,7 +293,7 @@ fn main() {
         "gradient au départ (L2 relatif)",
         rel_l2(&gr, &grad(&f)),
         g.as_ref().map(|g| rel_l2(&grad(g), &grad(&f))),
-        1e-5,
+        1e-4, // amendé le 2026-12-02 (docs/ULF.md, G6)
     );
     for (p, r) in &k.plans {
         let c = format!("kappa/{p}");

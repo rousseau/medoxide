@@ -247,7 +247,7 @@ fn main() {
                 let e = echelle(h);
                 rel_l2(&grad(h).iter().map(|x| x * e).collect::<Vec<_>>(), &grad(&g))
             }),
-            1e-5,
+            1e-4, // amendé le 2026-12-02 (docs/ULF.md, G6)
         );
         // sensibilité du gradient à l'arrondi des positions : translation décalée de 1e-5 voxel de u (1e-5 mm) sur
         // chaque axe (la dérivée de l'interpolation trilinéaire saute aux nœuds)

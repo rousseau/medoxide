@@ -1701,14 +1701,15 @@ dispersion de fmi lui-même (CPU contre CUDA, et deux graines si un tirage inter
 **max(seuil fixe, 2 × dispersion de fmi)**, règle fixée maintenant pour éviter les amendements de G2.1, G3.1 et G4.4.
 
 1. **G6.1 rigide**, deux sujets, plans xy et zx : même retournement que fmi ; même translation entière ; puis angles
-   ≤ 0,02° et translations ≤ 0,02 mm de fmi, NCC finale ≤ 1e-5 relatif. Avant les 300 pas : la perte et son gradient
-   au point de départ ≤ 1e-5 relatif (isole le rééchantillonnage et la NCC de l'optimiseur).
+   ≤ 0,02° et translations ≤ 0,02 mm de fmi, NCC finale ≤ 1e-5 relatif. Avant les 300 pas : la perte au point de
+   départ ≤ 1e-5 relatif et son gradient ≤ 1e-4 (amendé le 2026-12-02, voir les résultats de G6.3 et G6.4) ; isole
+   le rééchantillonnage et la NCC de l'optimiseur.
 2. **G6.2 échelle κ** : κ ≤ 1e-5 relatif ; transformations comme en 1 ; même vérification de la perte et du gradient
    au départ.
-3. **G6.3 recalage fin**, à SR de départ et sensibilités identiques : perte et gradient au départ ≤ 1e-5 relatif ;
+3. **G6.3 recalage fin**, à SR de départ et sensibilités identiques : perte au départ ≤ 1e-5, gradient ≤ 1e-4 relatif ;
    après 40 pas, δθ ≤ 0,01°, δt ≤ 0,01 mm, δκ_p ≤ 1e-5 relatif ; ou le déplacement induit sur la grille native,
    max ≤ 0,01 mm, qui résume les trois.
-4. **G6.4 déformation**, à SR de départ identique : perte et gradient au départ ≤ 1e-5 relatif ; après 60 pas,
+4. **G6.4 déformation**, à SR de départ identique : perte au départ ≤ 1e-5, gradient ≤ 1e-4 relatif ; après 60 pas,
    déplacement de lecture induit sur la grille native, max ≤ 0,01 mm.
 5. **Chaîne** : `recaler` depuis l'étape 1 de P1 (la même que G5.3), puis `ulf_sr`, contre la SR de G5.3 (recalage de
    fmi). Écart du volume et écarts aux données rapportés, **sans seuil** : les SR intermédiaires et les 400 pas d'Adam
@@ -1820,10 +1821,12 @@ pas les positions dans le même ordre. Le gradient au départ ne peut donc pas �
 1e-5, quelle que soit la précision des sommes (essayé : `f64`), alors que les transformations finales concordent à
 1e-4 mm près.
 
-**Amendement proposé (à valider par François)** : seuil fixe du gradient au départ (G6.1 hors des nœuds, G6.2, G6.3,
+**Amendement proposé** : seuil fixe du gradient au départ (G6.1 hors des nœuds, G6.2, G6.3,
 G6.4) porté de 1e-5 à 1e-4, règle max(seuil fixe, 2 × dispersion de fmi) inchangée. Justification : la sensibilité du
 gradient de Rust à un décalage de 1e-5 voxel atteint 2e-4 (G6.4 zx), et la dispersion de fmi lui-même 9e-4 (G6.3
 sub000 zx). Avec cet amendement, G6.1 à G6.4 tiennent toutes leurs mesures (75 sur 75) ; sans lui, 73 sur 75.
+**Décision (2026-12-02, François) : amendement accepté.** G6.1 à G6.4 amendés tenus (75 mesures sur 75) ; seuil
+porté dans les exemples `cas_recalage` et `cas_recalage_fin`.
 
 ## G6.5 : chaîne `recaler` → `ulf_sr`, résultats (2026-12-02)
 
