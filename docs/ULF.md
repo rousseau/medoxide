@@ -1329,7 +1329,7 @@ But : `medoxide-ulf` reconstruit à 1 mm depuis les six fichiers ISMRMRD d'un su
 
 **API publique** (module `sr`) :
 - `PlanEntree { nom, entrees: Entrees, b0_hz: Array3<f64>, u: Array3<Complex64>, recalage: Recalage }` ;
-- `ReglagesSr { hqs: ReglagesHqs, extension: usize (320), plancher_poids: f64 (0,1), alphas: Vec<f64> ([1, 0,5]) }`,
+- `ReglagesSr { hqs: ReglagesHqs, extension: usize (320), plancher_poids: Option<f64> (Some(0,1) ; None depuis G6 : sans K_p), alphas: Vec<f64> ([1, 0,5]) }`,
   `Default` = réglages de P1 ;
 - `reconstruire(plans: Vec<PlanEntree>, a_priori: Option<&Drunet>, reglages, device, suivi: FnMut(&Iteration))
   -> Result<ResultatSr, ErreurSr>` ; `ResultatSr { volumes: Vec<(f64, Array3<f32>)>, pas_mm: [1; 3],
@@ -1653,3 +1653,196 @@ jointe : −1,9075e-2 contre −1,9013e-2) mais des minima différents : b0 à 4
 762 s d'étape 1, durée totale 2 h 08. Cette variabilité de l'étape 1 est celle de fmi (initialisation aléatoire de la
 méthode B) ; elle n'est pas un critère du portage. Pour spinloop : l'étape 1 ne fixe la SR qu'à 1 % près
 (déterminisme à graine égale non vérifié sur GPU).
+
+## G6 : recalage des plans, conception (validée le 2026-12-02)
+
+Rien n'est codé. Sans G6, `ulf_sr` prend le recalage dans un fichier HDF5 converti depuis fmi : spinloop ne peut pas
+reconstruire un sujet sans passer par fmi. G6 porte le calcul du recalage, sur le modèle de G2 à G5 : critères écrits
+avant le code, chaque étage comparé à fmi à entrées identiques, puis la chaîne rapportée sans seuil. La GNL (G1) reste
+reportée.
+
+### Ce qu'on porte
+
+La chaîne de fmi @ `904827d` qui produit les recalages de la SR de référence (`registration_fine` pour sub000,
+`registration_warp` pour subB) :
+
+| Étage | Script de fmi | Entrées | Inconnues, coût |
+|---|---|---|---|
+| G6.1 rigide | `mo_register.py` | \|u\| de l'étape 1 des trois plans, grille isotrope 2 mm (115³, zéro-remplissage de l'axe épais) | par plan xy, zx : 8 retournements testés (translation entière par corrélation croisée FFT sur les volumes floutés à 4 mm), puis 3 angles et 3 translations par Adam sur la NCC dans le masque (flou 4 mm puis 2 mm, 150 pas chacun) |
+| G6.2 échelle κ | `mo_register.py --kappa` (`register_readout_scale`) | sortie de G6.1 | κ de lecture commun aux trois plans et transformations rigides, Adam sur la somme des NCC (flou 4 puis 2 mm, 200 pas chacun) |
+| SR intermédiaire 1 | `mo_sr1mm.py --registration registration_kappa.pt` | G6.2 | `ulf_sr` existant, réglages de fmi pour ce passage (α = 1) |
+| G6.3 recalage fin | `mo_register_fine.py` | SR intermédiaire 1, sensibilités ré-estimées une fois | par plan xy, zx : δθ, δt, δκ_p, Adam (40 pas) sur l'attache aux données à 1 mm, blocs de 16 lignes de lecture |
+| SR intermédiaire 2 | `mo_sr1mm.py --registration registration_fine.pt` (plancher 0,1, λ = 0,05, α = 1) | G6.3 | `ulf_sr` |
+| G6.4 déformation | `mo_register_warp.py` | SR intermédiaire 2 | par plan (yz compris) : 18 coefficients du polynôme de degré ≤ 3 le long de la lecture native, Adam (60 pas, β = 1e-3) sur l'attache pondérée par W_p, gradient par blocs depuis le résidu pondéré |
+
+Hors de G6 : `mo_register_dense.py` (piste non retenue par la référence), le recalage fin sur l'étape 1 de P1 de la
+branche fmi `g0/sr-gnl` (en cours), et les options d'étude de `mo_sr1mm`.
+
+Ce qui existe déjà : R_p avec rotation, translation, κ et déformation (G2), A_{p,a}, sensibilités, poids W_p (G3),
+`sr::reconstruire` (G5), l'autodiff de Burn et l'Adam de l'étape 1. Reste à écrire : rééchantillonnage trilinéaire
+dérivable (`grid_sample`, bords à zéro, `align_corners=True`), NCC, corrélation croisée par FFT, recherche des
+retournements, et les trois boucles d'optimisation.
+
+### API proposée (module `recalage`)
+
+- `recaler(plans: &[PlanEntree sans recalage], reglages: ReglagesRecalage, a_priori, device, suivi)
+  -> Result<BTreeMap<String, Recalage>, ErreurRecalage>` : G6.1 → G6.2 → SR 1 → G6.3 → SR 2 → G6.4 ; option pour
+  s'arrêter après G6.3 (sub000 de la référence) ;
+- chaque étage public à part (`rigide`, `echelle_lecture`, `fin`, `deformation`), pour les critères et pour spinloop ;
+- `ulf_sr` sans fichier de recalage : appelle `recaler` ; avec `--recalage <h5>`, garde le comportement actuel ;
+  `--ecrire-recalage <h5>` écrit le résultat.
+
+### Critères proposés
+
+Principe : chaque étage, nourri des entrées de fmi (les `joint_none.pt` des trois plans, les sorties de l'étage
+précédent de fmi et la SR de départ sont sur Garage ou se recalculent avec fmi), est comparé à la sortie de fmi pour
+les mêmes entrées. Les optimiseurs d'Adam sur 150 à 400 pas amplifient les petits écarts ; on mesure donc d'abord la
+dispersion de fmi lui-même (CPU contre CUDA, et deux graines si un tirage intervient), et chaque seuil vaut
+**max(seuil fixe, 2 × dispersion de fmi)**, règle fixée maintenant pour éviter les amendements de G2.1, G3.1 et G4.4.
+
+1. **G6.1 rigide**, deux sujets, plans xy et zx : même retournement que fmi ; même translation entière ; puis angles
+   ≤ 0,02° et translations ≤ 0,02 mm de fmi, NCC finale ≤ 1e-5 relatif. Avant les 300 pas : la perte au point de
+   départ ≤ 1e-5 relatif et son gradient ≤ 1e-4 (amendé le 2026-12-02, voir les résultats de G6.3 et G6.4) ; isole
+   le rééchantillonnage et la NCC de l'optimiseur.
+2. **G6.2 échelle κ** : κ ≤ 1e-5 relatif ; transformations comme en 1 ; même vérification de la perte et du gradient
+   au départ.
+3. **G6.3 recalage fin**, à SR de départ et sensibilités identiques : perte au départ ≤ 1e-5, gradient ≤ 1e-4 relatif ;
+   après 40 pas, δθ ≤ 0,01°, δt ≤ 0,01 mm, δκ_p ≤ 1e-5 relatif ; ou le déplacement induit sur la grille native,
+   max ≤ 0,01 mm, qui résume les trois.
+4. **G6.4 déformation**, à SR de départ identique : perte au départ ≤ 1e-5, gradient ≤ 1e-4 relatif ; après 60 pas,
+   déplacement de lecture induit sur la grille native, max ≤ 0,01 mm.
+5. **Chaîne** : `recaler` depuis l'étape 1 de P1 (la même que G5.3), puis `ulf_sr`, contre la SR de G5.3 (recalage de
+   fmi). Écart du volume et écarts aux données rapportés, **sans seuil** : les SR intermédiaires et les 400 pas d'Adam
+   cumulent les écarts admis à chaque étage. Durées rapportées (RTX, Metal).
+6. **Plates-formes** : tests unitaires sur cas synthétiques (rééchantillonnage contre une version naïve, NCC,
+   corrélation croisée, retrouver une transformation connue appliquée à un volume) sur macOS arm64 et Linux x86_64 ;
+   critères 1 à 4 sur Metal et sur la RTX.
+
+### Décisions (validées toutes les quatre par François le 2026-12-02)
+
+1. **Périmètre** : les quatre étages et les deux SR intermédiaires tels quels, `mo_register_dense` exclu.
+2. **sub000** : la référence s'arrête à `registration_fine` (sans déformation) ; la différence entre sujets est gardée
+   (option de `recaler`).
+3. **Règle des seuils** : max(seuil fixe, 2 × dispersion de fmi), dispersion mesurée avant le code (environ 1 h de RTX
+   par sujet pour les deux étages à SR, quelques minutes pour G6.1 et G6.2).
+4. **Entrée de G6.1** : la référence a recalé les `joint_none.pt` de `mo_joint` (étape 1 antérieure à P1), pas
+   l'étape 1 de P1. Les critères 1 et 2 prennent ces fichiers ; la chaîne (5) part de l'étape 1 de P1, comme
+   spinloop le fera.
+
+## G6.1 et G6.2 : résultats (2026-12-02, en cours)
+
+Calcul `1202-082606-medoxide-g6-cas` (RTX, `scripts/cas_recalage.sh` puis l'exemple `cas_recalage`) : fmi @ 904827d sur
+CPU et sur CUDA, Rust (CUDA) nourri des entrées de fmi CUDA ; seuil = max(seuil fixe, 2 × écart CPU–CUDA de fmi).
+
+| Mesure (Rust − fmi) | sub000 xy | sub000 zx | subB xy | subB zx |
+|---|---|---|---|---|
+| retournement, translation entière | identiques | identiques | identiques | identiques |
+| angles (°, max) | 2,9e-5 | 8,0e-6 | 2,8e-3 | 5,0e-4 |
+| translations (mm, max) | 2,1e-5 | 4,2e-5 | 4,3e-3 | 3,0e-4 |
+| NCC finale (relatif) | 2,1e-7 | 2,1e-7 | 2,5e-7 | 7,2e-8 |
+| perte au départ (relatif) | 0 | 1,3e-7 | 2,2e-7 | 6,7e-8 |
+| gradient au départ (L2 relatif) | **7,6e-2** (seuil 4,2e-2) | **2,7e-1** (2,5e-2) | 2,0e-2 (3,3e-2) | **7,4e-2** (5,2e-2) |
+
+G6.2 (depuis la sortie rigide de fmi) : tenu partout. κ à 1,5e-8 (sub000) et 2,9e-7 (subB) en relatif ; angles
+≤ 2,5e-4°, translations ≤ 3,4e-4 mm, NCC ≤ 2,6e-7 ; perte et gradient au départ ≤ 6,6e-6. Le zéro-remplissage
+(`iso2mm`) est identique à celui de fmi (écart nul en `f32`).
+
+**Le gradient au départ de G6.1 n'est pas une mesure bien posée.** Au départ, les angles sont nuls, la permutation est
+signée et la translation est un multiple entier du pas : toutes les positions rééchantillonnées tombent exactement sur
+des nœuds de la grille, là où l'interpolation trilinéaire n'est pas dérivable. Le gradient y vaut la dérivée à droite
+ou à gauche selon l'arrondi de chaque position : Rust prend la dérivée à droite (partie entière exacte), fmi l'une ou
+l'autre selon l'arrondi des coordonnées normalisées de `grid_sample`. D'où la dispersion de fmi lui-même (1,3e-2 à
+2,6e-2 entre CPU et CUDA), sans commune mesure avec celle de la perte (≤ 4e-6). Le point de départ de G6.2 n'est pas sur
+les nœuds : son gradient tient à 7e-6. **Amendement (validé par François le
+2026-12-02)** : la perte et le gradient de G6.1 sont évalués en un point hors des nœuds (départ décalé de
+(0,37 ; −0,53 ; 0,29) mm et angles (0,01 ; −0,008 ; 0,012) rad), seuils inchangés.
+
+**Durées** du premier passage (RTX) : 165 s par plan pour G6.1 et 670 s pour G6.2, contre 1,6 s et 6 s pour fmi. Cause :
+la rétropropagation de l'autodiff de Burn sur l'interpolation (0,8 s par pas). Remplacée par le gradient analytique
+(dérivées de l'interpolation, gradient de la NCC, réductions, règle de chaîne sur l'hôte en `f64`).
+
+**Second passage, critère amendé** (calcul `1202-101650-medoxide-g6-cas2`, gradient analytique, réductions en `f32`) :
+53 mesures tenues sur 54. G6.1 en 6 s par plan, G6.2 en 34 s (fmi : 1,6 s et 6 s).
+
+| Mesure (Rust − fmi) | sub000 xy | sub000 zx | subB xy | subB zx |
+|---|---|---|---|---|
+| angles (°, max) | 2,9e-5 | 3,0e-5 | 3,2e-3 | 9,1e-5 |
+| translations (mm, max) | 3,1e-5 | 8,2e-5 | 4,3e-3 | 3,7e-4 |
+| NCC finale (relatif) | 1,6e-7 | 1,4e-7 | 2,1e-7 | 9,8e-8 |
+| perte hors des nœuds (relatif) | 1,2e-9 | 5,6e-8 | 3,5e-7 | 3,4e-8 |
+| gradient hors des nœuds (L2 relatif) | 8,8e-6 | 2,1e-6 | 4,5e-7 | **1,6e-5** (seuil 1,1e-5) |
+
+G6.2 : κ à 1,2e-8 (sub000) et 7,7e-7 (subB) ; perte et gradient au départ ≤ 9,1e-7 ; angles ≤ 3,4e-4°, translations
+≤ 3,0e-4 mm, NCC ≤ 2,7e-6 : tenu partout. La mesure manquée (gradient de subB zx, 1,6e-5 pour 1,1e-5) est de l'ordre
+des écarts de sommation en `f32` sur 1,5 million de points (fmi lui-même : 5e-6 à 2,8e-5 selon le plan) ; les
+réductions sont désormais accumulées en `f64` sur CPU et CUDA (pas sur Metal, qui n'a pas de `f64`). À refaire avec
+elles.
+
+**Troisième passage** (calculs `1202-134516-medoxide-g6-cas3` à `1202-135432-medoxide-g6-cas5`, mêmes cas de fmi) :
+les réductions accumulées en `f64` sur CUDA ne changent les écarts à fmi qu'au-delà du deuxième chiffre (gradient de
+subB zx : 1,62e-5 en `f64` comme en `f32`) ; les sommes ne sont donc pas en cause, et le `f64` est gardé pour le CPU
+seulement. Mesure ajoutée, rapportée sans seuil : le gradient de Rust au même point, translation décalée de 1e-5 voxel
+(2e-5 mm), change de 3,8e-6 (sub000 xy), 5,9e-6 (sub000 zx), 1,1e-4 (subB xy) et 7,2e-6 (subB zx) en relatif. La
+dérivée de l'interpolation saute aux nœuds, et l'arrondi `f32` des coordonnées (≈ 6e-6 voxel vers l'indice 100), fait
+dans un ordre différent par fmi (`grid_sample`, coordonnées normalisées) et par Rust (indices), décide du côté pour
+les points tout proches : l'écart de 1,6e-5 est de cet ordre, comme la dispersion de fmi (5e-6 à 2,8e-5 selon le
+plan). Durées : 11 s par plan pour G6.1 et 77 s pour G6.2, GPU partagé avec la chaîne G6.5 (6 s et 34 s seul).
+
+## G6.3 et G6.4 : résultats (2026-12-02)
+
+Calculs `1202-105310-medoxide-g6-fin` (fmi CUDA sur la RTX, recalage fin) et `1202-162221-medoxide-g6-fin3`
+(`scripts/g6_fin2.sh`). L'optimisation de fmi sur CPU prend plus d'une journée pour la déformation (environ 10 min par
+pas et par plan), et `mo_register_warp` ne tient pas sur CUDA dans les 11 Go de la RTX : la seconde exécution de fmi
+est celle de la PGX (`registration_fine.pt`, `registration_warp.pt` de la référence, mêmes entrées), reprise par
+`cas_recalage_fin.py --reference`, qui ne recalcule que la perte et le gradient au départ (ici sur CPU). Pour le
+recalage fin, fmi sur la RTX et fmi sur la PGX concordent à 2e-5° et 2e-5 mm près. La norme du bruit `n2` de fmi est
+tirée sur le dispositif (graine 0, suites différentes sur CPU et CUDA, ≈ 1e-3 relatif) : la perte et le gradient de
+l'autre exécution sont ramenés au même `n2` avant de mesurer la dispersion (sans quoi elle valait 1e-3 partout).
+
+Seuil = max(seuil fixe, 2 × dispersion de fmi). G6.3 : Rust contre fmi CUDA de la RTX ; G6.4 (subB) : Rust contre la
+sortie de la PGX, perte et gradient au départ de fmi sur CUDA (RTX), dispersion = même calcul sur CPU.
+
+| Mesure (Rust − fmi) | G6.3 sub000 xy | sub000 zx | subB xy | subB zx | G6.4 subB yz | subB xy | subB zx |
+|---|---|---|---|---|---|---|---|
+| perte au départ (relatif) | 2,9e-8 | 3,8e-8 | 2,7e-7 | 6,9e-7 | 5,2e-7 | 3,6e-8 | 8,4e-8 |
+| gradient au départ (L2 relatif) | 3,3e-5 (seuil 1,7e-4) | 3,7e-5 (1,8e-3) | **6,3e-5 (5,0e-5)** | 3,5e-5 (9,0e-4) | 4,4e-6 (9,6e-3) | 4,8e-5 (7,0e-5) | 7,0e-5 (7,1e-4) |
+| gradient de Rust, décalage 1e-5 voxel (rapporté) | 1,4e-5 | 2,5e-5 | 5,8e-5 | 1,0e-4 | 1,8e-5 | 1,1e-4 | 2,0e-4 |
+| déplacement induit (mm, max ; seuil 0,01) | 3,4e-5 | 5,4e-5 | 6,4e-5 | 8,9e-5 | 2,1e-3 | 1,8e-3 | 2,1e-4 |
+
+20 mesures tenues sur 21. Rotation, translation et échelle de lecture (rapportées) : G6.3 ≤ 1,3e-5°, 1,7e-5 mm,
+2,6e-7 ; G6.4 ≤ 3,8e-5°, 5,8e-5 mm, 2,1e-6. Durées (RTX) : G6.3 90 s par plan (fmi 107 à 116 s) ; G6.4 140 s par
+plan (fmi : ne tient pas sur la RTX en CUDA). Le déplacement induit de G6.4 (2e-3 mm) est plus grand que celui de G6.3
+parce que la sortie de comparaison est celle de la PGX (blocs de 16 lignes, autre GPU), mais reste à 1/5 du seuil.
+
+La mesure manquée (gradient au départ de subB xy en G6.3, 6,3e-5 pour 5,0e-5) est, comme celle de G6.1 (subB zx,
+1,6e-5 pour 1,1e-5), du même ordre que la variation du gradient de Rust lui-même quand on décale toutes les positions
+de 1e-5 voxel (5,8e-5 ici) : la dérivée de l'interpolation trilinéaire saute aux nœuds, et fmi et Rust n'arrondissent
+pas les positions dans le même ordre. Le gradient au départ ne peut donc pas être comparé plus finement que quelques
+1e-5, quelle que soit la précision des sommes (essayé : `f64`), alors que les transformations finales concordent à
+1e-4 mm près.
+
+**Amendement proposé** : seuil fixe du gradient au départ (G6.1 hors des nœuds, G6.2, G6.3,
+G6.4) porté de 1e-5 à 1e-4, règle max(seuil fixe, 2 × dispersion de fmi) inchangée. Justification : la sensibilité du
+gradient de Rust à un décalage de 1e-5 voxel atteint 2e-4 (G6.4 zx), et la dispersion de fmi lui-même 9e-4 (G6.3
+sub000 zx). Avec cet amendement, G6.1 à G6.4 tiennent toutes leurs mesures (75 sur 75) ; sans lui, 73 sur 75.
+**Décision (2026-12-02, François) : amendement accepté.** G6.1 à G6.4 amendés tenus (75 mesures sur 75) ; seuil
+porté dans les exemples `cas_recalage` et `cas_recalage_fin`.
+
+## G6.5 : chaîne `recaler` → `ulf_sr`, résultats (2026-12-02)
+
+Calcul `1202-110934-medoxide-g6-chaine` (RTX, `scripts/g6_chaine.sh`) : `ulf_sr <sujet> calcul`, depuis l'étape 1 de
+P1 (`etape1_rust` de G5.3), réglages par défaut ; sub000 sans déformation (`--sans-deformation`), subB avec. Comparé à
+G5.3 (même étape 1, recalage de fmi). Sans seuil (critère 5).
+
+| Mesure (G6.5 − G5.3) | sub000 | subB |
+|---|---|---|
+| positions, écart au recalage de fmi (mm, max / rms) | yz 0,12 / 0,07 ; xy 0,20 / 0,09 ; zx 0,14 / 0,08 | yz 0,23 / 0,04 ; xy 0,75 / 0,28 ; zx 0,22 / 0,08 |
+| SR, écart relatif L2 (α = 1 ; α = 0,5) | 7,5e-3 ; 7,6e-3 | 1,5e-2 ; 1,5e-2 |
+| écart aux données (relatif à G5.3, par plan) | +0,09 à +0,14 % | −0,02 à −0,28 % |
+| durée : recalage ; SR finale ; total | 2530 s ; 2169 s ; 4764 s | 5492 s ; 2163 s ; 7736 s |
+
+Lecture : le recalage de Rust, parti d'une étape 1 différente de celle de la référence (P1 contre `joint_none.pt` de
+`mo_joint`, décision 4), retombe à quelques dixièmes de millimètre de celui de fmi (pas de la grille BR : 2 mm) ;
+l'écart est le plus grand sur subB xy, le plan au plus grand mouvement (≈ 12 mm de translation). L'écart aux données
+est du même ordre qu'avec le recalage de fmi, un peu meilleur pour subB. Durées sur la RTX avec le GPU partagé
+(déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) : à reprendre sur une machine libre.

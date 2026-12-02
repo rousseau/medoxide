@@ -78,8 +78,9 @@ pub struct ReglagesSr {
     pub hqs: ReglagesHqs,
     /// Taille de la grille de référence selon x (axe 2), étendue du côté inférieur au-delà du champ de vue.
     pub extension: usize,
-    /// Plancher des poids de zone W.
-    pub plancher_poids: f64,
+    /// Plancher des poids de zone W ; `None` : attache non pondérée (pas de K_p, comme `mo_sr1mm` sans
+    /// `--weight-floor`, utilisé par la première SR intermédiaire du recalage, G6).
+    pub plancher_poids: Option<f64>,
     /// Volumes rendus : u + α (z − u).
     pub alphas: Vec<f64>,
 }
@@ -89,7 +90,7 @@ impl Default for ReglagesSr {
         Self {
             hqs: ReglagesHqs::default(),
             extension: 320,
-            plancher_poids: 0.1,
+            plancher_poids: Some(0.1),
             alphas: vec![1.0, 0.5],
         }
     }
@@ -229,7 +230,14 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         let acq = reel_vers(&bruit.acq(), device, dtype);
         let op = OperateurSr::new(dims_hr, &e.temps, b0_hr, acq.clone(), device, dtype)
             .avec_sensibilites(c0[0].clone(), c0[1].clone());
-        let w = poids_zone(&p.recalage, dims_br, pas_br, reglages.plancher_poids);
+        let k = reglages.plancher_poids.map(|plancher| {
+            PonderationK::new(
+                &poids_zone(&p.recalage, dims_br, pas_br, plancher),
+                dims_br,
+                device,
+                dtype,
+            )
+        });
         let r = Reechantillonneur::new(&p.recalage, dims_ref, dims_hr, repli, device, dtype);
         // initialisation : zéro-remplissage de |u| (calculé en f64 comme `m0_zero_fill_1mm`), ramené dans la référence
         let zf = zero_remplissage(&reel_vers(&p.u.mapv(|z| z.norm()), &cpu, DType::F64), dims_hr)
@@ -243,7 +251,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         out.push(PlanSr {
             r,
             op,
-            k: Some(PonderationK::new(&w, dims_br, device, dtype)),
+            k,
             poids: sigma_ref / sigma,
             y: [
                 complexe_vers(&e.k_reg, device, dtype),
@@ -455,8 +463,16 @@ pub fn lire_etape1(chemin: &Path) -> Result<(Array3<f64>, Array3<Complex64>), Er
 /// Plans d'un sujet depuis des fichiers : dossier des fichiers ISMRMRD, fichier de recalage, et dossier des sorties de
 /// l'étape 1 (`<plan>.h5`). Les plans retenus sont ceux du recalage.
 pub fn plans_depuis_fichiers(ismrmrd: &Path, recalage: &Path, etape1: &Path) -> Result<Vec<PlanEntree>, ErreurSr> {
+    plans_depuis_dossiers(ismrmrd, lire_recalage(recalage)?, etape1)
+}
+
+/// Comme [`plans_depuis_fichiers`], avec les recalages donnés (par exemple provisoires, avant [`crate::recalage::recaler`]).
+pub fn plans_depuis_dossiers(
+    ismrmrd: &Path,
+    recalages: BTreeMap<String, Recalage>,
+    etape1: &Path,
+) -> Result<Vec<PlanEntree>, ErreurSr> {
     let paires = paires_du_dossier(ismrmrd)?;
-    let recalages = lire_recalage(recalage)?;
     let mut plans = Vec::new();
     for (nom, rec) in recalages {
         let Some((reg, inv)) = paires.get(&nom) else {
