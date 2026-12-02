@@ -1546,6 +1546,23 @@ Le f16 dépasse à lui seul le seuil de G4.2 (1e-4) : écarté. L'im2col en f32 
 1,4 Go de mémoire de travail au niveau 0. Sur Metal, même gain aux niveaux 1 à 3 (800 Gflop/s contre 220 à 280), pas
 au niveau 0 (43 ms contre 15).
 
+**DRUNet en im2col, adopté le 2026-12-02** (`drunet::conv3_im2col` pour les convolutions des blocs résiduels ; tête,
+queue, convolutions 2 × 2 et transposées inchangées ; test `conv3_im2col_comme_conv2d`). Critères repris :
+
+| | avant | im2col | seuil |
+|---|---|---|---|
+| G4.2, lot de 8, poids affinés (sub000 / subB, Metal) | 3,91e-7 / 3,75e-7 | 3,91e-7 / 3,74e-7 | 1e-4 |
+| G4.2, débruitage 2,5D (Metal) | 2,38e-7 / 2,29e-7 | 2,37e-7 / 2,29e-7 | 1e-4 |
+| G4.4 / G5.3, volume α = 0,5 (CUDA, même étape 1 que fmi) | 2,38e-6 / 2,39e-6 | 2,39e-6 / 2,38e-6 | 4,44e-6 / 2,69e-6 |
+| écarts aux données (CUDA) | | identiques au 4ᵉ chiffre | ± 0,5 % |
+
+Durées (calcul `1202-003319-medoxide-g5-im2col`, RTX) : lot de 8 coupes 1,35 s au lieu de 5,30 (168 ms par coupe,
+débruitage 2,5D ≈ 131 s au lieu de 494) ; itération PnP-HQS 181 s au lieu de 555 ; `ulf_sr` sur une étape 1 donnée
+2230 s (sub000) et 2249 s (subB) au lieu de 6696 et 6689, soit 37 min contre 15 pour fmi. Sur Metal, débruitage 2,5D
+363–380 s au lieu de 770–790. Mémoire : la matrice im2col fait 9 fois l'entrée de la convolution ; au niveau 0,
+1,4 Go pour un lot de 8 (taille de `debruiter_volume`), 5,5 Go pour un lot de 32, qui ne passe plus sur les 11 Go de la
+RTX (`mesure_drunet --lots 32` en échec d'allocation). Le reste de l'écart à PyTorch tient à cuDNN (Winograd).
+
 **G5.3, subB : tenu sur CUDA** (même calcul) : volume à 2,39e-6 de fmi à α = 0,5 (seuil 2,69e-6), 2,23e-6 à α = 1 ;
 écarts aux données 1,3615 / 1,4017 / 1,5910 contre 1,3600 / 1,4012 / 1,5911 pour fmi (≤ 0,11 %) ; `ulf_sr` 62 + 6627 s.
 
