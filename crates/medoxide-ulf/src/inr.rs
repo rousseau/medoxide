@@ -15,6 +15,8 @@ use burn::prelude::*;
 use burn::tensor::activation::{relu, sigmoid};
 use burn::tensor::{DType, Distribution, TensorData};
 
+use crate::produit::produit;
+
 /// Nombres premiers du hachage spatial de tiny-cuda-nn (un par axe ; le premier axe n'est pas mélangé).
 const PREMIERS: [i64; 3] = [1, 2_654_435_761, 805_459_861];
 
@@ -316,7 +318,7 @@ impl InrHachage {
                 .reshape([1, 1, n_sorties])
                 .expand([k, 1, n_sorties])
                 .expand([k, BLOC, n_sorties]);
-            x = x.matmul(couche.weight.val().unsqueeze::<3>()) + b;
+            x = produit(x, couche.weight.val().unsqueeze::<3>()) + b;
             if i + 1 < self.couches.len() {
                 x = relu(x);
             }

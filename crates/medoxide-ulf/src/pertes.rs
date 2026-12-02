@@ -24,6 +24,7 @@ use rustfft::num_complex::{Complex, Complex64};
 use crate::cpr::{ModeleCpr, Reel};
 use crate::inr::{diffuser, moyenne};
 use crate::operateur::{Complexe, OperateurCpr};
+use crate::produit::produit;
 
 /// Fenêtre gaussienne de la LNCC (mm), `compare_methods.LNCC_SIGMA_MM`.
 pub const SIGMA_LNCC_MM: f64 = 4.0;
@@ -241,9 +242,7 @@ impl<T: Reel> Donnees<T> {
         for (axe, m) in self.flou.iter().enumerate() {
             let x2 = x.swap_dims(axe, 2);
             let [p, q, r] = x2.dims();
-            x = x2
-                .reshape([p * q, r])
-                .matmul(m.clone())
+            x = produit(x2.reshape([p * q, r]), m.clone())
                 .reshape([p, q, r])
                 .swap_dims(axe, 2);
         }

@@ -10,6 +10,7 @@ use burn::prelude::*;
 use burn::tensor::{DType, TensorData};
 
 use crate::operateur::{dft_centree, Complexe};
+use crate::produit::produit;
 
 /// Applique la matrice `m` (L, N) le long de l'axe `axe` (de taille N) d'un volume : sortie de taille L sur cet axe.
 pub fn le_long(v: Tensor<3>, axe: usize, m: &Tensor<2>) -> Tensor<3> {
@@ -22,8 +23,7 @@ pub fn le_long(v: Tensor<3>, axe: usize, m: &Tensor<2>) -> Tensor<3> {
         "matrice ({l}, {}) pour un axe de taille {n}",
         m.dims()[1]
     );
-    v.reshape([a * b, n])
-        .matmul(m.clone().transpose())
+    produit(v.reshape([a * b, n]), m.clone().transpose())
         .reshape([a, b, l])
         .swap_dims(axe, 2)
 }

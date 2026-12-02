@@ -31,8 +31,21 @@ pub struct ResultatEtape1 {
     pub secondes_jointe: f64,
 }
 
-/// Méthode B puis estimation jointe (réglages de P1) ; `journal` reçoit les lignes de suivi.
-pub fn etape1<T: Reel>(e: &Entrees, device: &Device, dtype: DType, mut journal: impl FnMut(String)) -> ResultatEtape1 {
+/// Méthode B puis estimation jointe (réglages de P1, champ joint 2 → 32 : `finest32`, celui de la SR de référence de
+/// fmi) ; `journal` reçoit les lignes de suivi.
+pub fn etape1<T: Reel>(e: &Entrees, device: &Device, dtype: DType, journal: impl FnMut(String)) -> ResultatEtape1 {
+    etape1_grille::<T>(e, ConfigGrille::champ_p1(), device, dtype, journal)
+}
+
+/// Comme [`etape1`], avec la grille du champ de l'estimation jointe : `ConfigGrille::champ_p1()` (2 → 32, SR de
+/// référence) ou `ConfigGrille::champ_b()` (2 → 16, fmi `estimate_b0_pair`, défaut de `ulf_paire`).
+pub fn etape1_grille<T: Reel>(
+    e: &Entrees,
+    cfg_champ: ConfigGrille,
+    device: &Device,
+    dtype: DType,
+    mut journal: impl FnMut(String),
+) -> ResultatEtape1 {
     let d = Donnees::<T>::nouveau(&e.k_reg, &e.k_inv, &e.temps, e.espacement_mm, device);
     let dims = d.dims;
 
@@ -58,7 +71,7 @@ pub fn etape1<T: Reel>(e: &Entrees, device: &Device, dtype: DType, mut journal: 
 
     // estimation jointe
     let t_j = Instant::now();
-    let (cfg_champ, cfg_image) = (ConfigGrille::champ_p1(), ConfigGrille::image_p1());
+    let cfg_image = ConfigGrille::image_p1();
     let enc_champ = Encodage::nouveau(&cfg_champ, dims, device, dtype);
     let enc_image = Encodage::nouveau(&cfg_image, dims, device, dtype);
     let champ = ChampB0::nouveau(

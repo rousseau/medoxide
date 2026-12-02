@@ -1082,6 +1082,81 @@ Corrections sans effet sur les résultats rapportés plus haut :
 - Commentaires : la coupure du graphe et `Bilan::secondes_operateur` décrivaient encore le modèle CPR sur CPU (avant
   P4 ter) ; la phrase sur la graine du critère 4 de P6 est précisée.
 
+## Grille du champ de la jointe dans `ulf_paire` (2026-12-01)
+
+L'expérience 4 de Spinloop (medoxide contre fmi `estimate_b0_pair` sur 19 paires de lecture réelles) trouvait le B0 de
+medoxide toujours un peu plus haut que celui de fmi (décalage moyen de +0,01 à +0,09 pixel de lecture, 0,06 à 0,20 pixel
+rms), avec des images et des résidus identiques. Cause : `ulf_paire` reprenait pour la jointe la grille du champ du
+réglage de recherche `finest32` de P1 (2 → 32, `ConfigGrille::champ_p1`), alors que `estimate_b0_pair` prend
+`B0_ENCODING` (2 → 16) aux deux étapes. Tout le reste est identique (temps et remplissage, fenêtre, bornes, champ
+offset + amplitude · forme, pertes, poids, lr, itérations). La méthode B, déjà en 2 → 16, s'accordait en moyenne avec
+l'étape 1 de fmi (±0,03 pixel).
+
+`ulf_paire` prend désormais `champ_b()` (2 → 16) pour la jointe ; `--champ-joint 32` redonne le réglage de P1 (`jointe_p1`
+et les références de P4 bis ne changent pas). Vérifié sur les quatre paires de vérification 2D de Spinloop (Mac, wgpu,
+`f32`, graines 0 et 1 contre fmi graines 0 et 1) :
+
+| paire | décalage moyen, 2 → 32 | décalage moyen, 2 → 16 | rms, 2 → 32 | rms, 2 → 16 | 1 − corr. images, 32 → 16 |
+|---|---|---|---|---|---|
+| b0-chk-y | +0,025 | −0,003 | 0,067 | 0,024 | 8,6e-4 → 6,8e-5 |
+| b0-chk-z | +0,025 | −0,011 | 0,064 | 0,058 | 4,9e-5 → 1,2e-5 |
+| b4-chk-y | +0,042 | +0,037 | 0,141 | 0,127 | 1,5e-3 → 2,2e-3 |
+| b4-chk-z | +0,043 | −0,027 | 0,119 | 0,086 | 2,3e-4 → 6,9e-5 |
+
+(pixels de lecture). En 2 → 32, le Mac (wgpu) redonne le décalage moyen de la RTX (CUDA) à 0,02 pixel près : ni le
+dispositif ni le `f32` n'expliquent le décalage. En 2 → 16, il change de signe d'une paire à l'autre et reste dans
+l'écart entre deux graines de medoxide (0,03 à 0,11 pixel rms) ; ce qui sépare encore medoxide de fmi est surtout
+l'initialisation des réseaux (générateurs de Burn et de PyTorch différents), pas le réglage.
+
+La PGX (GB10, CUDA) donnait le 2026-12-01 des résultats faux sur ces mêmes paires, avec l'une ou l'autre grille : voir
+la section suivante (corrigé).
+
+## Produits matriciels TF32 sur la PGX (2026-12-01)
+
+**Constat.** Sur la PGX (NVIDIA GB10, compute capability 12.1, pilote 580, CUDA 13.0), `ulf_paire` ne convergeait pas :
+perte de la méthode B qui remonte (−0,40 au pas 0, −0,14 au pas 399 sur b0-chk-y, contre −0,58 sur la RTX et le Mac),
+lissage 1 000 fois celui de la RTX dès le pas 0 (3,0 contre 2,6e-3), B0 décalé de 6 à 21 pixels de lecture en moyenne par
+rapport au Mac, graines en désaccord de 1 à 27 pixels. 26 s par paire 2D, plus vite que la RTX (40 s).
+
+**Cause.** Le test du critère 1 de P4 bis (`tests/inr.rs`, `MEDOXIDE_ULF_CUDA=1`, feature `cuda`) échoue sur la PGX :
+l'encodage (lecture des tables par `gather`) y est exact (6e-8), mais la sortie du MLP s'écarte de 1,1e-4 à 1,2e-3 et
+ses gradients de 2,6e-3 (seuils 1e-6 et 1e-5 ; PyTorch `f32` : 4e-8). C'est l'arrondi TF32 (10 bits de mantisse) :
+l'autotune du produit matriciel de Burn 0.22.1 (`burn-cubecl`, `kernel/matmul/tune/base.rs`) compte parmi ses candidats
+`f32` des noyaux à cœurs tenseurs qui convertissent les entrées en TF32 (`adjust_dtypes`, « f32 to tf32 ») dès que le GPU
+le permet (CUDA, Ampere et après) ; ils sont les plus rapides, il les choisit, et aucune option de Burn ne les écarte.
+La RTX 2080 Ti (sm_75) et Metal n'ont pas de TF32. Le bruit de 1e-4 d'un voxel à l'autre sur la sortie du réseau du champ
+suffit à faire exploser son lissage (dérivées secondes), et la méthode B part dans une autre direction. Le compilateur
+(lld, cmake de `~/.local/bin`) n'y est pour rien. Ce n'est pas un défaut de Burn à proprement parler (c'est son choix de
+précision, comme l'ancien `allow_tf32` de PyTorch), mais il n'est pas documenté et ne se règle pas.
+
+**Correctif.** `medoxide_ulf::produit::produit` remplace `matmul` pour les trois produits de l'étape 1 (MLP de l'INR,
+DFT de l'opérateur CPR, flou de la LNCC) : en `f32` sur un GPU CUDA de compute capability ≥ 8.0 (empreinte `ptx_smNN` de
+`Device::identity`), il calcule le produit en `f64` (conversion aller-retour, gradients compris). Ailleurs, rien ne change
+(RTX, Mac, CPU : mêmes résultats qu'avant). `MEDOXIDE_ULF_TF32=1` rend le produit natif, pour reproduire le défaut ou
+mesurer le temps.
+
+**Vérification** (PGX, commit `8fdbf9a`, mêmes quatre paires 2D, grille 2 → 16 ; Mac wgpu au même commit, graine 0 ;
+pixels de lecture, dans le masque) :
+
+| paire | PGX − Mac, avant (moy. / rms) | PGX − Mac, après | graine 0 − 1 sur la PGX, avant | après |
+|---|---|---|---|---|
+| b0-chk-y | −5,90 / 6,16 | −0,003 / 0,025 | +0,96 / 3,97 | −0,002 / 0,026 |
+| b0-chk-z | −0,13 / 8,57 | +0,002 / 0,027 | +26,6 / 28,3 | +0,012 / 0,039 |
+| b4-chk-y | −7,53 / 8,19 | −0,002 / 0,058 | −26,1 / 26,5 | −0,021 / 0,110 |
+| b4-chk-z | −20,8 / 21,3 | +0,038 / 0,087 | −3,71 / 5,66 | +0,059 / 0,128 |
+
+Le test INR passe sur la PGX (sorties 1,0e-6, gradients 7,2e-6), le test de l'opérateur aussi (2,7e-7) ; avec
+`MEDOXIDE_ULF_TF32=1`, le test INR échoue de nouveau comme avant. Pertes finales de la méthode B : −0,581 sur
+b0-chk-y (RTX −0,581, Mac −0,581).
+
+**Coût.** Le `f64` est lent sur la GB10 : 87 s par paire 2D (méthode B 26 s, jointe 60 s), contre 26 s en TF32 et 40 s
+sur la RTX. Les paires 3D sont à mesurer. Si le temps compte, piste : un produit en trois passes TF32 (découpage
+haut/bas des opérandes) avec un retour écrit à la main, ou un noyau `f32` sans cœurs tenseurs si Burn en ouvre l'accès.
+
+**Étape 1 en bibliothèque (2026-12-02).** `etape1::etape1` garde la grille 2 → 32 (`finest32`, celle de la SR de
+référence de fmi, utilisée par `ulf_sr`) ; `etape1::etape1_grille` prend la grille en paramètre, et `ulf_paire` lui
+passe 2 → 16 par défaut (`--champ-joint 32` pour P1).
+
 ## Étape 2 : super-résolution multi-plans, conception (validée le 2026-11-30)
 
 Rien n'est codé. Cette section fixe ce qu'on porte, le découpage, les critères (écrits avant le code) et les décisions

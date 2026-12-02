@@ -22,6 +22,7 @@ pub mod operateur;
 pub mod operateur_sr;
 pub mod pertes;
 pub mod poids;
+pub mod produit;
 pub mod reechantillonnage;
 pub mod sensibilites;
 pub mod separable;
