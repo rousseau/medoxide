@@ -6,16 +6,16 @@
 //!         [--ecrire-entrees]
 //!
 //! Grille du champ de l'estimation jointe : par défaut celle de fmi `estimate_b0_pair` (`B0_ENCODING`, résolution 2 → 16,
-//! la même que la méthode B) ; `--champ-joint 32` reprend le réglage de recherche `finest32` de P1 (2 → 32). Avec 2 → 32,
-//! le champ joint s'écartait de celui de fmi de 0,1 à 0,3 pixel de lecture, avec un décalage moyen (docs/ULF.md, P6).
+//! la même que la méthode B) ; `--champ-joint 32` reprend le réglage de recherche `finest32` de P1 (2 → 32), celui de la
+//! SR de référence et de `ulf_sr`. Avec 2 → 32, le champ joint s'écartait de celui de fmi `estimate_b0_pair` de 0,1 à
+//! 0,3 pixel de lecture, avec un décalage moyen (docs/ULF.md, P6).
 //!
 //! `reg.h5` : lecture normale ; `inv.h5` : lecture inversée (format fmi). Sortie : `b0_hz`, `u` (complexe, à l'échelle
 //! des données), `b0_methode_b`, `masque` (uint8) ; attributs `secondes`, `secondes_methode_b`, `secondes_jointe`,
-//! `graine`, `dispositif`, `precision`, `champ_joint`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les images de la paire
-//! (complexes, sur la grille, k-space fenêtré) servent à mesurer le résidu de la paire : `reg_brut`, `inv_brut` (Aᴴ(0) k),
-//! `reg_corrige` (Aᴴ(+b0) k_reg) et `inv_corrige` (Aᴴ(−b0) k_inv), calculées en `f64` sur l'hôte avec le champ final.
-//! `--ecrire-entrees` ajoute les
-//! entrées de la méthode (`k_reg`, `k_inv`, `temps`, `espacement_mm`, `bornes_b0`), pour le critère 4 de P6.
+//! `graine`, `dispositif`, `precision`, `champ_joint`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les
+//! images de la paire (complexes, sur la grille, k-space fenêtré) servent à mesurer le résidu de la paire : `reg_brut`,
+//! `inv_brut` (Aᴴ(0) k), `reg_corrige` (Aᴴ(+b0) k_reg) et `inv_corrige` (Aᴴ(−b0) k_inv), calculées en `f64` sur l'hôte
+//! avec le champ final. `--ecrire-entrees` ajoute les entrées de la méthode (`k_reg`, `k_inv`, `temps`, `espacement_mm`, `bornes_b0`), pour le critère 4 de P6.
 
 use std::path::Path;
 use std::time::Instant;
@@ -23,13 +23,9 @@ use std::time::Instant;
 use burn::prelude::*;
 use burn::tensor::DType;
 use medoxide_ulf::entrees::depuis_fichiers;
-use medoxide_ulf::inr::{ChampB0, ConfigGrille, Encodage, ImageInr, InrHachage};
-use medoxide_ulf::jointe::{estimer, Reglages};
-use medoxide_ulf::methode_b::{estimer_b, ReglagesB};
-use medoxide_ulf::pertes::Donnees;
+use medoxide_ulf::etape1::etape1_grille;
+use medoxide_ulf::inr::ConfigGrille;
 use medoxide_ulf::{ModeleCpr, Reel};
-use ndarray::Zip;
-use rustfft::num_complex::Complex64;
 
 struct Options {
     reg: String,
@@ -89,66 +85,13 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     );
     let device = dispositif(&o.dispositif);
     device.seed(o.graine);
-    let d = Donnees::<T>::nouveau(&e.k_reg, &e.k_inv, &e.temps, e.espacement_mm, &device);
-    let dims = d.dims;
-
-    // méthode B : champ de départ
-    let t_b = Instant::now();
-    let cfg_b = ConfigGrille::champ_b();
-    let enc_b = Encodage::nouveau(&cfg_b, dims, &device, dtype);
-    let champ_b = ChampB0::nouveau(
-        InrHachage::nouveau(&cfg_b, 1, 64, 2, &device, dtype),
-        e.bornes_b0[0],
-        e.bornes_b0[1],
-    );
-    let reglages_b = ReglagesB::default();
-    let (b0_init, _) = estimer_b(&d, champ_b, &enc_b, &reglages_b, |it, b| {
-        if it % 100 == 0 || it + 1 == reglages_b.n_iter {
-            println!(
-                "méthode B, pas {it:>3} : perte {:+.5e} (b0 {:+.5}, lissage {:.3e})",
-                b.totale, b.b0, b.lissage
-            );
-        }
-    });
-    let secondes_b = t_b.elapsed().as_secs_f64();
-
-    // estimation jointe
-    let t_j = Instant::now();
     let cfg_champ = if o.champ_joint == 32 {
         ConfigGrille::champ_p1()
     } else {
         ConfigGrille::champ_b()
     };
-    let cfg_image = ConfigGrille::image_p1();
-    let enc_champ = Encodage::nouveau(&cfg_champ, dims, &device, dtype);
-    let enc_image = Encodage::nouveau(&cfg_image, dims, &device, dtype);
-    let champ = ChampB0::nouveau(
-        InrHachage::nouveau(&cfg_champ, 1, 64, 2, &device, dtype),
-        e.bornes_b0[0],
-        e.bornes_b0[1],
-    );
-    let image = ImageInr {
-        reseau: InrHachage::nouveau(&cfg_image, 2, 64, 2, &device, dtype),
-    };
-    let reglages = Reglages::default();
-    let r = estimer(
-        &d,
-        champ,
-        image,
-        &enc_champ,
-        &enc_image,
-        &b0_init,
-        &reglages,
-        |it, b| {
-            if it % 50 == 0 || it + 1 == reglages.n_iter {
-                println!(
-                    "jointe, pas {it:>3} : perte {:+.4e} (fidélité {:.3e}, image {:+.4}, b0 {:+.4})",
-                    b.totale, b.fidelite, b.image, b.b0
-                );
-            }
-        },
-    );
-    let secondes_j = t_j.elapsed().as_secs_f64();
+    let r = etape1_grille::<T>(&e, cfg_champ, &device, dtype, |l| println!("{l}"));
+    let (secondes_b, secondes_j) = (r.secondes_methode_b, r.secondes_jointe);
     let secondes = t0.elapsed().as_secs_f64();
     println!(
         "{} + {} : {secondes:.1} s (méthode B {secondes_b:.1} s, jointe {secondes_j:.1} s)",
@@ -156,13 +99,10 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     );
 
     let s = hdf5::File::create(&o.sortie).unwrap();
-    s.new_dataset_builder().with_data(&r.b0).create("b0_hz").unwrap();
-    let u = Zip::from(&r.u_re)
-        .and(&r.u_im)
-        .map_collect(|a, b| Complex64::new(*a, *b));
-    s.new_dataset_builder().with_data(&u).create("u").unwrap();
+    s.new_dataset_builder().with_data(&r.b0_hz).create("b0_hz").unwrap();
+    s.new_dataset_builder().with_data(&r.u).create("u").unwrap();
     s.new_dataset_builder()
-        .with_data(&b0_init)
+        .with_data(&r.b0_methode_b)
         .create("b0_methode_b")
         .unwrap();
     s.new_dataset_builder()
@@ -171,13 +111,14 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
         .unwrap();
     // images de la paire, non corrigées puis corrigées par le champ final (résidu de la paire, critère 3 de l'expérience 4
     // de Spinloop) ; inv est corrigé par −b0, comme dans les pertes
-    let modele = ModeleCpr::<f64>::new(dims, &e.temps);
-    let zero = r.b0.mapv(|_| 0.0);
-    let moins_b0 = r.b0.mapv(|v| -v);
+    let (n0, n1, n2) = e.k_reg.dim();
+    let modele = ModeleCpr::<f64>::new([n0, n1, n2], &e.temps);
+    let zero = r.b0_hz.mapv(|_| 0.0);
+    let moins_b0 = r.b0_hz.mapv(|v| -v);
     for (nom, k, champ) in [
         ("reg_brut", &e.k_reg, &zero),
         ("inv_brut", &e.k_inv, &zero),
-        ("reg_corrige", &e.k_reg, &r.b0),
+        ("reg_corrige", &e.k_reg, &r.b0_hz),
         ("inv_corrige", &e.k_inv, &moins_b0),
     ] {
         s.new_dataset_builder()

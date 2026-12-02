@@ -46,6 +46,11 @@ pub struct Entrees {
     pub demi_largeur: f64,
     /// Plan d'acquisition (paramètre `plane` de fmi).
     pub plan: Option<String>,
+    /// k-spaces non fenêtrés (modèle de bruit de l'étape 2, [`crate::bruit::ModeleBruit::depuis_entrees`]).
+    pub k_reg_brut: Array3<Complex64>,
+    pub k_inv_brut: Array3<Complex64>,
+    /// Fenêtre de lecture de reg (celle du modèle de bruit, `mo_joint.context`).
+    pub fenetre: Vec<f64>,
 }
 
 /// Paire illisible ou incohérente.
@@ -196,6 +201,7 @@ fn verifier_paire(reg: &Acquisition, inv: &Acquisition) -> Result<(), ErreurEntr
 pub fn depuis_acquisitions(reg: &Acquisition, inv: &Acquisition) -> Result<Entrees, ErreurEntrees> {
     verifier_paire(reg, inv)?;
     let (mut k_reg, mut k_inv) = (en_f64(reg), en_f64(inv));
+    let (k_reg_brut, k_inv_brut) = (k_reg.clone(), k_inv.clone());
     let n = k_reg.len_of(Axis(0));
     let (echo_reg, echo_inv) = (position_echo(&k_reg), position_echo(&k_inv));
     let demi_largeur = [echo_reg, echo_inv]
@@ -213,6 +219,9 @@ pub fn depuis_acquisitions(reg: &Acquisition, inv: &Acquisition) -> Result<Entre
     let masque = masque_objet(&k_reg, &k_inv, &temps);
     let dims: [usize; 3] = k_reg.dim().into();
     Ok(Entrees {
+        fenetre: fenetre_lecture(n, echo_reg, demi_largeur, TAPER),
+        k_reg_brut,
+        k_inv_brut,
         bornes_b0: bornes_b0(&temps, dwell),
         espacement_mm: espacement_mm(reg.entete.champ_de_vue_mm, dims),
         k_reg,

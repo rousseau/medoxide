@@ -87,7 +87,7 @@ impl<const D: usize> Complexe<D> {
 }
 
 /// Produit matriciel complexe (lots compris).
-fn cmatmul<const D: usize>(a: &Complexe<D>, b: &Complexe<D>) -> Complexe<D> {
+pub(crate) fn cmatmul<const D: usize>(a: &Complexe<D>, b: &Complexe<D>) -> Complexe<D> {
     Complexe {
         re: produit(a.re.clone(), b.re.clone()) - produit(a.im.clone(), b.im.clone()),
         im: produit(a.re.clone(), b.im.clone()) + produit(a.im.clone(), b.re.clone()),
@@ -95,7 +95,7 @@ fn cmatmul<const D: usize>(a: &Complexe<D>, b: &Complexe<D>) -> Complexe<D> {
 }
 
 /// Matrice de la DFT centrée normalisée de taille n (phase calculée en entier modulo n, en `f64`).
-fn dft_centree(n: usize, device: &Device, dtype: DType) -> Complexe<2> {
+pub(crate) fn dft_centree(n: usize, device: &Device, dtype: DType) -> Complexe<2> {
     let h = (n / 2) as i64;
     let norme = 1.0 / (n as f64).sqrt();
     let (mut re, mut im) = (Vec::with_capacity(n * n), Vec::with_capacity(n * n));

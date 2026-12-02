@@ -1152,3 +1152,504 @@ b0-chk-y (RTX −0,581, Mac −0,581).
 **Coût.** Le `f64` est lent sur la GB10 : 87 s par paire 2D (méthode B 26 s, jointe 60 s), contre 26 s en TF32 et 40 s
 sur la RTX. Les paires 3D sont à mesurer. Si le temps compte, piste : un produit en trois passes TF32 (découpage
 haut/bas des opérandes) avec un retour écrit à la main, ou un noyau `f32` sans cœurs tenseurs si Burn en ouvre l'accès.
+
+**Étape 1 en bibliothèque (2026-12-02).** `etape1::etape1` garde la grille 2 → 32 (`finest32`, celle de la SR de
+référence de fmi, utilisée par `ulf_sr`) ; `etape1::etape1_grille` prend la grille en paramètre, et `ulf_paire` lui
+passe 2 → 16 par défaut (`--champ-joint 32` pour P1).
+
+## Étape 2 : super-résolution multi-plans, conception (validée le 2026-11-30)
+
+Rien n'est codé. Cette section fixe ce qu'on porte, le découpage, les critères (écrits avant le code) et les décisions
+de François (en fin de section). Le découpage reprend les étapes G du plan du 2026-11-25 : G1 (GNL) est
+reportée, faute de données postérieures à la calibration du 29/10 ; G2 à G5 ne l'attendent pas, mais R_p garde un point
+d'insertion pour elle.
+
+### Ce qu'on porte
+
+La super-résolution de référence de P1 (calcul `1120-231000`, RTX, sorties sur Garage dans `spinloop/references/`) :
+`mo_sr1mm.py` lancé par `p1_etape2.py` (fmi @ `904827d`, branche `p4/b0-base-lisse`, qui ne change que des scripts
+ajoutés par rapport à `cb7174b`). Options : trois plans (yz, xy, zx), grille étendue à 320 voxels selon x du côté
+inférieur, profil du récepteur, poids de zone à plancher 0,1, a priori DRUNet affiné (« hype », SHA-256 `1d8e575a…`),
+B0 et image de l'étape 1 de P1 (finest32), 12 itérations HQS et 6 de gradient conjugué. Recalage : `registration_fine`
+pour sub000 (rigide et échelle de lecture κ), `registration_warp` pour subB (en plus, déformation polynomiale de degré 3
+le long de la lecture). Durée : 924 s par sujet sur la RTX (75 s par itération HQS).
+
+Problème résolu, u réelle sur la grille de référence 230 × 230 × 320 à 1 mm (repère du plan yz) :
+
+    û = argmin_u  Σ_p Σ_a w_p² ‖ K_p^½ ( A_{p,a}( R_p u ) − y_{p,a} ) ‖² / (2σ_ref²)  +  R(u)
+
+- **R_p** (`mo_operators.FoldedResampler`) : u → grille native 1 mm du plan, par x_ref = M x_nat + t (permutation signée,
+  rotation, κ), déplacement d(x_nat) le long de la lecture (polynôme de degré 3, sans terme constant ni linéaire en
+  s0), interpolation trilinéaire (`grid_sample`, `align_corners=True`, zéros hors du volume), puis repliement périodique
+  sur 230 voxels de l'axe natif qui encode x en phase (yz : axe 2, zx : axe 1 ; xy : aucun). Adjoint exact (rétroprojection
+  trilinéaire, puis dépliement).
+- **A_{p,a}** (`sr1mm_operators.SR1mmOperator`) : u_nat · c_{p,a} (sensibilité complexe lisse), puis pour chaque
+  échantillon de lecture i : phase exp(∓2iπ b0 t_i) (b0 de l'étape 1 interpolé à 1 mm), DFT centrée unitaire restreinte
+  aux fréquences mesurées (115 ky, 45 kz, puis le seul kx_i), facteur S = √(N_BR/N_HR), masque × fenêtre de lecture.
+  Simple précision dans la référence.
+- **c_{p,a}** (`sr1mm_methods.update_phases`, puis `mo_sr1mm.update_sensitivities`), ré-estimées au début de chaque
+  itération HQS : un pas de gradient (pas 1/S²) sur x_a = u · c_a, phase de G(x_a) (gaussienne de 4 mm), gains reg / inv
+  (rapport |G(x_reg u)| / |G(x_inv u)| borné à [1/4, 4]), profil du récepteur le long de la lecture, puis un gain global
+  par plan (moindres carrés, moyenne géométrique 1).
+- **K_p** (`data_weight`, `zone_weight`, `weight_operator`) : K(k) = F (W² Fᴴ k) sur la grille BR, W = 1 dans la zone
+  centrale (x_ref dans [40, 200)), 0,1 ailleurs, rampes de 10 mm (position x_ref de chaque voxel natif par le recalage).
+- **w_p = σ_ref / σ_p** ; σ_p et le profil du récepteur viennent du modèle de bruit (`NoiseModel.from_data`), estimé sur
+  la paire non fenêtrée.
+- **PnP-HQS** (`pnp_multi`) : α_k = λ (σ_y / σ_k)², λ = 0,1, σ_k décroissant géométriquement de 6 σ_hr à 2 σ_hr ;
+  étape données par 6 itérations de gradient conjugué (`pnp_joint.conjugate_gradient`, nombre fixe, sans critère
+  d'arrêt) sur (mask Aᴴ K A mask + α_k) u = mask Aᴴ K y + α_k z ; étape a priori z = D(max(u, 0), σ_k).
+- **D** (`utils_denoise.denoise_volume`, `sr1mm_prior.learned_prior`) : DRUNet 2D de deepinv (4 niveaux, 64 à
+  512 canaux, carte de bruit en second canal), appliqué coupe par coupe le long des trois axes et moyenné (2,5D), après
+  normalisation par le maximum du volume ; coupes complétées à un multiple de 8 par réflexion.
+- **Initialisation** : moyenne sur les plans de R_p⁻¹ (rééchantillonnage inverse, pas l'adjoint) du zéro-remplissage à
+  1 mm de |u| de l'étape 1. **Sortie** : u + α (z − u) pour α = 1 et 0,5 ; écart aux données par plan
+  (`discrepancy_zones`).
+
+Hors du portage pour l'instant : le calcul du recalage (`mo_register*.py`, recalage fin compris) ; il devient une entrée,
+exportée de fmi (matrice M, t, coefficients de déformation). Les options d'étude de `mo_sr1mm` (validation par lignes
+retenues, poids estimés, segmentation conjointe, simulation) aussi.
+
+### Conception
+
+- **Où.** Un module `sr` dans `medoxide-ulf`, pas de nouvelle crate : l'étape 2 réutilise les entrées de P6 et la sortie
+  de l'étape 1. Dépendance nouvelle pour la crate : `burn-store` (déjà dans le workspace, pour les poids du DRUNet).
+- **Précision et dispositif.** Tout en `f32`, en tenseurs Burn sur le dispositif, comme l'opérateur CPR depuis P4 ter. La
+  référence est déjà en simple précision ; le `f64` sur CPU (backend `flex`) sert aux tests de l'adjoint.
+- **Pas d'autodiff.** L'étape 2 n'apprend rien : opérateurs et adjoints écrits, gradient conjugué écrit, DRUNet en
+  inférence. Le backend n'a pas besoin d'`Autodiff`.
+- **R_p.** Coordonnées sources précalculées une fois par plan (comme `_grid`, en `f64` puis converties) ; direct par
+  `gather` des huit voisins et poids trilinéaires ; adjoint par addition atomique des huit contributions
+  (`select_assign` / `scatter`), puis dépliement par `select` des indices repliés. Le point d'insertion de la GNL est le
+  calcul des coordonnées sources.
+- **A_{p,a}.** DFT restreinte aux fréquences mesurées, en produits matriciels (115 × 230 selon y, 45 × 230 selon z,
+  115 × 230 selon x), par paquets d'échantillons de lecture pour borner la mémoire, sans FFT : c'est le choix de P4 ter,
+  et la restriction aux fréquences mesurées réduit le calcul (seules 115 × 45 des 230 × 230 fréquences de chaque coupe
+  sont gardées). Le coût est d'environ 2 × 10¹¹ produits complexes par application directe ou adjointe : la durée est
+  la première chose à mesurer (G2), avant d'écrire la suite ; si elle est hors de portée, la voie de repli est la FFT
+  2D par Bluestein en Burn (`bench/ulf-essais.md` du dépôt oxide).
+- **c_{p,a}, K_p, initialisation.** Flou gaussien séparable (convolutions 1D, même noyau tronqué à 3σ que
+  `gaussian_blur_3d`) ; K_p et le zéro-remplissage sur la grille BR par DFT en produits matriciels (115 × 115 × 45 :
+  petit).
+- **DRUNet.** Réseau écrit en Burn (blocs résiduels, convolutions à pas 2, convolutions transposées, sans biais), sur le
+  modèle des U-Net de `medoxide-bounti` ; poids convertis une fois de PyTorch en Burnpack, comme pour BOUNTI. Les poids
+  affinés ne sont **jamais** dans le dépôt ni publiés tant que la licence du jeu d'entraînement n'est pas réglée : chemin
+  donné par `MEDOXIDE_ULF_A_PRIORI`, vérifié par SHA-256 avant le chargement ; les tests qui en ont besoin sont ignorés
+  sans cette variable. Les tests publics utilisent les poids gris de deepinv ou des poids aléatoires.
+- **Entrées.** Pour G2 à G4 : lues dans les cas de test produits par un script Python (`scripts/cas_sr.py`, à écrire,
+  sur la RTX, fmi @ `904827d`) : par plan, b0 et u de l'étape 1, k-space, temps, masque × fenêtre, σ et profil du
+  récepteur, recalage ; états intermédiaires de la référence (sensibilités, second membre, sortie du gradient conjugué,
+  sortie du débruiteur) après la première itération HQS. Pour G5 : depuis les fichiers ISMRMRD (P6) et la sortie de
+  l'étape 1 de Rust, avec le modèle de bruit porté (`estimate_noise_profile`, absent de P6).
+- **Exemple et sortie.** `ulf_sr` : trois paires de fichiers, le recalage, les poids de l'a priori → NIfTI à 1 mm (α = 1 et
+  0,5) et tableau d'écart aux données par plan.
+
+### Découpage et critères (écrits avant le code)
+
+Les seuils en `f32` reprennent la tolérance de P1 (1e-5 relatif par opérateur) sauf mention contraire. « Relatif » :
+norme L2 de l'écart sur norme L2 de la référence.
+
+**G2 : R_p et A_{p,a}.**
+1. R_p contre `FoldedResampler` (six plans, les deux recalages, grille étendue, vecteur aléatoire et image réelle) :
+   direct et adjoint (vjp de PyTorch) ≤ 1e-5 ; test du produit scalaire ≤ 1e-12 en `f64`, ≤ 1e-5 en `f32`.
+2. A_{p,a} contre `SR1mmOperator` (six plans, sensibilités de la référence) : direct et adjoint ≤ 1e-5 ; produit
+   scalaire comme en 1.
+3. Durée d'une application directe et adjointe de A_{p,a} sur la RTX et sur Metal, rapportée **avant** G3 ; si une
+   itération HQS estimée à partir de ces durées dépasse 4 fois les 75 s de la référence, on s'arrête pour décider de
+   la voie de repli.
+
+**G3 : sensibilités, poids, initialisation.**
+0. *(Ajouté le 2026-11-30, avant le code ; le cas de fmi contient déjà ce qu'il faut.)* Sensibilités initiales
+   (`phases_1mm` : CPR de l'étape 1 par ±b0, flou de 8 mm, phase, interpolation à 1 mm) et profil de lecture interpolé :
+   ≤ 1e-5 relatif.
+1. Une mise à jour des sensibilités sur l'état de départ de la référence (phases, gains, profil, gains globaux) :
+   c_{p,a} ≤ 1e-5 relatif ; gains globaux à 1e-5 près.
+2. K_p (six plans) : W identique à 1e-6 près, K appliqué à un vecteur aléatoire ≤ 1e-5.
+3. Initialisation (moyenne des trois plans) ≤ 1e-5.
+
+**G4 : PnP-HQS sans puis avec a priori.**
+1. Gradient conjugué, 6 itérations depuis l'état de la première itération HQS de la référence : ≤ 1e-4 relatif (six
+   produits par l'opérateur normal accumulent les écarts).
+2. DRUNet : sortie d'un lot de coupes contre deepinv, poids affinés et poids gris : ≤ 1e-4 relatif ; débruitage 2,5D du
+   volume de la première itération : ≤ 1e-4.
+3. Bout en bout sans a priori (`--no-prior`, débruiteur identité), sub000 et subB : volume final à ≤ 1e-3 relatif d'une
+   exécution PyTorch sans a priori, ou à ≤ 3 fois l'écart entre deux de ces exécutions s'il est plus grand.
+4. Bout en bout avec a priori, les deux sujets : la référence n'est pas déterministe sur GPU (additions atomiques de
+   l'adjoint de `grid_sample`). Enveloppe mesurée **avant** le portage : trois ré-exécutions PyTorch de la référence
+   sur la RTX. Critère : écart relatif du volume final (α = 0,5) à la référence ≤ 3 fois le plus grand écart entre
+   exécutions PyTorch, et écart aux données de chaque plan dans [min, max] des exécutions élargi de 0,5 %.
+   Références : sub000 1,4598 / 1,7734 / 1,4991, subB 1,3598 / 1,3998 / 1,5783 (yz / xy / zx, α = 0,5).
+5. Durées (RTX, Metal) rapportées, sans seuil ; repère : 924 s pour PyTorch sur la RTX.
+
+**G5 : chaîne `ulf_sr`.**
+1. Modèle de bruit porté : profil et σ de chaque plan ≤ 1e-6 relatif de `NoiseModel.from_data`.
+2. Chaîne complète depuis les fichiers ISMRMRD, étape 1 en Rust comprise, sur les deux sujets : écart aux données de
+   chaque plan dans l'enveloppe du critère G4.4 élargie de l'écart dû à l'étape 1 (mesuré en remplaçant, dans la
+   référence, l'étape 1 de P1 par celle de Rust). Règle détaillée à écrire avant G5, une fois G4 tenue.
+3. Tests sur macOS arm64 et Linux x86_64.
+
+Hors de ces critères : la validation de la méthode elle-même (géométrie aux patchs du CT du fantôme, répétition du
+2/11), qui attend les données post-calibration, et la GNL (G1).
+
+### Décisions (validées toutes les quatre par François le 2026-11-30)
+
+1. **Découpage G2 à G5** ci-dessus, GNL (G1) reportée, et le recalage pris comme entrée (son portage plus tard).
+2. **A_{p,a} en produits matriciels** sur le dispositif (choix de P4 ter), sous réserve de la durée mesurée au
+   critère G2.3.
+3. **DRUNet porté en Burn, poids affinés privés** (variable d'environnement, SHA-256, jamais publiés tant que la licence
+   n'est pas réglée) ; `burn-store` ajouté à `medoxide-ulf`.
+4. **Enveloppes des critères G4.3 et G4.4** : trois ré-exécutions de la référence et deux sans a priori sur la RTX, soit
+   environ 2 h 30 de calcul (deux sujets, 15 min par exécution), lancées par `scripts/cas_sr.py`.
+
+### G5 : règle détaillée (proposée le 2026-11-30 ; **validée par François le 2026-12-01**)
+
+But : `medoxide-ulf` reconstruit à 1 mm depuis les six fichiers ISMRMRD d'un sujet, un fichier de recalage et
+(optionnellement) les poids de l'a priori, par une API que spinloop appelle sans passer par les fichiers de test.
+
+**Ce qui reste à porter** (le reste est en place depuis G2 à G4) :
+- **Modèle de bruit** (`utils_denoise.estimate_noise_profile`, `NoiseModel.from_data`, `estimate_sigma`) : profil le
+  long de la lecture estimé sur la paire **non fenêtrée** (fond = complément du support de l'objet, érodé par un cube
+  3 × 3 × 3 ; par coupe de lecture ayant au moins 200 voxels de fond, 1,4826 × MAD des parties réelles et imaginaires
+  des deux images ; médiane de `torch.median`, soit la valeur inférieure des deux du milieu pour un nombre pair ;
+  coupes manquantes remplies par la plus proche, la plus basse en cas d'égalité ; lissage gaussien σ = 3, rayon 9,
+  bords répétés). σ_p : moyenne quadratique, sur le masque de l'objet (0,2 × max de l'image moyenne non corrigée), du
+  profil estimé cette fois sur la paire **fenêtrée** (c'est ce que fait `Context.sigma`). Lignes acquises :
+  k-space brut non nul pour au moins une position de lecture ; acq = lignes × fenêtre de lecture.
+- **Échelles du problème** : σ_ref = σ_yz, w_p = σ_ref / σ_p, σ_y = σ_ref / √moyenne(acq_yz²),
+  σ_HR = σ_ref / √2 · ρ / √3. ρ (`sr1mm_sim.sigma_hr_ratio`, rapport des écarts-types du bruit après et avant
+  zéro-remplissage à 1 mm, au centre de la lecture) est tiré par fmi de quatre réalisations du bruit ; Rust en calcule
+  l'espérance exacte (variance du bruit filtré par le profil, la fenêtre et le zéro-remplissage, séparable entre la
+  lecture et les phases) : déterministe, et sans générateur aléatoire à reproduire.
+- **Assemblage des plans** depuis `Entrees` (P6) et la sortie de l'étape 1 (b0, u) : b0 à 1 mm (`interpoler`),
+  sensibilités initiales (G3.0), profil de lecture, K_p (plancher 0,1), R_p depuis le recalage (grille étendue à 320
+  du côté inférieur), initialisation (G3.3), support. `Entrees` garde en plus le k-space non fenêtré et la fenêtre.
+- **Fichier de recalage** : HDF5 (dépendance déjà là), un groupe par plan (`yz`, `xy`, `zx`) avec `m` (3 × 3), `t` (3,
+  mm) et, s'il y a une déformation de lecture, `deformation` (coefficients dans l'ordre de `exposants_deformation`) ;
+  attribut `source_sha256` du fichier de fmi. Écrit une fois par `scripts/recalage_h5.py` depuis le `.pt` de fmi
+  (`registration_fine.pt`, `registration_warp.pt`), en attendant le portage du recalage.
+
+**API publique** (module `sr`) :
+- `PlanEntree { nom, entrees: Entrees, b0_hz: Array3<f64>, u: Array3<Complex64>, recalage: Recalage }` ;
+- `ReglagesSr { hqs: ReglagesHqs, extension: usize (320), plancher_poids: f64 (0,1), alphas: Vec<f64> ([1, 0,5]) }`,
+  `Default` = réglages de P1 ;
+- `reconstruire(plans: Vec<PlanEntree>, a_priori: Option<&Drunet>, reglages, device, suivi: FnMut(&Iteration))
+  -> Result<ResultatSr, ErreurSr>` ; `ResultatSr { volumes: Vec<(f64, Array3<f32>)>, pas_mm: [1; 3],
+  ecarts: Vec<(String, f64)>, gains: Vec<f64>, sigma_hr, sigma_y, durees }` ;
+- `lire_recalage(chemin) -> Result<BTreeMap<String, Recalage>, ErreurSr>`.
+Aucune lecture de fichier dans `reconstruire` : spinloop lui passe ses propres `Entrees` (depuis ses acquisitions,
+`depuis_acquisitions`) et la sortie de l'étape 1 qu'il a calculée.
+
+**Exemple `ulf_sr`** : `<dossier des six fichiers ISMRMRD> <recalage.h5> <sortie>` `[--etape1 <dossier des sorties de
+ulf_paire>] [--sans-a-priori] [--dispositif …]` ; sans `--etape1`, l'étape 1 est calculée (méthode B puis jointe).
+Sorties : NIfTI à 1 mm pour α = 1 et 0,5, tableau des écarts aux données par plan, gains, σ et durées.
+
+**Critères** (remplacent G5.1 à G5.3 de la conception ; seuils relatifs L2) :
+1. **Modèle de bruit**, deux sujets, trois plans, contre fmi (`NoiseModel.from_data`, `Context.sigma`) : profil
+   ≤ 1e-6 ; σ_p ≤ 1e-6 ; lignes acquises identiques. ρ : l'espérance de Rust dans ± 3 erreurs-types de la moyenne de
+   200 tirages de l'estimateur de fmi (et l'écart-type de l'estimateur à quatre tirages rapporté, puisque la référence
+   en a utilisé un). σ_y et w_p ≤ 1e-6.
+2. **Assemblage seul** : depuis les fichiers ISMRMRD, l'étape 1 de P1 et le fichier de recalage, les états de départ des
+   cas de G4 (init, sensibilités initiales, profil, K_p, w_p, σ_HR, σ_y) aux seuils de G3 (1e-5 ; σ_HR selon 1). Isole
+   la lecture et l'assemblage de l'étape 1 et du HQS.
+3. **Chaîne complète** : l'étape 1 de Rust (`ulf_paire`, graine fixée) est calculée une fois par plan ; la même sortie
+   alimente fmi (`p1_etape2.py --p1 <sorties de Rust>`, une exécution par sujet sur la RTX, environ 1 h) et `ulf_sr`.
+   Critère : celui de G4.4 amendé (tenu), avec fmi nourri par l'étape 1 de Rust pour référence. Ceci
+   remplace « l'enveloppe de G4.4 élargie de l'écart dû à l'étape 1 » : la comparaison directe isole le portage de
+   l'étape 2, et l'écart dû à l'étape 1 est rapporté à part (écarts aux données des deux références), sans seuil.
+   Un passage de `ulf_sr` sans `--etape1` vérifie en plus que la chaîne tourne d'un bout à l'autre (écarts aux données
+   rapportés).
+4. **Plates-formes** : tests unitaires (modèle de bruit synthétique contre une version naïve, lecture du recalage,
+   `reconstruire` sur un petit cas synthétique avec les poids gris ou aléatoires) sur macOS arm64 et Linux x86_64 ;
+   critère 3 sur Metal et sur la RTX (CUDA), ce qui suppose d'avoir corrigé l'échec mémoire de G4.1 sur 11 Go ; durées
+   rapportées.
+
+## G2 : R_p et A_{p,a}, résultats (2026-11-30, en cours)
+
+Code : `reechantillonnage.rs` (R_p, `Reechantillonneur`) et `operateur_sr.rs` (A_{p,a}, `OperateurSr`). Deux écarts à la
+conception, sans effet sur les critères :
+- **R_p** garde, par point natif, l'indice aplati du coin inférieur et deux poids par axe (bas, haut), mis à zéro quand
+  le voisin sort du volume ; les huit coins s'en déduisent par décalage (environ 28 octets par point au lieu de 64 pour
+  huit indices et huit poids). Les coordonnées sont calculées en `f64`.
+- **A_{p,a}** contracte d'abord x (la seule ligne kxᵢ de la DFT par échantillon), puis y et z restreintes aux fréquences
+  mesurées : environ 3 × 10⁹ opérations complexes par application, et non 2 × 10¹¹ (estimation de la conception, qui
+  contractait y et z d'abord).
+
+**Tests synthétiques** (`tests/reechantillonnage.rs`, `tests/operateur_sr.rs`) : contre des mises en œuvre naïves en
+`f64` (boucles), avec rotation, déformation de lecture, repliement, sensibilités, grilles paires et impaires, paquets
+incomplets : `f64` ≤ 9e-16, `f32` ≤ 1,7e-7 (CPU et Metal) ; produit scalaire, rapporté à ‖A u‖ ‖y‖ (Cauchy-Schwarz :
+⟨A u, y⟩ peut être presque nul pour des vecteurs aléatoires), ≤ 5e-17 en `f64`, ≤ 2e-8 en `f32`.
+
+**Cas de fmi, sub000, trois plans, Metal** (`tests/sr_cas.rs`, cas `1130-144807-medoxide-sr-cas`) :
+
+| plan | R direct | R adjoint | R produit scalaire | A direct | A adjoint | A produit scalaire | durée A (direct / adjoint) |
+|---|---|---|---|---|---|---|---|
+| yz | 1,53e-5 | 1,54e-5 | 4,7e-12 | 2,0e-6 | 2,4e-6 | 1,1e-10 | 3,6 s / 3,4 s |
+| xy | 2,07e-5 | 2,07e-5 | 1,7e-11 | 2,2e-6 | 2,3e-6 | 1,2e-10 | 3,3 s / 3,5 s |
+| zx | 2,07e-5 | 2,07e-5 | 1,2e-11 | 2,0e-6 | 2,3e-6 | 1,6e-10 | 2,7 s / 3,0 s |
+
+- **A_{p,a} : critère G2.2 tenu** sur sub000 (subB à faire quand les cas seront rapatriés).
+- **R_p : critère G2.1 non tenu tel qu'écrit** (1,5–2,1e-5 pour un seuil de 1e-5). Cause établie avant toute
+  correction, en refaisant le calcul de fmi en PyTorch sur CPU à partir du même cas :
+  - avec les coordonnées en `f64` (celles de Rust), PyTorch s'écarte de la référence de 1,53e-5 / 2,07e-5 / 2,07e-5 :
+    les valeurs de Rust, aux trois chiffres près ;
+  - avec les coordonnées en `f32` (le calcul de fmi lui-même, mais sur CPU), il s'en écarte de 1,25e-5 / 1,67e-5 /
+    1,57e-5 : la référence n'est pas reproductible entre CPU et CUDA à mieux que 1,7e-5 sur ce vecteur de test.
+  Le vecteur `u_test` est un bruit blanc (variation de toute son amplitude d'un voxel au voisin) : un écart de position
+  d'arrondi `f32` (environ 1e-5 voxel aux coordonnées utiles) y donne un écart relatif du même ordre.
+  **Amendement proposé** : seuil de R_p (direct et adjoint) porté à 3 fois l'écart CPU–CUDA de la référence mesuré
+  ci-dessus, soit 5e-5 ; produit scalaire inchangé (≤ 1e-5, tenu à 2e-11).
+  **Décision (2026-11-30, François) : amendement accepté.** R_p tient G2.1 amendé sur sub000 (1,5–2,1e-5 ≤ 5e-5).
+- **subB, trois plans, Metal** : R_p direct et adjoint 1,59e-5 / 2,20e-5 / 2,27e-5 (yz / xy / zx), produit scalaire
+  ≤ 4e-11 ; A_{p,a} direct 2,0–2,2e-6, adjoint 2,3e-6, produit scalaire ≤ 6e-10. **G2.1 amendé et G2.2 tenus sur les
+  deux sujets.**
+- **Durées, critère G2.3 (Metal)** : R_p de l'ordre de la milliseconde ; A_{p,a} 2,7–3,6 s par application (les deux
+  acquisitions). Itération HQS estimée sans le débruiteur : 6 pas de gradient conjugué × 3 plans × (direct + adjoint),
+  plus le second membre et la mise à jour des sensibilités, environ 150 s, sous la limite de 300 s (4 × 75 s). Mesure
+  sur la RTX à faire quand le calcul des enveloppes l'aura libérée.
+
+## G3 : sensibilités, poids, initialisation, résultats (2026-11-30)
+
+Code : `separable.rs` (flou gaussien et interpolation linéaire séparables, TF 3D centrée, par produits matriciels le
+long de chaque axe), `poids.rs` (W, K), `sensibilites.rs` (sensibilités initiales, profil de lecture, mise à jour,
+gains globaux), `initialisation.rs` (zéro-remplissage, passage vers la référence par le recalage inverse, support).
+Tests synthétiques contre des versions naïves en `f64` (`tests/separable.rs`, `tests/poids.rs`, aller-retour du
+recalage inverse) : `f64` ≤ 1e-15, `f32` ≤ 2,4e-7. Les sensibilités initiales calculent la partie BR (CPR de l'étape 1,
+flou de 8 mm, phase) en `f64` sur le CPU, comme la référence (complex128), puis passent en `f32` sur le dispositif.
+
+**Cas de fmi, deux sujets, Metal** (`tests/sr_cas.rs`, `g3_comme_fmi_sur_les_cas_de_p1`) :
+
+| quantité | sub000 | subB | seuil |
+|---|---|---|---|
+| profil de lecture (G3.0) | ≤ 5,2e-8 | ≤ 4,3e-8 | 1e-5 |
+| sensibilités initiales (G3.0) | ≤ 1,5e-6 | ≤ 2,0e-6 | 1e-5 |
+| poids de zone W (G3.2) | ≤ 1,8e-7 | ≤ 1,9e-7 | 1e-6 |
+| K (G3.2) | ≤ 4,8e-7 | ≤ 4,9e-7 | 1e-5 |
+| initialisation (G3.3) | 7,6e-7 | 7,8e-7 | 1e-5 |
+| support (G3.3) | exact | exact | exact |
+| gains globaux (G3.1) | 5,8e-8 | 4,5e-8 | 1e-5 (absolu) |
+| sensibilités mises à jour (G3.1) | 1,52e-5 / 2,07e-5 / 2,48e-5 | 6,7e-6 / 1,31e-5 / 9,0e-6 | 1e-5 |
+
+G3.0, G3.2 et G3.3 sont tenus. G3.1 : gains tenus, sensibilités mises à jour au-dessus du seuil sur quatre plans sur
+six (entrée : R_p z de Rust, lui-même à 2e-5 de fmi). **Non tenu tel qu'écrit.** Cause mesurée avant toute
+correction, comme en G2.1 : la mise à jour de fmi (R_p z en coordonnées `f32`, `update_phases`, profil, gains globaux)
+refaite en PyTorch `f32` sur CPU depuis le même état s'écarte de la sortie CUDA de la référence de 1,71e-5 / 1,81e-5 /
+3,70e-5 (sub000, yz / xy / zx) et 1,04e-5 / 1,97e-5 / 0,98e-5 (subB) : du même ordre que Rust (quatre plans sur six en
+dessous, deux au-dessus, de 15 % au plus). Les phases y passent par l'angle d'un flou de x, sensible là où |G(x)| est
+petit.
+**Amendement proposé** : seuil des sensibilités mises à jour porté à 3 fois la dispersion CPU–CUDA de la référence,
+soit 1e-4 ; gains globaux inchangés (1e-5 absolu, tenus à 6e-8).
+**Décision (2026-11-30, François) : amendement accepté.** G3.1 amendé tenu sur les deux sujets (≤ 2,5e-5 ≤ 1e-4).
+**G3 est tenu** (G3.0 à G3.3).
+
+## G4 : PnP-HQS, résultats (2026-11-30, en cours)
+
+**G4.1 tenu** (`multiplan.rs` : `PlanSr`, second membre, opérateur normal, gradient conjugué ; `tests/multiplan.rs` :
+solution exacte en k itérations sur un opérateur diagonal à k valeurs propres ; `tests/sr_cas.rs`,
+`g4_gradient_conjugue_comme_fmi`, Metal) : depuis l'état de la première itération HQS de la référence, 6 itérations
+du gradient conjugué à 3,8e-6 (sub000) et 4,8e-6 (subB) de `u_cg` (seuil 1e-4). Diagnostics : second membre 6,4e-6 /
+7,1e-6, opérateur normal appliqué au bruit blanc `u_test` 1,3e-5 / 1,3e-5. Durée des 6 itérations sur Metal : 150–160 s.
+
+**Enveloppes de la référence** (calcul `1130-144807-medoxide-sr-cas`, RTX, fmi @ 904827d ; avec a priori : trois
+ré-exécutions plus la référence de P1 `1120-231000`, soit quatre ; sans a priori : deux). Écart relatif L2 du volume
+final entre exécutions, et écart aux données par plan (α = 0,5) :
+
+| | sub000 | subB |
+|---|---|---|
+| avec a priori, volume (α = 0,5 ; α = 1) | ≤ 1,55e-7 ; ≤ 1,46e-7 | ≤ 1,44e-7 ; ≤ 1,39e-7 |
+| avec a priori, écart aux données yz / xy / zx | 1,4598 / 1,7734 / 1,4991 (identiques) | 1,3598 / 1,3998 / 1,5783 (identiques) |
+| sans a priori, volume | 1,52e-6 | 0,93e-6 |
+| sans a priori, écart aux données yz / xy / zx | 1,3694 / 1,6954 / 1,4248 | 1,2743 / 1,3211 / 1,5099 |
+
+Sur un même GPU, la référence est presque déterministe : les additions atomiques ne la font varier qu'à 1e-7 (avec a
+priori) ou 1e-6 (sans). Conséquences :
+- **G4.3** : seuil tel qu'écrit, 1e-3 (3 fois l'écart entre exécutions, 4,6e-6, est plus petit).
+- **G4.4 n'est pas applicable tel qu'écrit** : « ≤ 3 fois le plus grand écart entre exécutions » donnerait 4,7e-7,
+  alors que chaque opérateur de Rust s'écarte de fmi de 1e-5 (et fmi lui-même de 2e-5 entre CPU et CUDA, G2.1 et
+  G3.1). L'enveloppe mesure la reproductibilité sur un dispositif, pas la tolérance entre deux mises en œuvre.
+  **Amendement proposé (avant le portage du DRUNet)** : remplacer l'enveloppe des ré-exécutions par la sensibilité de
+  la chaîne à un écart de la taille de celui de Rust, mesurée sur la référence elle-même : deux exécutions de fmi avec
+  les coordonnées de R_p calculées en `f64` au lieu de `f32` (la cause, établie en G2.1, d'un écart de 2e-5 par
+  application). Critère : écart relatif du volume final (α = 0,5) à la référence ≤ 3 fois l'écart de ces exécutions à
+  la référence ; écart aux données de chaque plan à ± 0,5 % de la référence (inchangé). Coût : environ 1 h sur la RTX
+  (deux sujets, deux exécutions).
+  **Décision (2026-11-30, François) : amendement accepté.**
+
+**Seuil de G4.4 mesuré** (même calcul, deux exécutions de fmi par sujet avec les coordonnées de R_p en `f64`,
+`scripts/sr_coord64.py`) : écart relatif du volume final à la référence de P1, identique pour les deux exécutions,
+1,48e-6 (sub000) et 0,90e-6 (subB) à α = 0,5 (1,35e-6 et 0,74e-6 à α = 1) ; écarts aux données identiques à la
+référence au quatrième chiffre. La chaîne amortit l'écart de 2e-5 par application de R_p d'un facteur 10 environ.
+**Seuils de G4.4 (α = 0,5) : 4,4e-6 (sub000), 2,7e-6 (subB)** ; écart aux données de chaque plan à ± 0,5 % de la
+référence. Ces seuils sont plus fins que l'écart de chaque opérateur de Rust à fmi (≈ 1e-5) : s'ils ne sont pas
+tenus, on s'arrête pour décider, comme le veut la règle.
+
+**G4.3 tenu** (`hqs.rs` : `pnp_hqs`, `mettre_a_jour_sensibilites`, `melange`, `ecart_aux_donnees` ;
+`tests/sr_cas.rs`, `g4_pnp_hqs_comme_fmi`, Metal), PnP-HQS complet sans a priori (12 itérations, sensibilités mises à
+jour à chaque itération) depuis l'état de départ du cas :
+
+| | sub000 | subB |
+|---|---|---|
+| volume final, écart aux deux exécutions (α = 1 et 0,5) | 1,84e-5 | 2,34e-5 |
+| écart aux données yz / xy / zx (exécutions de fmi) | 1,3703 / 1,6961 / 1,4248 (1,3694 / 1,6954 / 1,4248) | 1,2758 / 1,3215 / 1,5098 (1,2743 / 1,3211 / 1,5099) |
+| gains globaux des plans (dernière itération) | 1,003 / 1,014 / 0,984 | 1,023 / 0,926 / 1,056 |
+
+Seuils tenus : 1e-3 pour le volume, ± 0,5 % pour les écarts aux données (au plus 0,12 %). Durée sur Metal : 39 et
+42 min (190 s par itération environ). L'écart du volume (2e-5) est celui de chaque opérateur : la chaîne sans a
+priori ne l'amortit pas, alors que la référence avec a priori l'amortit d'un facteur 10 (seuil de G4.4 ci-dessus).
+
+**G4.4 tenu** (même test, `MEDOXIDE_ULF_SR_MODE=avec`, DRUNet affiné, Metal), seuil amendé (α = 0,5) :
+
+| | sub000 | subB |
+|---|---|---|
+| volume final, écart à la référence de P1, α = 0,5 (seuil) | 1,35e-6 (4,44e-6) | 0,90e-6 (2,69e-6) |
+| α = 1 (seuil indicatif) | 1,25e-6 (4,05e-6) | 0,80e-6 (2,22e-6) |
+| écart aux données yz / xy / zx (référence) | 1,4608 / 1,7741 / 1,4991 (1,4598 / 1,7734 / 1,4991) | 1,3613 / 1,4002 / 1,5781 (1,3598 / 1,3998 / 1,5783) |
+
+L'écart de Rust à fmi est du même ordre que celui des exécutions de fmi en coordonnées `f64` (1,48e-6 et 0,90e-6) :
+l'a priori amortit l'écart des opérateurs chez Rust comme chez fmi. Écarts aux données à 0,11 % au plus. Durée sur
+Metal : 3 h 05 par sujet (débruitage 2,5D : 13 min par itération) ; la RTX reste à mesurer (G4.5), après correction
+de l'échec mémoire de G4.1. **G4.1 à G4.4 sont tenus sur Metal.**
+
+**G2.3 et G3 sur la RTX** (calcul `1130-204253-medoxide-sr-sensibilite`, CUDA) : écarts identiques à ceux de Metal
+(R_p 1,5–2,3e-5, A_{p,a} 2,0–2,4e-6, sensibilités mises à jour ≤ 2,2e-5). Durées : R_p ≤ 1 ms, A_{p,a} 0,94–1,09 s par
+application directe ou adjointe (Metal : 2,7–3,6 s).
+
+**G4.1 sur la RTX : échec d'exécution, à reprendre.** Le test du gradient conjugué, lancé après ceux de G2 et G3 dans
+le même processus, s'arrête sur une erreur du GPU (« The bytes were never written », allocation en échec, probablement
+la mémoire de 11 Go) ; les écarts ne sont pas en cause (G4.1 tient sur Metal). À relancer seul sur la RTX, et à
+corriger avant G4.3 si la mémoire manque encore.
+
+**G4.2 tenu** (`drunet.rs` : `Drunet`, `debruiter_volume` ; `tests/drunet.rs` ; `tests/sr_cas.rs`,
+`g4_drunet_comme_deepinv`, Metal), seuil 1e-4 :
+
+| | sub000 | subB |
+|---|---|---|
+| lot de 8 coupes 232 × 320, poids affinés | 3,91e-7 | 3,75e-7 |
+| lot de 8 coupes, poids gris de deepinv | 3,95e-7 | 3,77e-7 |
+| débruitage 2,5D de max(u_cg, 0), poids affinés | 2,38e-7 | 2,29e-7 |
+
+Durées sur Metal : 9–10 s par lot de 8 coupes, 770–790 s pour un débruitage 2,5D (780 coupes) ; c'est l'étape la plus
+lente de l'itération HQS sur le Mac. Un écart à la conception : les poids ne sont pas convertis en Burnpack mais en
+safetensors (`scripts/drunet_poids.py`, conversion déterministe), lus directement par `burn-store` avec renommage des
+tenseurs ; le lecteur PyTorch de `burn-store` 0.22 refuse les archives des versions récentes de PyTorch (le fichier
+affiné de P1), alors qu'il lit l'ancien fichier gris. Le code vérifie l'empreinte du fichier converti
+(`SHA256_A_PRIORI`, source `1d8e575a…` gardée dans les métadonnées).
+
+## G5 : chaîne `ulf_sr`, résultats (2026-12-01, en cours)
+
+Code : `bruit.rs` (modèle de bruit, espérance de ρ), `sr.rs` (`assembler`, `reconstruire`, `lire_recalage`,
+`plans_depuis_fichiers`), `etape1.rs` (méthode B et jointe sorties de `ulf_paire`, même ordre de tirages), exemple
+`ulf_sr` ; scripts `recalage_h5.py`, `etape1_h5.py`, `etape1_npz.py`, `rho_fmi.py`, `g5_chaine.sh`. Un écart à la
+règle, sans effet sur les critères : `Entrees` garde le k-space non fenêtré et la fenêtre, et le modèle de bruit est
+calculé par l'étape 2 (`ModeleBruit::depuis_entrees`), pour que l'étape 1 n'échoue pas sur une paire sans assez de fond.
+
+**G5.1 tenu** (`tests/sr_g5.rs`, CPU, depuis les fichiers ISMRMRD) :
+
+| | sub000 | subB | seuil |
+|---|---|---|---|
+| profil du bruit (trois plans) | ≤ 2,8e-8 | ≤ 2,4e-8 | 1e-6 |
+| σ_p, w_p, σ_y | ≤ 1,1e-15 | ≤ 8,9e-16 | 1e-6 |
+| lignes acquises | identiques | identiques | |
+| acq | ≤ 4,8e-9 | ≤ 4,1e-9 | 1e-6 |
+| ρ de Rust (espérance) | 1,000631 | 1,000850 | |
+| ρ de fmi, moyenne de 200 tirages (écart-type de l'estimateur) | 1,000628 (3,5e-5) | 1,000848 (3,8e-5) | |
+| écart en erreurs-types | 1,24 | 1,03 | 3 |
+
+Le profil de référence est en `float32` dans les cas : l'écart de 2e-8 est l'arrondi. La référence a tiré ρ = 1,000577
+et 1,000813 : σ_HR de Rust est plus grand de 5e-5 et 4e-5 en relatif, dans la dispersion de l'estimateur de fmi.
+
+**G5.2 tenu** (`tests/sr_g5.rs`, Metal) : depuis les fichiers ISMRMRD, l'étape 1 de P1 et le fichier de recalage,
+les états de départ des cas de G4 : profil de lecture ≤ 2,6e-8, sensibilités initiales ≤ 2,0e-6, K_p ≤ 4,9e-7, R_p
+direct ≤ 2,3e-5 (seuil 5e-5), A_{p,a} assemblé (b0 à 1 mm, acq) ≤ 2,5e-6, mesures identiques, initialisation 7,3e-7 /
+7,5e-7, support identique, w_p et σ_y au 1e-15 (seuils 1e-5 et 1e-6).
+
+**G5.4, tests unitaires** (`tests/bruit.rs`, `tests/sr.rs`, CPU, sans données ni poids privés) : médiane et MAD,
+lissage, profil synthétique dans le fond, ρ contre un zéro-remplissage explicite par rustfft (≤ 1e-12) ; recalage HDF5
+(aller-retour, refus) ; plans refusés ; `reconstruire` sur un cas synthétique (grille fine 64³), avec et sans DRUNet aux
+poids aléatoires : volumes finis, écart aux données moyen 51,4 à l'initialisation, 38,6 après trois itérations. Tenus
+sur macOS arm64 ; Linux x86_64 avec le calcul de G5.3.
+
+Durée de `ulf_sr` sur Metal, une itération sans a priori (sub000) : assemblage 10 s, itération 153 s.
+
+**G4.1 sur la RTX, relancé seul** (calcul `1201-075133-medoxide-g5-chaine`, CUDA) : 3,82e-6 (sub000) et 4,82e-6 (subB),
+seuil 1e-4 ; 47 s pour les 6 itérations. L'échec mémoire venait de l'enchaînement des tests de G2 à G4.1 dans un même
+processus.
+
+**G5.3, sub000 : tenu sur CUDA et sur Metal** (calcul `1201-082454-medoxide-g5-chaine`, `scripts/g5_chaine.sh` ;
+comparaison `scripts/compare_g5.py`). Étape 1 de Rust (`ulf_paire`, graine 0, CUDA : 47 + 102 s par plan, comme en
+P6), la même pour fmi (`p1_etape2.py`, a priori affiné) et pour `ulf_sr --etape1` :
+
+| | CUDA (RTX) | Metal | seuil |
+|---|---|---|---|
+| volume final, écart à fmi, α = 0,5 | 2,38e-6 | 2,39e-6 | 4,44e-6 |
+| α = 1 | 1,96e-6 | 1,96e-6 | |
+| écart aux données yz / xy / zx (fmi : 1,4641 / 1,7737 / 1,4972) | 1,4651 / 1,7744 / 1,4972 | identiques | ± 0,5 % |
+| durée de `ulf_sr` (assemblage + PnP-HQS) | 47 + 6649 s | 13 + 12215 s | |
+
+Écart dû à l'étape 1, sans seuil : fmi nourri par l'étape 1 de Rust s'écarte de la référence de P1 de 1,18e-2 sur le
+volume (α = 0,5) ; écarts aux données 1,4641 / 1,7737 / 1,4972 contre 1,4598 / 1,7734 / 1,4991 (≤ 0,3 %). Durée : fmi
+fait la SR en 15 min sur la RTX, `ulf_sr` en 1 h 52. Le débruitage 2,5D par le DRUNet en prend l'essentiel (≈ 490 s sur
+554 par itération, estimé à partir de G4.1 à G4.4), ce que confirme la mesure ci-dessous.
+
+**Durée du DRUNet sur la RTX** (calcul `1201-210053-medoxide-mesure-drunet`, `scripts/mesure_drunet.sh` : coupes
+232 × 320, débruitage 2,5D d'un volume 230 × 230 × 320, soit 780 coupes en lots de 8) :
+
+| | par coupe (lots de 8 / 16 / 32) | débruitage 2,5D |
+|---|---|---|
+| Burn 0.22.1, CUDA, tel quel | 662 / 686 / 701 ms | 494 s |
+| avec `autotune` | 687 / 713 / 725 ms | 499 s |
+| avec `autotune` et `fusion` | 651 / 674 / 694 ms | 481 s |
+| PyTorch 2.10 (cuDNN 9.10) | 23 / 18 / 18 ms | 16,5 s |
+
+`autotune` et `fusion` ne changent rien (± 3 %) : on ne les active pas, et G4.2 et G4.4 restent valables tels quels.
+Burn est 30 fois plus lent que PyTorch sur ce réseau, et le coût par coupe croît avec la taille du lot.
+
+**Profil par couche** (calcul `1202-000153-medoxide-profil-drunet`, exemple `profil_drunet`, `scripts/profil_drunet.sh`,
+lot de 8 coupes 232 × 320, RTX). Les 56 convolutions 3 × 3 prennent 4,98 s des 5,11 s d'un passage (97 %) : 88 ms
+chacune à tous les niveaux, soit 490 Gflop/s. En `f32`, burn 0.22 n'a pour elles qu'un noyau direct ; ses GEMM
+implicites passent par les tensor cores, que la 2080 Ti n'offre pas en `f32`, d'où l'absence d'effet d'`autotune`.
+cuDNN fait la même convolution en 2,1 à 2,9 ms (15 à 20 « Tflop/s » nominaux, au-delà du pic `f32` de la carte :
+Winograd). Le reste (ReLU et sommes, convolutions 2 × 2, transposées) pèse 130 ms.
+
+| convolution 3 × 3, lot de 8 | niveau 0 (64) | 1 (128) | 2 (256) | 3 (512) | écart à `conv2d` f32 |
+|---|---|---|---|---|---|
+| `conv2d` f32 (direct) | 88,2 ms | 88,8 ms | 88,2 ms | 91,6 ms | |
+| im2col par 9 tranches décalées + `matmul`, f32 | 35,8 ms | 19,0 ms | 13,9 ms | 9,4 ms | 5e-7 à 1,5e-6 |
+| `conv2d` f16 avec `autotune` (tensor cores) | 3,9 ms | 2,1 ms | 1,9 ms | 1,9 ms | 3,4e-4 |
+| PyTorch f32 (cuDNN) | 2,5 ms | 2,1 ms | 2,3 ms | 2,9 ms | |
+
+Le f16 dépasse à lui seul le seuil de G4.2 (1e-4) : écarté. L'im2col en f32 garde la précision et ramènerait un passage
+à ≈ 1,3 s (débruitage 2,5D ≈ 125 s au lieu de 494, `ulf_sr` ≈ 40 min au lieu de 1 h 52 sur la RTX) ; il demande
+1,4 Go de mémoire de travail au niveau 0. Sur Metal, même gain aux niveaux 1 à 3 (800 Gflop/s contre 220 à 280), pas
+au niveau 0 (43 ms contre 15).
+
+**DRUNet en im2col, adopté le 2026-12-02** (`drunet::conv3_im2col` pour les convolutions des blocs résiduels ; tête,
+queue, convolutions 2 × 2 et transposées inchangées ; test `conv3_im2col_comme_conv2d`). Critères repris :
+
+| | avant | im2col | seuil |
+|---|---|---|---|
+| G4.2, lot de 8, poids affinés (sub000 / subB, Metal) | 3,91e-7 / 3,75e-7 | 3,91e-7 / 3,74e-7 | 1e-4 |
+| G4.2, débruitage 2,5D (Metal) | 2,38e-7 / 2,29e-7 | 2,37e-7 / 2,29e-7 | 1e-4 |
+| G4.4 / G5.3, volume α = 0,5 (CUDA, même étape 1 que fmi) | 2,38e-6 / 2,39e-6 | 2,39e-6 / 2,38e-6 | 4,44e-6 / 2,69e-6 |
+| écarts aux données (CUDA) | | identiques au 4ᵉ chiffre | ± 0,5 % |
+
+Durées (calcul `1202-003319-medoxide-g5-im2col`, RTX) : lot de 8 coupes 1,35 s au lieu de 5,30 (168 ms par coupe,
+débruitage 2,5D ≈ 131 s au lieu de 494) ; itération PnP-HQS 181 s au lieu de 555 ; `ulf_sr` sur une étape 1 donnée
+2230 s (sub000) et 2249 s (subB) au lieu de 6696 et 6689, soit 37 min contre 15 pour fmi. Sur Metal, débruitage 2,5D
+363–380 s au lieu de 770–790. Mémoire : la matrice im2col fait 9 fois l'entrée de la convolution ; au niveau 0,
+1,4 Go pour un lot de 8 (taille de `debruiter_volume`), 5,5 Go pour un lot de 32, qui ne passe plus sur les 11 Go de la
+RTX (`mesure_drunet --lots 32` en échec d'allocation). Le reste de l'écart à PyTorch tient à cuDNN (Winograd).
+
+**G5.3, subB : tenu sur CUDA** (même calcul) : volume à 2,39e-6 de fmi à α = 0,5 (seuil 2,69e-6), 2,23e-6 à α = 1 ;
+écarts aux données 1,3615 / 1,4017 / 1,5910 contre 1,3600 / 1,4012 / 1,5911 pour fmi (≤ 0,11 %) ; `ulf_sr` 62 + 6627 s.
+
+**De bout en bout (`ulf_sr` sans `--etape1`), rapporté sans seuil.** sub000, CUDA : volume à 1,05e-2 de fmi nourri par
+l'étape 1 de `ulf_paire` (9,0e-3 à α = 1) ; écarts aux données 1,4606 / 1,7740 / 1,4969 (≤ 0,24 % de fmi) ; 441 s
+d'étape 1 pour les trois plans, durée totale 2 h. L'écart vient de l'étape 1, pas de l'étape 2 : `ulf_sr` tire la
+graine une fois pour les trois plans, `ulf_paire` une fois par plan, et la méthode B part d'une initialisation
+aléatoire. Les deux étapes 1 atteignent des pertes à ± 1 % l'une de l'autre (méthode B, yz : −0,3667 contre −0,3635 ;
+jointe : −1,9075e-2 contre −1,9013e-2) mais des minima différents : b0 à 49 % / 3,6 % / 38 % (yz / xy / zx), u à
+4,3 % / 0,31 % / 3,0 %. La SR en hérite à 1 % près, l'ordre de l'écart entre l'étape 1 de Rust et celle de P1
+(1,18e-2). subB : volume à 1,15e-2 (1,08e-2 à α = 1) ; écarts aux données 1,3594 / 1,4019 / 1,6182 contre 1,3600 /
+1,4012 / 1,5911 (zx + 1,7 %) ; étape 1 : pertes à ± 0,8 %, b0 à 32 % / 4,7 % / 33 %, u à 9,7 % / 4,8 % / 8,1 % ;
+762 s d'étape 1, durée totale 2 h 08. Cette variabilité de l'étape 1 est celle de fmi (initialisation aléatoire de la
+méthode B) ; elle n'est pas un critère du portage. Pour spinloop : l'étape 1 ne fixe la SR qu'à 1 % près
+(déterminisme à graine égale non vérifié sur GPU).

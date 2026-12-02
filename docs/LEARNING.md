@@ -1691,3 +1691,43 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 ---
 
 *(à compléter à la prochaine étape)*
+
+## 2026-11-30 — `scatter` pour l'adjoint d'une interpolation, et une référence moins reproductible que son seuil
+
+- **Quoi.** L'adjoint d'une interpolation trilinéaire (`reechantillonnage.rs`) : le direct lit huit voisins par `gather`
+  et les pondère ; l'adjoint redistribue chaque valeur sur les mêmes huit voisins par `scatter(0, indices, valeurs,
+  IndexingUpdateOp::Add)`. Plusieurs points natifs tombent sur le même voisin : les additions se font dans un ordre
+  quelconque sur GPU (résultat non déterministe au dernier bit, comme l'adjoint de `grid_sample` dans PyTorch).
+- **Mesurer une durée sur GPU.** Burn évalue paresseusement : lire un seul élément de la sortie peut ne pas forcer tout
+  le calcul. Dans `tests/sr_cas.rs`, on lit la somme de la sortie.
+- **Un seuil plus fin que la référence.** R_p s'écartait de fmi de 2e-5 pour un seuil de 1e-5. Avant de toucher au code,
+  refaire le calcul de fmi autrement (PyTorch sur CPU, coordonnées en `f32` puis en `f64`) a montré que la référence
+  elle-même ne se reproduit pas à mieux que 1,7e-5 entre CPU et CUDA sur un vecteur de bruit blanc, et que Rust est
+  exactement le calcul de fmi en coordonnées `f64`. Le seuil se règle sur la dispersion de la référence, pas l'inverse.
+
+## 2026-11-30 — Une opération séparable comme produit matriciel le long d'un axe
+
+- **Quoi.** `separable::le_long` applique une matrice (L, N) à l'axe a d'un volume : `swap_dims(a, 2)` amène l'axe en
+  dernier, `reshape` aplatit les deux autres, `matmul` par la transposée, puis on remet l'axe en place. Le flou gaussien
+  à bords nuls (matrice de Toeplitz tronquée), l'interpolation linéaire (deux coefficients par ligne), la TF centrée
+  (DFT centrée) et le zéro-remplissage (DFT restreinte transposée conjuguée) sont tous des matrices de ce genre.
+- **Pourquoi.** Pas de convolution 3D ni de FFT à écrire : trois produits matriciels par volume, sur n'importe quel
+  dispositif, et un test facile contre une boucle naïve.
+- **Où.** `separable.rs`, `poids.rs`, `initialisation.rs`, `sensibilites.rs`.
+
+## 2026-11-30 — Un réseau écrit à la main en Burn et des poids PyTorch renommés
+
+- **Quoi.** Le DRUNet (`drunet.rs`) est écrit à la main, sans générateur : chaque brique est une structure
+  `#[derive(Module)]` (`BlocResiduel`, `Descente`, `Montee`, `Drunet`) dont les champs sont des couches de `burn::nn`
+  (`Conv2d`, `ConvTranspose2d`) ou des `Vec` de briques. Le dérivé `Module` donne à chaque tenseur de poids un chemin
+  fait des noms de champs et des indices des `Vec` (`bas1.blocs.2.conv1.weight`).
+- **Charger des poids de PyTorch.** `burn-store` lit un `state_dict` (fichier PyTorch ou safetensors) et range chaque
+  tenseur à son chemin ; `with_key_remapping(regex, remplacement)` traduit les noms de deepinv (`m_down1.2.res.0.weight`)
+  en chemins du module. Une expression rationnelle ne fait pas d'arithmétique : les blocs montants, aux indices 1 à 4
+  dans PyTorch et 0 à 3 dans le `Vec`, ont une règle par indice. Le résultat du chargement (`ApplyResult`) liste les
+  tenseurs manquants et inutilisés : on exige les deux listes vides. Convolutions : même disposition des poids que
+  PyTorch, aucune transposition.
+- **Piège.** Le lecteur PyTorch de `burn-store` 0.22 (crate `zip` 9) refuse les archives écrites par un PyTorch
+  récent ; un script (`scripts/drunet_poids.py`) convertit une fois en safetensors, de façon déterministe (même
+  empreinte à chaque conversion), et c'est l'empreinte du fichier converti que le code vérifie.
+- **Où.** `crates/medoxide-ulf/src/drunet.rs`, `tests/drunet.rs`, `tests/sr_cas.rs` (`g4_drunet_comme_deepinv`).

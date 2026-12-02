@@ -1,0 +1,476 @@
+//! Super-résolution multi-plans de bout en bout (étape 2, docs/ULF.md, G5) : API appelable sans fichiers de test.
+//! Portage de l'assemblage de `mo_sr1mm.main` (fmi @ 904827d, options de P1).
+//!
+//! Entrées par plan (`yz`, `xy`, `zx`) : [`Entrees`] (P6, modèle de bruit compris), la sortie de l'étape 1 (b0 en Hz et
+//! image complexe u, grille BR) et le recalage vers la référence. [`assembler`] construit le problème (R_p, A_{p,a} et
+//! sensibilités initiales, profil de lecture, K_p, w_p, initialisation, support, σ_HR, σ_y) ; [`reconstruire`] lance
+//! PnP-HQS et rend les volumes à 1 mm (grille de référence 230 × 230 × `extension`, repère du plan yz) et les écarts
+//! aux données par plan. Aucune lecture de fichier dans ces deux fonctions ; [`lire_recalage`] lit le fichier de recalage.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Instant;
+
+use burn::prelude::*;
+use burn::tensor::{DType, TensorData};
+use ndarray::{Array3, Ix1, Ix2};
+use rustfft::num_complex::Complex64;
+
+use crate::bruit::{rapport_sigma_hr, ModeleBruit};
+use crate::drunet::{debruiter_volume, Drunet};
+use crate::entrees::Entrees;
+use crate::hqs::{ecart_aux_donnees, melange, pnp_hqs, Iteration, ReglagesHqs};
+use crate::initialisation::{support, vers_reference, zero_remplissage};
+use crate::multiplan::PlanSr;
+use crate::operateur::Complexe;
+use crate::operateur_sr::OperateurSr;
+use crate::poids::{poids_zone, PonderationK, AXE_X_REF};
+use crate::reechantillonnage::{Recalage, Reechantillonneur};
+use crate::sensibilites::{profil_lecture, sensibilites_initiales};
+use crate::separable::interpoler;
+
+/// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier).
+pub const PLANS: [&str; 3] = ["yz", "xy", "zx"];
+/// Axes du débruitage 2,5D (`PRIOR_AXES`).
+pub const AXES_A_PRIORI: [usize; 3] = [0, 1, 2];
+
+/// Axe natif qui encode x en phase (`FOLD_AXIS`) : replié quand la grille est étendue.
+pub fn axe_repli(plan: &str) -> Option<usize> {
+    match plan {
+        "yz" => Some(2),
+        "zx" => Some(1),
+        _ => None,
+    }
+}
+
+/// Erreur de la chaîne.
+#[derive(Debug)]
+pub struct ErreurSr(pub String);
+
+impl std::fmt::Display for ErreurSr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ErreurSr {}
+
+fn erreur<T>(m: impl Into<String>) -> Result<T, ErreurSr> {
+    Err(ErreurSr(m.into()))
+}
+
+/// Un plan : entrées de P6, sortie de l'étape 1, recalage.
+#[derive(Clone, Debug)]
+pub struct PlanEntree {
+    /// `yz`, `xy` ou `zx`.
+    pub nom: String,
+    pub entrees: Entrees,
+    /// B0 (Hz), grille BR.
+    pub b0_hz: Array3<f64>,
+    /// Image de l'étape 1 (complexe, à l'échelle des données), grille BR.
+    pub u: Array3<Complex64>,
+    pub recalage: Recalage,
+}
+
+/// Réglages de la chaîne ; `Default` : ceux de P1.
+#[derive(Clone, Debug)]
+pub struct ReglagesSr {
+    pub hqs: ReglagesHqs,
+    /// Taille de la grille de référence selon x (axe 2), étendue du côté inférieur au-delà du champ de vue.
+    pub extension: usize,
+    /// Plancher des poids de zone W.
+    pub plancher_poids: f64,
+    /// Volumes rendus : u + α (z − u).
+    pub alphas: Vec<f64>,
+}
+
+impl Default for ReglagesSr {
+    fn default() -> Self {
+        Self {
+            hqs: ReglagesHqs::default(),
+            extension: 320,
+            plancher_poids: 0.1,
+            alphas: vec![1.0, 0.5],
+        }
+    }
+}
+
+/// Problème assemblé, prêt pour PnP-HQS.
+pub struct Probleme {
+    pub noms: Vec<String>,
+    pub plans: Vec<PlanSr>,
+    /// Initialisation (grille de référence) et support de u.
+    pub init: Tensor<3>,
+    pub masque: Tensor<3>,
+    pub sigma_ref: f64,
+    /// σ_p de chaque plan.
+    pub sigmas: Vec<f64>,
+    /// ρ, σ_HR, σ_y.
+    pub rapport_hr: f64,
+    pub sigma_hr: f64,
+    pub sigma_y: f64,
+    /// Profil du bruit (BR) et acq (masque × fenêtre, sur le dispositif) de chaque plan, pour l'écart aux données.
+    pub profils_bruit: Vec<Vec<f64>>,
+    pub acqs: Vec<Tensor<3>>,
+}
+
+/// Résultat de la chaîne.
+#[derive(Clone, Debug)]
+pub struct ResultatSr {
+    /// (α, volume) ; grille de référence, pas de 1 mm.
+    pub volumes: Vec<(f64, Array3<f32>)>,
+    /// (α, plan, écart aux données).
+    pub ecarts: Vec<(f64, String, f64)>,
+    /// Gains globaux des plans à la dernière itération.
+    pub gains: Vec<f64>,
+    /// (plan, σ_p, w_p).
+    pub poids: Vec<(String, f64, f64)>,
+    pub rapport_hr: f64,
+    pub sigma_hr: f64,
+    pub sigma_y: f64,
+    /// Durées (s) : assemblage, PnP-HQS.
+    pub secondes_assemblage: f64,
+    pub secondes_hqs: f64,
+}
+
+fn reel_vers(a: &Array3<f64>, device: &Device, dtype: DType) -> Tensor<3> {
+    let (n0, n1, n2) = a.dim();
+    Tensor::from_data(
+        TensorData::new(a.iter().copied().collect::<Vec<_>>(), [n0, n1, n2]),
+        (device, dtype),
+    )
+}
+
+fn complexe_vers(a: &Array3<Complex64>, device: &Device, dtype: DType) -> Complexe<3> {
+    Complexe::new(
+        reel_vers(&a.mapv(|z| z.re), device, dtype),
+        reel_vers(&a.mapv(|z| z.im), device, dtype),
+    )
+}
+
+/// Tenseur → tableau `f32` de l'hôte.
+pub fn vers_hote(t: Tensor<3>) -> Array3<f32> {
+    let [n0, n1, n2] = t.dims();
+    let v = t
+        .try_into_data_dtype(DType::F32)
+        .expect("conversion f32")
+        .try_to_vec::<f32>()
+        .expect("lecture f32");
+    Array3::from_shape_vec((n0, n1, n2), v).expect("forme")
+}
+
+/// Assemble le problème (`mo_sr1mm.main` jusqu'à `pnp_multi`), en `f32` sur `device` ; la partie BR des sensibilités
+/// initiales est calculée en `f64` sur le CPU, comme dans les tests de G3.
+pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -> Result<Probleme, ErreurSr> {
+    let dtype = DType::F32;
+    let cpu = Device::flex();
+    let mut tries: Vec<&PlanEntree> = plans.iter().collect();
+    for p in &tries {
+        if !PLANS.contains(&p.nom.as_str()) {
+            return erreur(format!("plan inconnu : {} (attendus : yz, xy, zx)", p.nom));
+        }
+    }
+    tries.sort_by_key(|p| PLANS.iter().position(|n| *n == p.nom).unwrap());
+    if tries.windows(2).any(|w| w[0].nom == w[1].nom) || tries.is_empty() {
+        return erreur("chaque plan au plus une fois, au moins un plan");
+    }
+    let dims_br: [usize; 3] = tries[0].entrees.k_reg.dim().into();
+    let pas_br = tries[0].entrees.espacement_mm;
+    // grille fine à 1 mm, même champ de vue
+    let dims_hr: [usize; 3] = std::array::from_fn(|a| (pas_br[a] * dims_br[a] as f64).round() as usize);
+    for p in &tries {
+        let d: [usize; 3] = p.entrees.k_reg.dim().into();
+        if d != dims_br || p.b0_hz.dim() != p.entrees.k_reg.dim() || p.u.dim() != p.entrees.k_reg.dim() {
+            return erreur(format!("plan {} : grilles BR incohérentes", p.nom));
+        }
+    }
+    let n_fov = dims_hr[AXE_X_REF];
+    if reglages.extension < n_fov {
+        return erreur(format!(
+            "extension {} plus petite que le champ de vue {n_fov}",
+            reglages.extension
+        ));
+    }
+    let mut dims_ref = dims_hr;
+    dims_ref[AXE_X_REF] = reglages.extension;
+
+    let bruits: Vec<ModeleBruit> = tries
+        .iter()
+        .map(|p| ModeleBruit::depuis_entrees(&p.entrees).map_err(|e| ErreurSr(format!("plan {} : {e}", p.nom))))
+        .collect::<Result<_, _>>()?;
+    let sigmas: Vec<f64> = bruits.iter().map(|b| b.sigma).collect();
+    let sigma_ref = if tries[0].nom == "yz" {
+        sigmas[0]
+    } else {
+        sigmas.iter().copied().fold(f64::INFINITY, f64::min)
+    };
+    let b0 = &bruits[0];
+    let rapport_hr = rapport_sigma_hr(&b0.profil, &b0.fenetre, dims_hr[0]);
+    // deux acquisitions par plan
+    let sigma_hr = sigma_ref / 2f64.sqrt() * rapport_hr / (tries.len() as f64).sqrt();
+    let acq0 = b0.acq();
+    let sigma_y = sigma_ref / (acq0.iter().map(|v| v * v).sum::<f64>() / acq0.len() as f64).sqrt();
+
+    let mut out = Vec::with_capacity(tries.len());
+    let mut init: Option<Tensor<3>> = None;
+    let (mut profils_bruit, mut acqs) = (Vec::new(), Vec::new());
+    for ((p, sigma), bruit) in tries.iter().zip(&sigmas).zip(&bruits) {
+        let e = &p.entrees;
+        let repli = axe_repli(&p.nom)
+            .filter(|_| reglages.extension > n_fov)
+            .map(|a| (a, reglages.extension));
+        let k64 = [
+            complexe_vers(&e.k_reg, &cpu, DType::F64),
+            complexe_vers(&e.k_inv, &cpu, DType::F64),
+        ];
+        let b0_br = reel_vers(&p.b0_hz, &cpu, DType::F64);
+        let c0 = sensibilites_initiales(&k64, &e.temps, &b0_br, pas_br, dims_hr, device, dtype);
+        let b0_hr = interpoler(b0_br, dims_hr).cast(dtype).to_device(device);
+        let acq = reel_vers(&bruit.acq(), device, dtype);
+        let op = OperateurSr::new(dims_hr, &e.temps, b0_hr, acq.clone(), device, dtype)
+            .avec_sensibilites(c0[0].clone(), c0[1].clone());
+        let w = poids_zone(&p.recalage, dims_br, pas_br, reglages.plancher_poids);
+        let r = Reechantillonneur::new(&p.recalage, dims_ref, dims_hr, repli, device, dtype);
+        // initialisation : zéro-remplissage de |u| (calculé en f64 comme `m0_zero_fill_1mm`), ramené dans la référence
+        let zf = zero_remplissage(&reel_vers(&p.u.mapv(|z| z.norm()), &cpu, DType::F64), dims_hr)
+            .cast(dtype)
+            .to_device(device);
+        let ri = vers_reference(&zf, &p.recalage, dims_ref, repli, dtype);
+        init = Some(match init {
+            Some(s) => s + ri,
+            None => ri,
+        });
+        out.push(PlanSr {
+            r,
+            op,
+            k: Some(PonderationK::new(&w, dims_br, device, dtype)),
+            poids: sigma_ref / sigma,
+            y: [
+                complexe_vers(&e.k_reg, device, dtype),
+                complexe_vers(&e.k_inv, device, dtype),
+            ],
+            profil: Some(profil_lecture(&bruit.profil, dims_hr[0])),
+        });
+        profils_bruit.push(bruit.profil.clone());
+        acqs.push(acq);
+    }
+    let init = init.unwrap() / tries.len() as f64;
+    Ok(Probleme {
+        noms: tries.iter().map(|p| p.nom.clone()).collect(),
+        plans: out,
+        masque: support(dims_ref, n_fov, device, dtype),
+        init,
+        sigma_ref,
+        sigmas,
+        rapport_hr,
+        sigma_hr,
+        sigma_y,
+        profils_bruit,
+        acqs,
+    })
+}
+
+/// Chaîne complète : assemblage, PnP-HQS (débruiteur : DRUNet 2,5D de max(u, 0), ou identité sans a priori), volumes
+/// et écarts aux données. `suivi` est appelé après chaque itération.
+pub fn reconstruire<S: FnMut(&Iteration)>(
+    plans: &[PlanEntree],
+    a_priori: Option<&Drunet>,
+    reglages: &ReglagesSr,
+    device: &Device,
+    mut suivi: S,
+) -> Result<ResultatSr, ErreurSr> {
+    let t0 = Instant::now();
+    let mut pb = assembler(plans, reglages, device)?;
+    let secondes_assemblage = t0.elapsed().as_secs_f64();
+    let t1 = Instant::now();
+    let mut gains = vec![1.0; pb.plans.len()];
+    let (z, u) = pnp_hqs(
+        &mut pb.plans,
+        &pb.init,
+        &pb.masque,
+        pb.sigma_hr,
+        pb.sigma_y,
+        &reglages.hqs,
+        |u, s| match a_priori {
+            Some(m) => debruiter_volume(m, &u.clone().clamp_min(0.0), s, &AXES_A_PRIORI),
+            None => u.clone(),
+        },
+        |it| {
+            gains = it.gains.clone();
+            suivi(it)
+        },
+    );
+    let secondes_hqs = t1.elapsed().as_secs_f64();
+    let mut volumes = Vec::new();
+    let mut ecarts = Vec::new();
+    for &alpha in &reglages.alphas {
+        let v = melange(&z, &u, alpha);
+        for (i, p) in pb.plans.iter().enumerate() {
+            let e = ecart_aux_donnees(&p.op, &p.r.direct(&v), &p.y, &pb.profils_bruit[i], &pb.acqs[i]);
+            ecarts.push((alpha, pb.noms[i].clone(), e));
+        }
+        volumes.push((alpha, vers_hote(v)));
+    }
+    Ok(ResultatSr {
+        volumes,
+        ecarts,
+        gains,
+        poids: pb
+            .noms
+            .iter()
+            .zip(&pb.sigmas)
+            .map(|(n, s)| (n.clone(), *s, pb.sigma_ref / s))
+            .collect(),
+        rapport_hr: pb.rapport_hr,
+        sigma_hr: pb.sigma_hr,
+        sigma_y: pb.sigma_y,
+        secondes_assemblage,
+        secondes_hqs,
+    })
+}
+
+/// Lit un fichier de recalage HDF5 : un groupe par plan avec `m` (3 × 3), `t` (3, mm) et, s'il y a une déformation de
+/// lecture, `deformation` (coefficients dans l'ordre de [`crate::reechantillonnage::exposants_deformation`]).
+pub fn lire_recalage(chemin: &Path) -> Result<BTreeMap<String, Recalage>, ErreurSr> {
+    let ctx = |e: hdf5::Error| ErreurSr(format!("{} : {e}", chemin.display()));
+    let f = hdf5::File::open(chemin).map_err(ctx)?;
+    let mut out = BTreeMap::new();
+    for nom in f.member_names().map_err(ctx)? {
+        if !PLANS.contains(&nom.as_str()) {
+            continue;
+        }
+        let g = f.group(&nom).map_err(ctx)?;
+        let m = g.dataset("m").and_then(|d| d.read::<f64, Ix2>()).map_err(ctx)?;
+        let t = g.dataset("t").and_then(|d| d.read::<f64, Ix1>()).map_err(ctx)?;
+        if m.dim() != (3, 3) || t.len() != 3 {
+            return erreur(format!(
+                "{} : plan {nom}, m doit être 3 × 3 et t de taille 3",
+                chemin.display()
+            ));
+        }
+        let deformation = if g.link_exists("deformation") {
+            g.dataset("deformation")
+                .and_then(|d| d.read::<f64, Ix1>())
+                .map_err(ctx)?
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        let n_def = crate::reechantillonnage::exposants_deformation().len();
+        if !deformation.is_empty() && deformation.len() != n_def {
+            return erreur(format!(
+                "plan {nom} : {} coefficients de déformation, {n_def} attendus",
+                deformation.len()
+            ));
+        }
+        out.insert(
+            nom,
+            Recalage {
+                m: std::array::from_fn(|i| std::array::from_fn(|j| m[[i, j]])),
+                t: std::array::from_fn(|i| t[i]),
+                deformation,
+            },
+        );
+    }
+    if out.is_empty() {
+        return erreur(format!("{} : aucun plan (yz, xy, zx)", chemin.display()));
+    }
+    Ok(out)
+}
+
+/// Écrit un fichier de recalage (format de [`lire_recalage`]).
+pub fn ecrire_recalage(chemin: &Path, recalages: &BTreeMap<String, Recalage>) -> Result<(), ErreurSr> {
+    let ctx = |e: hdf5::Error| ErreurSr(format!("{} : {e}", chemin.display()));
+    let f = hdf5::File::create(chemin).map_err(ctx)?;
+    for (nom, r) in recalages {
+        let g = f.create_group(nom).map_err(ctx)?;
+        let m = ndarray::Array2::from_shape_fn((3, 3), |(i, j)| r.m[i][j]);
+        g.new_dataset_builder().with_data(&m).create("m").map_err(ctx)?;
+        g.new_dataset_builder()
+            .with_data(&ndarray::arr1(&r.t))
+            .create("t")
+            .map_err(ctx)?;
+        if !r.deformation.is_empty() {
+            g.new_dataset_builder()
+                .with_data(&ndarray::Array1::from(r.deformation.clone()))
+                .create("deformation")
+                .map_err(ctx)?;
+        }
+    }
+    Ok(())
+}
+
+/// Paires (reg, inv) de chaque plan parmi les fichiers ISMRMRD `.h5` d'un dossier, selon le plan et la polarité de
+/// lecture lus dans les fichiers. Refuse un plan qui a plus d'une acquisition de chaque polarité.
+pub fn paires_du_dossier(
+    dossier: &Path,
+) -> Result<BTreeMap<String, (std::path::PathBuf, std::path::PathBuf)>, ErreurSr> {
+    use medoxide_ismrmrd::Polarite;
+    let mut vus: BTreeMap<String, [Vec<std::path::PathBuf>; 2]> = BTreeMap::new();
+    let mut fichiers: Vec<_> = std::fs::read_dir(dossier)
+        .map_err(|e| ErreurSr(format!("{} : {e}", dossier.display())))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "h5"))
+        .collect();
+    fichiers.sort();
+    for f in fichiers {
+        let a = medoxide_ismrmrd::lire(&f).map_err(|e| ErreurSr(format!("{} : {e:?}", f.display())))?;
+        let (Some(plan), Some(pol)) = (a.plan.clone(), a.polarite_lecture) else {
+            return erreur(format!("{} : plan ou polarité de lecture absents", f.display()));
+        };
+        let i = if pol == Polarite::Normale { 0 } else { 1 };
+        vus.entry(plan).or_default()[i].push(f);
+    }
+    let mut out = BTreeMap::new();
+    for (plan, [reg, inv]) in vus {
+        if reg.len() != 1 || inv.len() != 1 {
+            return erreur(format!(
+                "plan {plan} : {} acquisition(s) normale(s) et {} inversée(s), une de chaque attendue",
+                reg.len(),
+                inv.len()
+            ));
+        }
+        out.insert(plan, (reg[0].clone(), inv[0].clone()));
+    }
+    Ok(out)
+}
+
+/// Sortie de l'étape 1 d'un plan (fichier de `ulf_paire`, ou `scripts/etape1_h5.py`) : (`b0_hz`, `u`).
+pub fn lire_etape1(chemin: &Path) -> Result<(Array3<f64>, Array3<Complex64>), ErreurSr> {
+    use ndarray::Ix3;
+    let ctx = |e: hdf5::Error| ErreurSr(format!("{} : {e}", chemin.display()));
+    let f = hdf5::File::open(chemin).map_err(ctx)?;
+    let b0 = f.dataset("b0_hz").and_then(|d| d.read::<f64, Ix3>()).map_err(ctx)?;
+    let d = f.dataset("u").map_err(ctx)?;
+    let u = match d.read::<Complex64, Ix3>() {
+        Ok(u) => u,
+        Err(_) => d
+            .read::<rustfft::num_complex::Complex32, Ix3>()
+            .map_err(ctx)?
+            .mapv(|z| Complex64::new(z.re as f64, z.im as f64)),
+    };
+    Ok((b0, u))
+}
+
+/// Plans d'un sujet depuis des fichiers : dossier des fichiers ISMRMRD, fichier de recalage, et dossier des sorties de
+/// l'étape 1 (`<plan>.h5`). Les plans retenus sont ceux du recalage.
+pub fn plans_depuis_fichiers(ismrmrd: &Path, recalage: &Path, etape1: &Path) -> Result<Vec<PlanEntree>, ErreurSr> {
+    let paires = paires_du_dossier(ismrmrd)?;
+    let recalages = lire_recalage(recalage)?;
+    let mut plans = Vec::new();
+    for (nom, rec) in recalages {
+        let Some((reg, inv)) = paires.get(&nom) else {
+            return erreur(format!("plan {nom} du recalage absent de {}", ismrmrd.display()));
+        };
+        let entrees = crate::entrees::depuis_fichiers(reg, inv).map_err(|e| ErreurSr(format!("plan {nom} : {e}")))?;
+        let (b0_hz, u) = lire_etape1(&etape1.join(format!("{nom}.h5")))?;
+        plans.push(PlanEntree {
+            nom,
+            entrees,
+            b0_hz,
+            u,
+            recalage: rec,
+        });
+    }
+    Ok(plans)
+}
