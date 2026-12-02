@@ -1787,6 +1787,44 @@ dans un ordre différent par fmi (`grid_sample`, coordonnées normalisées) et p
 les points tout proches : l'écart de 1,6e-5 est de cet ordre, comme la dispersion de fmi (5e-6 à 2,8e-5 selon le
 plan). Durées : 11 s par plan pour G6.1 et 77 s pour G6.2, GPU partagé avec la chaîne G6.5 (6 s et 34 s seul).
 
+## G6.3 et G6.4 : résultats (2026-12-02)
+
+Calculs `1202-105310-medoxide-g6-fin` (fmi CUDA sur la RTX, recalage fin) et `1202-162221-medoxide-g6-fin3`
+(`scripts/g6_fin2.sh`). L'optimisation de fmi sur CPU prend plus d'une journée pour la déformation (environ 10 min par
+pas et par plan), et `mo_register_warp` ne tient pas sur CUDA dans les 11 Go de la RTX : la seconde exécution de fmi
+est celle de la PGX (`registration_fine.pt`, `registration_warp.pt` de la référence, mêmes entrées), reprise par
+`cas_recalage_fin.py --reference`, qui ne recalcule que la perte et le gradient au départ (ici sur CPU). Pour le
+recalage fin, fmi sur la RTX et fmi sur la PGX concordent à 2e-5° et 2e-5 mm près. La norme du bruit `n2` de fmi est
+tirée sur le dispositif (graine 0, suites différentes sur CPU et CUDA, ≈ 1e-3 relatif) : la perte et le gradient de
+l'autre exécution sont ramenés au même `n2` avant de mesurer la dispersion (sans quoi elle valait 1e-3 partout).
+
+Seuil = max(seuil fixe, 2 × dispersion de fmi). G6.3 : Rust contre fmi CUDA de la RTX ; G6.4 (subB) : Rust contre la
+sortie de la PGX, perte et gradient au départ de fmi sur CUDA (RTX), dispersion = même calcul sur CPU.
+
+| Mesure (Rust − fmi) | G6.3 sub000 xy | sub000 zx | subB xy | subB zx | G6.4 subB yz | subB xy | subB zx |
+|---|---|---|---|---|---|---|---|
+| perte au départ (relatif) | 2,9e-8 | 3,8e-8 | 2,7e-7 | 6,9e-7 | 5,2e-7 | 3,6e-8 | 8,4e-8 |
+| gradient au départ (L2 relatif) | 3,3e-5 (seuil 1,7e-4) | 3,7e-5 (1,8e-3) | **6,3e-5 (5,0e-5)** | 3,5e-5 (9,0e-4) | 4,4e-6 (9,6e-3) | 4,8e-5 (7,0e-5) | 7,0e-5 (7,1e-4) |
+| gradient de Rust, décalage 1e-5 voxel (rapporté) | 1,4e-5 | 2,5e-5 | 5,8e-5 | 1,0e-4 | 1,8e-5 | 1,1e-4 | 2,0e-4 |
+| déplacement induit (mm, max ; seuil 0,01) | 3,4e-5 | 5,4e-5 | 6,4e-5 | 8,9e-5 | 2,1e-3 | 1,8e-3 | 2,1e-4 |
+
+20 mesures tenues sur 21. Rotation, translation et échelle de lecture (rapportées) : G6.3 ≤ 1,3e-5°, 1,7e-5 mm,
+2,6e-7 ; G6.4 ≤ 3,8e-5°, 5,8e-5 mm, 2,1e-6. Durées (RTX) : G6.3 90 s par plan (fmi 107 à 116 s) ; G6.4 140 s par
+plan (fmi : ne tient pas sur la RTX en CUDA). Le déplacement induit de G6.4 (2e-3 mm) est plus grand que celui de G6.3
+parce que la sortie de comparaison est celle de la PGX (blocs de 16 lignes, autre GPU), mais reste à 1/5 du seuil.
+
+La mesure manquée (gradient au départ de subB xy en G6.3, 6,3e-5 pour 5,0e-5) est, comme celle de G6.1 (subB zx,
+1,6e-5 pour 1,1e-5), du même ordre que la variation du gradient de Rust lui-même quand on décale toutes les positions
+de 1e-5 voxel (5,8e-5 ici) : la dérivée de l'interpolation trilinéaire saute aux nœuds, et fmi et Rust n'arrondissent
+pas les positions dans le même ordre. Le gradient au départ ne peut donc pas être comparé plus finement que quelques
+1e-5, quelle que soit la précision des sommes (essayé : `f64`), alors que les transformations finales concordent à
+1e-4 mm près.
+
+**Amendement proposé (à valider par François)** : seuil fixe du gradient au départ (G6.1 hors des nœuds, G6.2, G6.3,
+G6.4) porté de 1e-5 à 1e-4, règle max(seuil fixe, 2 × dispersion de fmi) inchangée. Justification : la sensibilité du
+gradient de Rust à un décalage de 1e-5 voxel atteint 2e-4 (G6.4 zx), et la dispersion de fmi lui-même 9e-4 (G6.3
+sub000 zx). Avec cet amendement, G6.1 à G6.4 tiennent toutes leurs mesures (75 sur 75) ; sans lui, 73 sur 75.
+
 ## G6.5 : chaîne `recaler` → `ulf_sr`, résultats (2026-12-02)
 
 Calcul `1202-110934-medoxide-g6-chaine` (RTX, `scripts/g6_chaine.sh`) : `ulf_sr <sujet> calcul`, depuis l'étape 1 de
