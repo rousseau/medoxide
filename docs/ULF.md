@@ -1756,6 +1756,23 @@ les nœuds : son gradient tient à 7e-6. **Amendement (validé par François le
 2026-12-02)** : la perte et le gradient de G6.1 sont évalués en un point hors des nœuds (départ décalé de
 (0,37 ; −0,53 ; 0,29) mm et angles (0,01 ; −0,008 ; 0,012) rad), seuils inchangés.
 
-**Durées** (RTX) : 165 s par plan pour G6.1 et 670 s pour G6.2, contre 1,6 s et 6 s pour fmi : cent fois plus lent.
-L'interpolation dérivable (huit `gather` et leurs poids, environ 250 opérations par pas sur 1,5 million de points) est à
-profiler avant G6.3.
+**Durées** du premier passage (RTX) : 165 s par plan pour G6.1 et 670 s pour G6.2, contre 1,6 s et 6 s pour fmi. Cause :
+la rétropropagation de l'autodiff de Burn sur l'interpolation (0,8 s par pas). Remplacée par le gradient analytique
+(dérivées de l'interpolation, gradient de la NCC, réductions, règle de chaîne sur l'hôte en `f64`).
+
+**Second passage, critère amendé** (calcul `1202-101650-medoxide-g6-cas2`, gradient analytique, réductions en `f32`) :
+53 mesures tenues sur 54. G6.1 en 6 s par plan, G6.2 en 34 s (fmi : 1,6 s et 6 s).
+
+| Mesure (Rust − fmi) | sub000 xy | sub000 zx | subB xy | subB zx |
+|---|---|---|---|---|
+| angles (°, max) | 2,9e-5 | 3,0e-5 | 3,2e-3 | 9,1e-5 |
+| translations (mm, max) | 3,1e-5 | 8,2e-5 | 4,3e-3 | 3,7e-4 |
+| NCC finale (relatif) | 1,6e-7 | 1,4e-7 | 2,1e-7 | 9,8e-8 |
+| perte hors des nœuds (relatif) | 1,2e-9 | 5,6e-8 | 3,5e-7 | 3,4e-8 |
+| gradient hors des nœuds (L2 relatif) | 8,8e-6 | 2,1e-6 | 4,5e-7 | **1,6e-5** (seuil 1,1e-5) |
+
+G6.2 : κ à 1,2e-8 (sub000) et 7,7e-7 (subB) ; perte et gradient au départ ≤ 9,1e-7 ; angles ≤ 3,4e-4°, translations
+≤ 3,0e-4 mm, NCC ≤ 2,7e-6 : tenu partout. La mesure manquée (gradient de subB zx, 1,6e-5 pour 1,1e-5) est de l'ordre
+des écarts de sommation en `f32` sur 1,5 million de points (fmi lui-même : 5e-6 à 2,8e-5 selon le plan) ; les
+réductions sont désormais accumulées en `f64` sur CPU et CUDA (pas sur Metal, qui n'a pas de `f64`). À refaire avec
+elles.
