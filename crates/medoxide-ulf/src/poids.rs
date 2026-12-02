@@ -2,7 +2,7 @@
 //! d'un plan et opérateur K(k) = F (W² Fᴴ k) (F : TF 3D centrée unitaire). Portage de `mo_sr1mm.zone_weight`,
 //! `data_weight` et `weight_operator` (fmi @ 904827d).
 //!
-//! W vaut 1 dans la zone du cerveau (indices x de la référence dans [40, 200)), `plancher` au-dessus du vertex et au cou,
+//! W vaut 1 dans la zone centrale (indices x de la référence dans [40, 200)), `plancher` au-dessus du vertex et au cou,
 //! avec des rampes linéaires de 10 mm ; la position x de chaque voxel BR natif est donnée par le recalage (sans
 //! déformation de lecture ni repliement, comme dans fmi).
 
@@ -13,7 +13,7 @@ use crate::operateur::Complexe;
 use crate::reechantillonnage::Recalage;
 use crate::separable::tf_centree;
 
-/// Bornes (indices x de la référence, 1 mm) de la zone du cerveau et largeur (mm) des rampes (`W_SUP`, `W_INF`, `W_RAMP`).
+/// Bornes (indices x de la référence, 1 mm) de la zone centrale et largeur (mm) des rampes (`W_SUP`, `W_INF`, `W_RAMP`).
 pub const ZONE: (f64, f64, f64) = (40.0, 200.0, 10.0);
 /// Axe de la référence qui porte x (supéro-inférieur).
 pub const AXE_X_REF: usize = 2;

@@ -1117,7 +1117,7 @@ Problème résolu, u réelle sur la grille de référence 230 × 230 × 320 à 1
   (rapport |G(x_reg u)| / |G(x_inv u)| borné à [1/4, 4]), profil du récepteur le long de la lecture, puis un gain global
   par plan (moindres carrés, moyenne géométrique 1).
 - **K_p** (`data_weight`, `zone_weight`, `weight_operator`) : K(k) = F (W² Fᴴ k) sur la grille BR, W = 1 dans la zone
-  du cerveau, 0,1 ailleurs, rampes de 10 mm (position x_ref de chaque voxel natif par le recalage).
+  centrale (x_ref dans [40, 200)), 0,1 ailleurs, rampes de 10 mm (position x_ref de chaque voxel natif par le recalage).
 - **w_p = σ_ref / σ_p** ; σ_p et le profil du récepteur viennent du modèle de bruit (`NoiseModel.from_data`), estimé sur
   la paire non fenêtrée.
 - **PnP-HQS** (`pnp_multi`) : α_k = λ (σ_y / σ_k)², λ = 0,1, σ_k décroissant géométriquement de 6 σ_hr à 2 σ_hr ;
