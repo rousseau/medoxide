@@ -1727,3 +1727,34 @@ dispersion de fmi lui-même (CPU contre CUDA, et deux graines si un tirage inter
 4. **Entrée de G6.1** : la référence a recalé les `joint_none.pt` de `mo_joint` (étape 1 antérieure à P1), pas
    l'étape 1 de P1. Les critères 1 et 2 prennent ces fichiers ; la chaîne (5) part de l'étape 1 de P1, comme
    spinloop le fera.
+
+## G6.1 et G6.2 : résultats (2026-12-02, en cours)
+
+Calcul `1202-082606-medoxide-g6-cas` (RTX, `scripts/cas_recalage.sh` puis l'exemple `cas_recalage`) : fmi @ 904827d sur
+CPU et sur CUDA, Rust (CUDA) nourri des entrées de fmi CUDA ; seuil = max(seuil fixe, 2 × écart CPU–CUDA de fmi).
+
+| Mesure (Rust − fmi) | sub000 xy | sub000 zx | subB xy | subB zx |
+|---|---|---|---|---|
+| retournement, translation entière | identiques | identiques | identiques | identiques |
+| angles (°, max) | 2,9e-5 | 8,0e-6 | 2,8e-3 | 5,0e-4 |
+| translations (mm, max) | 2,1e-5 | 4,2e-5 | 4,3e-3 | 3,0e-4 |
+| NCC finale (relatif) | 2,1e-7 | 2,1e-7 | 2,5e-7 | 7,2e-8 |
+| perte au départ (relatif) | 0 | 1,3e-7 | 2,2e-7 | 6,7e-8 |
+| gradient au départ (L2 relatif) | **7,6e-2** (seuil 4,2e-2) | **2,7e-1** (2,5e-2) | 2,0e-2 (3,3e-2) | **7,4e-2** (5,2e-2) |
+
+G6.2 (depuis la sortie rigide de fmi) : tenu partout. κ à 1,5e-8 (sub000) et 2,9e-7 (subB) en relatif ; angles
+≤ 2,5e-4°, translations ≤ 3,4e-4 mm, NCC ≤ 2,6e-7 ; perte et gradient au départ ≤ 6,6e-6. Le zéro-remplissage
+(`iso2mm`) est identique à celui de fmi (écart nul en `f32`).
+
+**Le gradient au départ de G6.1 n'est pas une mesure bien posée.** Au départ, les angles sont nuls, la permutation est
+signée et la translation est un multiple entier du pas : toutes les positions rééchantillonnées tombent exactement sur
+des nœuds de la grille, là où l'interpolation trilinéaire n'est pas dérivable. Le gradient y vaut la dérivée à droite
+ou à gauche selon l'arrondi de chaque position : Rust prend la dérivée à droite (partie entière exacte), fmi l'une ou
+l'autre selon l'arrondi des coordonnées normalisées de `grid_sample`. D'où la dispersion de fmi lui-même (1,3e-2 à
+2,6e-2 entre CPU et CUDA), sans commune mesure avec celle de la perte (≤ 4e-6). Le point de départ de G6.2 n'est pas sur
+les nœuds : son gradient tient à 7e-6. Amendement proposé : évaluer la perte et le gradient de G6.1 en un point hors des
+nœuds (départ décalé d'une fraction de voxel et d'angles non nuls), seuils inchangés.
+
+**Durées** (RTX) : 165 s par plan pour G6.1 et 670 s pour G6.2, contre 1,6 s et 6 s pour fmi : cent fois plus lent.
+L'interpolation dérivable (huit `gather` et leurs poids, environ 250 opérations par pas sur 1,5 million de points) est à
+profiler avant G6.3.
