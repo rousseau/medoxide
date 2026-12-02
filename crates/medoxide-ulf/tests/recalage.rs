@@ -249,3 +249,92 @@ fn gradient_rigide_par_differences_finies() {
         );
     }
 }
+
+#[test]
+fn gradient_attache_par_differences_finies() {
+    use medoxide_ulf::operateur::Complexe;
+    use medoxide_ulf::operateur_sr::OperateurSr;
+    use medoxide_ulf::recalage::{flou_f32, perte_gradient_sur_attache, PlanAttache};
+    let device = Device::flex();
+    let (fov, br, ext) = ([16usize, 16, 16], [8usize, 8, 8], 20usize);
+    let r = aleatoire(16 * 16 * 20, 5);
+    let u = flou_f32(
+        &Array3::from_shape_vec((16, 16, 20), r.iter().map(|&x| (x as f32 + 1.0) * 2.0).collect()).unwrap(),
+        1.5,
+    );
+    let u = Volume::depuis(&u, &device);
+    let temps: Vec<f64> = (0..br[0]).map(|i| 1e-4 * i as f64).collect();
+    let b0 = Tensor::<3>::from_data(
+        TensorData::new(
+            aleatoire(16 * 16 * 16, 6)
+                .iter()
+                .map(|x| (x * 20.0) as f32)
+                .collect::<Vec<_>>(),
+            fov,
+        ),
+        (&device, DType::F32),
+    );
+    let acq = Tensor::<3>::ones(br, (&device, DType::F32));
+    let op = OperateurSr::new(fov, &temps, b0, acq, &device, DType::F32);
+    let y = [7u64, 8].map(|g| {
+        let v = aleatoire(2 * 512, g);
+        let c = |o: usize| {
+            Tensor::<3>::from_data(
+                TensorData::new(
+                    v[o * 512..(o + 1) * 512].iter().map(|x| *x as f32).collect::<Vec<_>>(),
+                    br,
+                ),
+                (&device, DType::F32),
+            )
+        };
+        Complexe::new(c(0), c(1))
+    });
+    let plan = PlanAttache {
+        op,
+        y,
+        m0: mul(rot([0.02, -0.01, 0.03]), permutation_signee([0, 1, 2], [false; 3])),
+        t0: [0.3, -0.2, 0.4],
+        repli: Some((2, ext)),
+        ponderation: None,
+        n2: 50.0,
+    };
+    let def: Vec<f64> = aleatoire(18, 9).iter().map(|x| x * 0.3).collect();
+    let (rot0, tr0, lk0) = ([0.01, -0.02, 0.015], [0.2, -0.3, 0.1], 0.02);
+    let (_, g) = perte_gradient_sur_attache(&u, &plan, rot0, tr0, lk0, &def, 1e-3, 5);
+    let f = |rot: [f64; 3], tr: [f64; 3], lk: f64, d: &[f64]| {
+        perte_gradient_sur_attache(&u, &plan, rot, tr, lk, d, 1e-3, 5).0
+    };
+    let verifier = |i: usize, fd: f64, tol: f64| {
+        println!("paramètre {i} : {} contre {fd}", g[i]);
+        assert!(
+            (g[i] - fd).abs() < tol * fd.abs().max(1e-3),
+            "paramètre {i} : {} contre {fd}",
+            g[i]
+        );
+    };
+    for k in 0..3 {
+        let h = 1e-2;
+        let (mut a, mut b) = (tr0, tr0);
+        a[k] += h;
+        b[k] -= h;
+        verifier(3 + k, (f(rot0, a, lk0, &def) - f(rot0, b, lk0, &def)) / (2.0 * h), 5e-2);
+        let h = 2e-3;
+        let (mut a, mut b) = (rot0, rot0);
+        a[k] += h;
+        b[k] -= h;
+        verifier(k, (f(a, tr0, lk0, &def) - f(b, tr0, lk0, &def)) / (2.0 * h), 1e-1);
+    }
+    let h = 2e-3;
+    verifier(
+        6,
+        (f(rot0, tr0, lk0 + h, &def) - f(rot0, tr0, lk0 - h, &def)) / (2.0 * h),
+        1e-1,
+    );
+    for l in [0, 5, 17] {
+        let h = 2e-2;
+        let (mut a, mut b) = (def.clone(), def.clone());
+        a[l] += h;
+        b[l] -= h;
+        verifier(7 + l, (f(rot0, tr0, lk0, &a) - f(rot0, tr0, lk0, &b)) / (2.0 * h), 1e-1);
+    }
+}

@@ -26,10 +26,15 @@
 use std::f64::consts::PI;
 
 use burn::prelude::*;
-use burn::tensor::{DType, TensorData};
+use burn::tensor::{DType, IndexingUpdateOp, TensorData};
 use ndarray::{Array3, Axis};
 use rustfft::num_complex::Complex64;
 use rustfft::FftPlanner;
+
+use crate::operateur::Complexe;
+use crate::operateur_sr::OperateurSr;
+use crate::poids::PonderationK;
+use crate::reechantillonnage::{exposants_deformation, ECHELLE_DEFORMATION};
 
 /// Pas (mm) de la grille isotrope du recalage.
 pub const PAS: f64 = 2.0;
@@ -226,7 +231,7 @@ fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
 pub fn echantillonner_colonnes(v: &Volume, p: &[Tensor<1>; 3], derivees: bool) -> (Tensor<1>, Option<[Tensor<1>; 3]>) {
     let n = v.dims;
     let mut poids = Vec::with_capacity(3); // (bas, haut, d bas, d haut) par axe
-    let mut indices = Vec::with_capacity(3); // (bas, haut) aplatis, en flottants exacts
+    let mut indices = Vec::with_capacity(3); // (bas, haut) aplatis, entiers (plus de 2²⁴ voxels possibles)
     for a in 0..3 {
         let b = p[a].clone().floor();
         let f = p[a].clone() - b.clone();
@@ -234,9 +239,10 @@ pub fn echantillonner_colonnes(v: &Volume, p: &[Tensor<1>; 3], derivees: bool) -
         let v0 = b.clone().greater_equal_elem(0.0).float() * b.clone().lower_equal_elem(n1).float();
         let v1 = b.clone().greater_equal_elem(-1.0).float() * b.clone().lower_equal_elem(n1 - 1.0).float();
         let pas: usize = n[a + 1..].iter().product();
+        let bi = b.int();
         indices.push((
-            b.clone().clamp(0.0, n1) * pas as f32,
-            (b + 1.0).clamp(0.0, n1) * pas as f32,
+            bi.clone().clamp(0, n[a] as i64 - 1) * pas as i64,
+            (bi + 1).clamp(0, n[a] as i64 - 1) * pas as i64,
         ));
         poids.push((
             f.clone().neg().add_scalar(1.0) * v0.clone(),
@@ -276,7 +282,7 @@ pub fn echantillonner_colonnes(v: &Volume, p: &[Tensor<1>; 3], derivees: bool) -
                 poids[a].3.clone()
             }
         };
-        let indice = (ch(0) + ch(1) + ch(2)).int();
+        let indice = ch(0) + ch(1) + ch(2);
         let val = v.valeurs.clone().gather(0, indice);
         ajouter(&mut w, val.clone() * wt(0) * wt(1) * wt(2));
         if derivees {
@@ -811,5 +817,405 @@ pub fn echelle_lecture(
         plans,
         perte0,
         grad0_log_kappa,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// G6.3 et G6.4 : recalage sur l'attache aux données à 1 mm
+
+/// Un plan pour le recalage sur l'attache : son modèle A_{p,a} (sensibilités fixées), ses mesures, son recalage de
+/// départ (x_ref = m0 x_natif + t0, mm, pas de 1 mm des deux côtés), son repliement et la norme du bruit.
+pub struct PlanAttache {
+    pub op: OperateurSr,
+    pub y: [Complexe<3>; 2],
+    pub m0: M3,
+    pub t0: [f64; 3],
+    /// (axe natif, n_ext) si le plan est replié (grille native étendue le long de cet axe).
+    pub repli: Option<(usize, usize)>,
+    /// K_p = F W² Fᴴ (G6.4) ; absent : attache non pondérée (G6.3).
+    pub ponderation: Option<PonderationK>,
+    /// ‖bruit‖² de normalisation de l'attache.
+    pub n2: f64,
+}
+
+/// Réglages de G6.3 (`mo_register_fine`) et G6.4 (`mo_register_warp`).
+#[derive(Clone, Debug)]
+pub struct ReglagesAttache {
+    pub n_pas: usize,
+    /// Correction rigide et d'échelle de lecture estimée (G6.3 ; G6.4 sauf yz).
+    pub rigide: bool,
+    /// Déformation polynomiale de la lecture estimée (G6.4).
+    pub deformation: bool,
+    pub lr_rotation: f64,
+    pub lr_translation: f64,
+    pub lr_log_echelle: f64,
+    pub lr_deformation: f64,
+    /// Pénalité β ‖c‖² sur les coefficients de la déformation.
+    pub beta: f64,
+    /// Plans de lecture (axe natif 0) traités ensemble.
+    pub tranche: usize,
+}
+
+impl ReglagesAttache {
+    /// G6.3 : 40 pas, rotation, translation et échelle de lecture.
+    pub fn fin() -> Self {
+        Self {
+            n_pas: 40,
+            rigide: true,
+            deformation: false,
+            lr_rotation: 1e-3,
+            lr_translation: 0.1,
+            lr_log_echelle: 1e-3,
+            lr_deformation: 0.05,
+            beta: 1e-3,
+            tranche: 16,
+        }
+    }
+
+    /// G6.4 : 60 pas, déformation, et correction rigide sauf pour yz.
+    pub fn deformation(rigide: bool) -> Self {
+        Self {
+            n_pas: 60,
+            rigide,
+            deformation: true,
+            ..Self::fin()
+        }
+    }
+}
+
+/// Sortie de G6.3 ou G6.4 pour un plan.
+#[derive(Clone, Debug)]
+pub struct Attache {
+    pub m: M3,
+    pub t: [f64; 3],
+    pub deformation: Vec<f64>,
+    pub rotation_deg: [f64; 3],
+    pub translation_mm: [f64; 3],
+    pub echelle_lecture: f64,
+    /// Perte au départ et gradient (rotation, translation, log échelle, coefficients de la déformation).
+    pub perte0: f64,
+    pub grad0: Vec<f64>,
+}
+
+/// Paramètres courants : rotation δθ (rad), translation δt (mm), log échelle, coefficients.
+#[derive(Clone, Debug)]
+struct Corrections {
+    rotation: Vec<f64>,
+    translation: Vec<f64>,
+    log_echelle: Vec<f64>,
+    deformation: Vec<f64>,
+}
+
+impl Corrections {
+    /// m = R(δθ) m0 D, t = R(δθ) t0 + δt.
+    fn transformation(&self, plan: &PlanAttache) -> (M3, [f64; 3]) {
+        let (r, _) = rotation(&self.rotation);
+        let d = [[self.log_echelle[0].exp(), 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let m = mul(&mul(&r, &plan.m0), &d);
+        let t = std::array::from_fn(|i| (0..3).map(|k| r[i][k] * plan.t0[k]).sum::<f64>() + self.translation[i]);
+        (m, t)
+    }
+}
+
+/// Grille native d'un plan (étendue le long de l'axe replié), par tranches de plans de lecture : coordonnées (mm,
+/// origine au voxel n/2, pas 1 mm), une colonne par axe.
+struct GrilleNative {
+    tranches: Vec<[Tensor<1>; 3]>,
+    /// Indice replié (aplati dans le champ de vue) de chaque point de la grille étendue.
+    repli: Option<Tensor<1, Int>>,
+}
+
+impl GrilleNative {
+    fn nouvelle(dims_fov: [usize; 3], repli: Option<(usize, usize)>, tranche: usize, device: &Device) -> Self {
+        let mut dims = dims_fov;
+        if let Some((axe, n_ext)) = repli {
+            dims[axe] = n_ext;
+        }
+        let mut tranches = Vec::new();
+        let mut i0 = 0;
+        while i0 < dims[0] {
+            let fin = (i0 + tranche).min(dims[0]);
+            let m = (fin - i0) * dims[1] * dims[2];
+            let mut c: [Vec<f32>; 3] = std::array::from_fn(|_| Vec::with_capacity(m));
+            for i in i0..fin {
+                for j in 0..dims[1] {
+                    for k in 0..dims[2] {
+                        for (a, x) in [i, j, k].into_iter().enumerate() {
+                            c[a].push((x as i64 - (dims[a] / 2) as i64) as f32);
+                        }
+                    }
+                }
+            }
+            tranches.push(c.map(|v| Tensor::from_data(TensorData::new(v, [m]), (device, DType::F32))));
+            i0 = fin;
+        }
+        let repli = repli.map(|(axe, n_ext)| {
+            let n = dims_fov[axe] as i64;
+            let pas = [dims_fov[1] * dims_fov[2], dims_fov[2], 1].map(|v| v as i64);
+            let mut r = Vec::with_capacity(dims.iter().product());
+            for i0 in 0..dims[0] {
+                for i1 in 0..dims[1] {
+                    for i2 in 0..dims[2] {
+                        let mut i = [i0, i1, i2].map(|v| v as i64);
+                        i[axe] = (i[axe] - (n_ext / 2) as i64 + n / 2).rem_euclid(n);
+                        r.push(i[0] * pas[0] + i[1] * pas[1] + i[2]);
+                    }
+                }
+            }
+            let l = r.len();
+            Tensor::from_data(TensorData::new(r, [l]), device)
+        });
+        Self { tranches, repli }
+    }
+}
+
+/// Monômes s₀ᵃ s₁ᵇ s₂ᶜ de la déformation (s = g / [`ECHELLE_DEFORMATION`]) aux points `g`.
+fn monomes(g: &[Tensor<1>; 3]) -> Vec<Tensor<1>> {
+    let s: Vec<Tensor<1>> = g.iter().map(|x| x.clone() / ECHELLE_DEFORMATION as f32).collect();
+    exposants_deformation()
+        .iter()
+        .map(|e| {
+            let mut m: Option<Tensor<1>> = None;
+            for a in 0..3 {
+                for _ in 0..e[a] {
+                    m = Some(match m {
+                        Some(x) => x * s[a].clone(),
+                        None => s[a].clone(),
+                    });
+                }
+            }
+            m.expect("monôme de degré ≥ 1")
+        })
+        .collect()
+}
+
+/// Positions (indices de la référence) des points `g` : g' = g + d(g) e₀, x = m g' + t, indice x + n/2.
+fn positions_attache(
+    g: &[Tensor<1>; 3],
+    m: &M3,
+    t: &[f64; 3],
+    deformation: &[f64],
+    dims_ref: [usize; 3],
+) -> ([Tensor<1>; 3], [Tensor<1>; 3], Option<Vec<Tensor<1>>>) {
+    let (gp, mono) = if !deformation.is_empty() {
+        let mono = monomes(g);
+        let mut d: Option<Tensor<1>> = None;
+        for (c, x) in deformation.iter().zip(&mono) {
+            let terme = x.clone() * *c as f32;
+            d = Some(match d {
+                Some(s) => s + terme,
+                None => terme,
+            });
+        }
+        let g0 = match d {
+            Some(d) => g[0].clone() + d,
+            None => g[0].clone(),
+        };
+        ([g0, g[1].clone(), g[2].clone()], Some(mono))
+    } else {
+        (g.clone(), None)
+    };
+    let p = std::array::from_fn(|j| {
+        (gp[0].clone() * m[j][0] as f32 + gp[1].clone() * m[j][1] as f32 + gp[2].clone() * m[j][2] as f32)
+            .add_scalar((t[j] + (dims_ref[j] / 2) as f64) as f32)
+    });
+    (p, gp, mono)
+}
+
+/// Perte de l'attache (pondérée si K_p) et gradients par rapport à m, t (et aux coefficients de la déformation).
+fn perte_attache(
+    u: &Volume,
+    plan: &PlanAttache,
+    grille: &GrilleNative,
+    m: &M3,
+    t: &[f64; 3],
+    deformation: &[f64],
+) -> (f64, M3, [f64; 3], Vec<f64>) {
+    let dims_fov = plan.op.dims_hr();
+    // direct : R_p (tranches) puis repli
+    let v: Vec<Tensor<1>> = grille
+        .tranches
+        .iter()
+        .map(|g| echantillonner_colonnes(u, &positions_attache(g, m, t, deformation, u.dims).0, false).0)
+        .collect();
+    let v = Tensor::cat(v, 0);
+    let n_fov: usize = dims_fov.iter().product();
+    let v = match &grille.repli {
+        Some(r) => Tensor::zeros([n_fov], (&v.device(), DType::F32)).scatter(0, r.clone(), v, IndexingUpdateOp::Add),
+        None => v,
+    };
+    let pred = plan.op.direct_reel(&v.reshape(dims_fov));
+    let mut perte = 0.0;
+    let mut g_res: Vec<Complexe<3>> = Vec::with_capacity(2);
+    for (p, y) in pred.iter().zip(&plan.y) {
+        let r = p.sub(y);
+        let g = match &plan.ponderation {
+            Some(k) => k.appliquer(&r),
+            None => r.clone(),
+        };
+        let s = sommes(vec![
+            (r.re.clone() * g.re.clone()).reshape([n_elements(&r.re)]),
+            (r.im.clone() * g.im.clone()).reshape([n_elements(&r.im)]),
+        ]);
+        perte += (s[0] + s[1]) / plan.n2;
+        g_res.push(g);
+    }
+    // dL/dv = 2 Re(Aᴴ g) / n2, déplié
+    let dl_dv = plan.op.adjoint(&[g_res[0].clone(), g_res[1].clone()]).re * (2.0 / plan.n2) as f32;
+    let dl_dv = dl_dv.reshape([n_fov]);
+    let dl_dv = match &grille.repli {
+        Some(r) => dl_dv.gather(0, r.clone()),
+        None => dl_dv,
+    };
+    // réductions par tranche : S_j = Σ dL/dx_j, Q_jk = Σ dL/dx_j g'_k, C_l = Σ (Σ_j dL/dx_j m_j0) monôme_l
+    let (mut q, mut s) = ([[0.0; 3]; 3], [0.0; 3]);
+    let mut c = vec![0.0; deformation.len()];
+    let mut debut = 0;
+    for g in &grille.tranches {
+        let n = g[0].dims()[0];
+        let gv = dl_dv.clone().slice(debut..debut + n);
+        debut += n;
+        let (p, gp, mono) = positions_attache(g, m, t, deformation, u.dims);
+        let (_, dw) = echantillonner_colonnes(u, &p, true);
+        let e: Vec<Tensor<1>> = dw.unwrap().into_iter().map(|d| d * gv.clone()).collect();
+        let mut termes = Vec::new();
+        for ej in &e {
+            termes.push(ej.clone());
+            termes.extend(gp.iter().map(|gk| ej.clone() * gk.clone()));
+        }
+        if let Some(mono) = &mono {
+            let h = e[0].clone() * m[0][0] as f32 + e[1].clone() * m[1][0] as f32 + e[2].clone() * m[2][0] as f32;
+            termes.extend(mono.iter().map(|x| h.clone() * x.clone()));
+        }
+        let v = sommes(termes);
+        for j in 0..3 {
+            s[j] += v[4 * j];
+            for k in 0..3 {
+                q[j][k] += v[4 * j + 1 + k];
+            }
+        }
+        for (l, cl) in c.iter_mut().enumerate() {
+            *cl += v[12 + l];
+        }
+    }
+    (perte, q, s, c)
+}
+
+fn n_elements<const D: usize>(t: &Tensor<D>) -> usize {
+    t.dims().iter().product()
+}
+
+/// Perte et gradient complet (rotation, translation, log échelle, coefficients) en un point.
+fn perte_gradient_attache(
+    u: &Volume,
+    plan: &PlanAttache,
+    grille: &GrilleNative,
+    x: &Corrections,
+    beta: f64,
+) -> (f64, Vec<f64>, Vec<f64>, f64, Vec<f64>) {
+    let (m, t) = x.transformation(plan);
+    let (perte, q, s, c) = perte_attache(u, plan, grille, &m, &t, &x.deformation);
+    let (r, dr) = rotation(&x.rotation);
+    let k = x.log_echelle[0].exp();
+    let d = [[k, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let dd = [[k, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+    let g_rot = dr
+        .iter()
+        .map(|dri| {
+            let dt: f64 = (0..3)
+                .map(|i| s[i] * (0..3).map(|k| dri[i][k] * plan.t0[k]).sum::<f64>())
+                .sum();
+            produit_scalaire(&q, &mul(&mul(dri, &plan.m0), &d)) + dt
+        })
+        .collect();
+    let g_k = produit_scalaire(&q, &mul(&mul(&r, &plan.m0), &dd));
+    let pen: f64 = x.deformation.iter().map(|c| c * c).sum::<f64>() * beta;
+    let g_c = c
+        .iter()
+        .zip(&x.deformation)
+        .map(|(g, ci)| g + 2.0 * beta * ci)
+        .collect();
+    (perte + pen, g_rot, s.to_vec(), g_k, g_c)
+}
+
+/// Perte de l'attache et son gradient (rotation, translation, log échelle, coefficients de la déformation) en un point
+/// donné : critères G6.3 et G6.4 (perte et gradient au départ) et tests.
+#[allow(clippy::too_many_arguments)]
+pub fn perte_gradient_sur_attache(
+    u: &Volume,
+    plan: &PlanAttache,
+    rotation_rad: [f64; 3],
+    translation_mm: [f64; 3],
+    log_echelle: f64,
+    deformation: &[f64],
+    beta: f64,
+    tranche: usize,
+) -> (f64, Vec<f64>) {
+    let grille = GrilleNative::nouvelle(plan.op.dims_hr(), plan.repli, tranche, &u.valeurs.device());
+    let x = Corrections {
+        rotation: rotation_rad.to_vec(),
+        translation: translation_mm.to_vec(),
+        log_echelle: vec![log_echelle],
+        deformation: deformation.to_vec(),
+    };
+    let (perte, mut g, g_t, g_k, g_c) = perte_gradient_attache(u, plan, &grille, &x, beta);
+    g.extend(g_t);
+    g.push(g_k);
+    g.extend(g_c);
+    (perte, g)
+}
+
+/// Recalage d'un plan sur l'attache aux données à u fixé (`mo_register_fine.refine_plane`, ou
+/// `mo_register_warp.refine_plane` avec `reglages.deformation`), `u` : référence étendue (pas 1 mm).
+pub fn recaler_sur_attache(u: &Volume, plan: &PlanAttache, reglages: &ReglagesAttache) -> Attache {
+    let device = u.valeurs.device();
+    let grille = GrilleNative::nouvelle(plan.op.dims_hr(), plan.repli, reglages.tranche, &device);
+    let n_c = if reglages.deformation {
+        exposants_deformation().len()
+    } else {
+        0
+    };
+    let mut x = Corrections {
+        rotation: vec![0.0; 3],
+        translation: vec![0.0; 3],
+        log_echelle: vec![0.0],
+        deformation: vec![0.0; n_c],
+    };
+    let mut adam = [
+        AdamHote::nouveau(3),
+        AdamHote::nouveau(3),
+        AdamHote::nouveau(1),
+        AdamHote::nouveau(n_c),
+    ];
+    let mut depart = None;
+    for _ in 0..reglages.n_pas {
+        let (perte, g_rot, g_t, g_k, g_c) = perte_gradient_attache(u, plan, &grille, &x, reglages.beta);
+        if depart.is_none() {
+            let mut g = g_rot.clone();
+            g.extend(&g_t);
+            g.push(g_k);
+            g.extend(&g_c);
+            depart = Some((perte, g));
+        }
+        if reglages.rigide {
+            adam[0].pas(&mut x.rotation, &g_rot, reglages.lr_rotation);
+            adam[1].pas(&mut x.translation, &g_t, reglages.lr_translation);
+            adam[2].pas(&mut x.log_echelle, &[g_k], reglages.lr_log_echelle);
+        }
+        if reglages.deformation {
+            adam[3].pas(&mut x.deformation, &g_c, reglages.lr_deformation);
+        }
+    }
+    let (m, t) = x.transformation(plan);
+    let (perte0, grad0) = depart.unwrap_or((0.0, Vec::new()));
+    Attache {
+        m,
+        t,
+        deformation: x.deformation.clone(),
+        rotation_deg: std::array::from_fn(|i| x.rotation[i].to_degrees()),
+        translation_mm: [x.translation[0], x.translation[1], x.translation[2]],
+        echelle_lecture: x.log_echelle[0].exp(),
+        perte0,
+        grad0,
     }
 }
