@@ -240,6 +240,19 @@ fn main() {
             autre.as_ref().map(|h| rel_l2(&grad(h), &grad(&g))),
             1e-5,
         );
+        // sensibilité du gradient à l'arrondi des positions : translation décalée de 1e-5 voxel de u (1e-5 mm) sur
+        // chaque axe (la dérivée de l'interpolation trilinéaire saute aux nœuds)
+        let (_, gr2) = perte_gradient_sur_attache(
+            &u,
+            &plan,
+            [0.0; 3],
+            [1e-5; 3],
+            0.0,
+            &zero_c,
+            reglages.beta,
+            reglages.tranche,
+        );
+        b.rapport(&format!("{p} : gradient, décalage 1e-5 voxel"), rel_l2(&gr2, &gr), None);
         // recalage complet
         let t0 = Instant::now();
         let r = recaler_sur_attache(&u, &plan, &reglages);
