@@ -1776,3 +1776,32 @@ G6.2 : κ à 1,2e-8 (sub000) et 7,7e-7 (subB) ; perte et gradient au départ ≤
 des écarts de sommation en `f32` sur 1,5 million de points (fmi lui-même : 5e-6 à 2,8e-5 selon le plan) ; les
 réductions sont désormais accumulées en `f64` sur CPU et CUDA (pas sur Metal, qui n'a pas de `f64`). À refaire avec
 elles.
+
+**Troisième passage** (calculs `1202-134516-medoxide-g6-cas3` à `1202-135432-medoxide-g6-cas5`, mêmes cas de fmi) :
+les réductions accumulées en `f64` sur CUDA ne changent les écarts à fmi qu'au-delà du deuxième chiffre (gradient de
+subB zx : 1,62e-5 en `f64` comme en `f32`) ; les sommes ne sont donc pas en cause, et le `f64` est gardé pour le CPU
+seulement. Mesure ajoutée, rapportée sans seuil : le gradient de Rust au même point, translation décalée de 1e-5 voxel
+(2e-5 mm), change de 3,8e-6 (sub000 xy), 5,9e-6 (sub000 zx), 1,1e-4 (subB xy) et 7,2e-6 (subB zx) en relatif. La
+dérivée de l'interpolation saute aux nœuds, et l'arrondi `f32` des coordonnées (≈ 6e-6 voxel vers l'indice 100), fait
+dans un ordre différent par fmi (`grid_sample`, coordonnées normalisées) et par Rust (indices), décide du côté pour
+les points tout proches : l'écart de 1,6e-5 est de cet ordre, comme la dispersion de fmi (5e-6 à 2,8e-5 selon le
+plan). Durées : 11 s par plan pour G6.1 et 77 s pour G6.2, GPU partagé avec la chaîne G6.5 (6 s et 34 s seul).
+
+## G6.5 : chaîne `recaler` → `ulf_sr`, résultats (2026-12-02)
+
+Calcul `1202-110934-medoxide-g6-chaine` (RTX, `scripts/g6_chaine.sh`) : `ulf_sr <sujet> calcul`, depuis l'étape 1 de
+P1 (`etape1_rust` de G5.3), réglages par défaut ; sub000 sans déformation (`--sans-deformation`), subB avec. Comparé à
+G5.3 (même étape 1, recalage de fmi). Sans seuil (critère 5).
+
+| Mesure (G6.5 − G5.3) | sub000 | subB |
+|---|---|---|
+| positions, écart au recalage de fmi (mm, max / rms) | yz 0,12 / 0,07 ; xy 0,20 / 0,09 ; zx 0,14 / 0,08 | yz 0,23 / 0,04 ; xy 0,75 / 0,28 ; zx 0,22 / 0,08 |
+| SR, écart relatif L2 (α = 1 ; α = 0,5) | 7,5e-3 ; 7,6e-3 | 1,5e-2 ; 1,5e-2 |
+| écart aux données (relatif à G5.3, par plan) | +0,09 à +0,14 % | −0,02 à −0,28 % |
+| durée : recalage ; SR finale ; total | 2530 s ; 2169 s ; 4764 s | 5492 s ; 2163 s ; 7736 s |
+
+Lecture : le recalage de Rust, parti d'une étape 1 différente de celle de la référence (P1 contre `joint_none.pt` de
+`mo_joint`, décision 4), retombe à quelques dixièmes de millimètre de celui de fmi (pas de la grille BR : 2 mm) ;
+l'écart est le plus grand sur subB xy, le plan au plus grand mouvement (≈ 12 mm de translation). L'écart aux données
+est du même ordre qu'avec le recalage de fmi, un peu meilleur pour subB. Durées sur la RTX avec le GPU partagé
+(déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) : à reprendre sur une machine libre.
