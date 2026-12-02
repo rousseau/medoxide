@@ -1654,7 +1654,7 @@ jointe : −1,9075e-2 contre −1,9013e-2) mais des minima différents : b0 à 4
 méthode B) ; elle n'est pas un critère du portage. Pour spinloop : l'étape 1 ne fixe la SR qu'à 1 % près
 (déterminisme à graine égale non vérifié sur GPU).
 
-## G6 : recalage des plans, conception (proposée le 2026-12-02, à valider)
+## G6 : recalage des plans, conception (validée le 2026-12-02)
 
 Rien n'est codé. Sans G6, `ulf_sr` prend le recalage dans un fichier HDF5 converti depuis fmi : spinloop ne peut pas
 reconstruire un sujet sans passer par fmi. G6 porte le calcul du recalage, sur le modèle de G2 à G5 : critères écrits
@@ -1717,11 +1717,11 @@ dispersion de fmi lui-même (CPU contre CUDA, et deux graines si un tirage inter
    corrélation croisée, retrouver une transformation connue appliquée à un volume) sur macOS arm64 et Linux x86_64 ;
    critères 1 à 4 sur Metal et sur la RTX.
 
-### Décisions à prendre par François
+### Décisions (validées toutes les quatre par François le 2026-12-02)
 
 1. **Périmètre** : les quatre étages et les deux SR intermédiaires tels quels, `mo_register_dense` exclu.
-2. **sub000** : la référence s'arrête à `registration_fine` (sans déformation). Garder cette différence entre sujets
-   (option de `recaler`), ou appliquer G6.4 partout dans medoxide ?
+2. **sub000** : la référence s'arrête à `registration_fine` (sans déformation) ; la différence entre sujets est gardée
+   (option de `recaler`).
 3. **Règle des seuils** : max(seuil fixe, 2 × dispersion de fmi), dispersion mesurée avant le code (environ 1 h de RTX
    par sujet pour les deux étages à SR, quelques minutes pour G6.1 et G6.2).
 4. **Entrée de G6.1** : la référence a recalé les `joint_none.pt` de `mo_joint` (étape 1 antérieure à P1), pas
