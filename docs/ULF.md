@@ -1653,3 +1653,77 @@ jointe : −1,9075e-2 contre −1,9013e-2) mais des minima différents : b0 à 4
 762 s d'étape 1, durée totale 2 h 08. Cette variabilité de l'étape 1 est celle de fmi (initialisation aléatoire de la
 méthode B) ; elle n'est pas un critère du portage. Pour spinloop : l'étape 1 ne fixe la SR qu'à 1 % près
 (déterminisme à graine égale non vérifié sur GPU).
+
+## G6 : recalage des plans, conception (proposée le 2026-12-02, à valider)
+
+Rien n'est codé. Sans G6, `ulf_sr` prend le recalage dans un fichier HDF5 converti depuis fmi : spinloop ne peut pas
+reconstruire un sujet sans passer par fmi. G6 porte le calcul du recalage, sur le modèle de G2 à G5 : critères écrits
+avant le code, chaque étage comparé à fmi à entrées identiques, puis la chaîne rapportée sans seuil. La GNL (G1) reste
+reportée.
+
+### Ce qu'on porte
+
+La chaîne de fmi @ `904827d` qui produit les recalages de la SR de référence (`registration_fine` pour sub000,
+`registration_warp` pour subB) :
+
+| Étage | Script de fmi | Entrées | Inconnues, coût |
+|---|---|---|---|
+| G6.1 rigide | `mo_register.py` | \|u\| de l'étape 1 des trois plans, grille isotrope 2 mm (115³, zéro-remplissage de l'axe épais) | par plan xy, zx : 8 retournements testés (translation entière par corrélation croisée FFT sur les volumes floutés à 4 mm), puis 3 angles et 3 translations par Adam sur la NCC dans le masque (flou 4 mm puis 2 mm, 150 pas chacun) |
+| G6.2 échelle κ | `mo_register.py --kappa` (`register_readout_scale`) | sortie de G6.1 | κ de lecture commun aux trois plans et transformations rigides, Adam sur la somme des NCC (flou 4 puis 2 mm, 200 pas chacun) |
+| SR intermédiaire 1 | `mo_sr1mm.py --registration registration_kappa.pt` | G6.2 | `ulf_sr` existant, réglages de fmi pour ce passage (α = 1) |
+| G6.3 recalage fin | `mo_register_fine.py` | SR intermédiaire 1, sensibilités ré-estimées une fois | par plan xy, zx : δθ, δt, δκ_p, Adam (40 pas) sur l'attache aux données à 1 mm, blocs de 16 lignes de lecture |
+| SR intermédiaire 2 | `mo_sr1mm.py --registration registration_fine.pt` (plancher 0,1, λ = 0,05, α = 1) | G6.3 | `ulf_sr` |
+| G6.4 déformation | `mo_register_warp.py` | SR intermédiaire 2 | par plan (yz compris) : 18 coefficients du polynôme de degré ≤ 3 le long de la lecture native, Adam (60 pas, β = 1e-3) sur l'attache pondérée par W_p, gradient par blocs depuis le résidu pondéré |
+
+Hors de G6 : `mo_register_dense.py` (piste non retenue par la référence), le recalage fin sur l'étape 1 de P1 de la
+branche fmi `g0/sr-gnl` (en cours), et les options d'étude de `mo_sr1mm`.
+
+Ce qui existe déjà : R_p avec rotation, translation, κ et déformation (G2), A_{p,a}, sensibilités, poids W_p (G3),
+`sr::reconstruire` (G5), l'autodiff de Burn et l'Adam de l'étape 1. Reste à écrire : rééchantillonnage trilinéaire
+dérivable (`grid_sample`, bords à zéro, `align_corners=True`), NCC, corrélation croisée par FFT, recherche des
+retournements, et les trois boucles d'optimisation.
+
+### API proposée (module `recalage`)
+
+- `recaler(plans: &[PlanEntree sans recalage], reglages: ReglagesRecalage, a_priori, device, suivi)
+  -> Result<BTreeMap<String, Recalage>, ErreurRecalage>` : G6.1 → G6.2 → SR 1 → G6.3 → SR 2 → G6.4 ; option pour
+  s'arrêter après G6.3 (sub000 de la référence) ;
+- chaque étage public à part (`rigide`, `echelle_lecture`, `fin`, `deformation`), pour les critères et pour spinloop ;
+- `ulf_sr` sans fichier de recalage : appelle `recaler` ; avec `--recalage <h5>`, garde le comportement actuel ;
+  `--ecrire-recalage <h5>` écrit le résultat.
+
+### Critères proposés
+
+Principe : chaque étage, nourri des entrées de fmi (les `joint_none.pt` des trois plans, les sorties de l'étage
+précédent de fmi et la SR de départ sont sur Garage ou se recalculent avec fmi), est comparé à la sortie de fmi pour
+les mêmes entrées. Les optimiseurs d'Adam sur 150 à 400 pas amplifient les petits écarts ; on mesure donc d'abord la
+dispersion de fmi lui-même (CPU contre CUDA, et deux graines si un tirage intervient), et chaque seuil vaut
+**max(seuil fixe, 2 × dispersion de fmi)**, règle fixée maintenant pour éviter les amendements de G2.1, G3.1 et G4.4.
+
+1. **G6.1 rigide**, deux sujets, plans xy et zx : même retournement que fmi ; même translation entière ; puis angles
+   ≤ 0,02° et translations ≤ 0,02 mm de fmi, NCC finale ≤ 1e-5 relatif. Avant les 300 pas : la perte et son gradient
+   au point de départ ≤ 1e-5 relatif (isole le rééchantillonnage et la NCC de l'optimiseur).
+2. **G6.2 échelle κ** : κ ≤ 1e-5 relatif ; transformations comme en 1 ; même vérification de la perte et du gradient
+   au départ.
+3. **G6.3 recalage fin**, à SR de départ et sensibilités identiques : perte et gradient au départ ≤ 1e-5 relatif ;
+   après 40 pas, δθ ≤ 0,01°, δt ≤ 0,01 mm, δκ_p ≤ 1e-5 relatif ; ou le déplacement induit sur la grille native,
+   max ≤ 0,01 mm, qui résume les trois.
+4. **G6.4 déformation**, à SR de départ identique : perte et gradient au départ ≤ 1e-5 relatif ; après 60 pas,
+   déplacement de lecture induit sur la grille native, max ≤ 0,01 mm.
+5. **Chaîne** : `recaler` depuis l'étape 1 de P1 (la même que G5.3), puis `ulf_sr`, contre la SR de G5.3 (recalage de
+   fmi). Écart du volume et écarts aux données rapportés, **sans seuil** : les SR intermédiaires et les 400 pas d'Adam
+   cumulent les écarts admis à chaque étage. Durées rapportées (RTX, Metal).
+6. **Plates-formes** : tests unitaires sur cas synthétiques (rééchantillonnage contre une version naïve, NCC,
+   corrélation croisée, retrouver une transformation connue appliquée à un volume) sur macOS arm64 et Linux x86_64 ;
+   critères 1 à 4 sur Metal et sur la RTX.
+
+### Décisions à prendre par François
+
+1. **Périmètre** : les quatre étages et les deux SR intermédiaires tels quels, `mo_register_dense` exclu.
+2. **sub000** : la référence s'arrête à `registration_fine` (sans déformation). Garder cette différence entre sujets
+   (option de `recaler`), ou appliquer G6.4 partout dans medoxide ?
+3. **Règle des seuils** : max(seuil fixe, 2 × dispersion de fmi), dispersion mesurée avant le code (environ 1 h de RTX
+   par sujet pour les deux étages à SR, quelques minutes pour G6.1 et G6.2).
+4. **Entrée de G6.1** : la référence a recalé les `joint_none.pt` de `mo_joint` (étape 1 antérieure à P1), pas
+   l'étape 1 de P1. Les critères 1 et 2 prennent ces fichiers ; la chaîne (5) part de l'étape 1 de P1, comme
+   spinloop le fera.
