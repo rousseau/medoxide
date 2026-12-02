@@ -6,8 +6,8 @@
 use burn::prelude::*;
 use burn::tensor::{DType, TensorData};
 use medoxide_ulf::recalage::{
-    echantillonner, echelle_lecture, iso2mm, meilleur_decalage, orienter, permutation_signee, rigide, DepartKappa,
-    ReglagesRecalage, Volume, PAS,
+    echantillonner, echelle_lecture, iso2mm, meilleur_decalage, orienter, permutation_signee, perte_gradient_rigide,
+    rigide, DepartKappa, ReglagesRecalage, Volume, PAS,
 };
 use ndarray::Array3;
 use rustfft::num_complex::Complex64;
@@ -209,4 +209,43 @@ fn echelle_lecture_retrouve_kappa() {
     println!("κ = {}, {:?}", k.kappa, k.plans);
     assert!((k.kappa - kappa).abs() < 0.005, "{}", k.kappa);
     assert!(k.plans.iter().all(|(_, p)| p.ncc > 0.99));
+}
+
+#[test]
+fn gradient_rigide_par_differences_finies() {
+    let device = Device::flex();
+    let n = 24;
+    let reference = natif(n, rot([0.0; 3]), [0.0; 3]);
+    let perm = [1, 2, 0];
+    let ret = [false, true, false];
+    let m = mul(rot([0.05, -0.04, 0.03]), permutation_signee(perm, ret));
+    let mobile = natif(n, m, [2.0, -1.0, 1.0]);
+    // point hors des nœuds
+    let (a, t) = ([0.01, -0.008, 0.012], [0.37, -0.53, 0.29]);
+    let (_, ga, gt) = perte_gradient_rigide(&reference, &mobile, perm, ret, a, t, 4.0, &device);
+    let f = |a: [f64; 3], t: [f64; 3]| perte_gradient_rigide(&reference, &mobile, perm, ret, a, t, 4.0, &device).0;
+    // la perte est en f32 et l'interpolation n'est dérivable que par morceaux : différences finies à pas moyen,
+    // tolérance de 10 % sur les angles et de 5 % sur les translations (le critère G6.1 compare le gradient à celui de l'autograd de fmi)
+    let (ha, ht) = (2e-3, 2e-2);
+    for k in 0..3 {
+        let (mut ap, mut am) = (a, a);
+        ap[k] += ha;
+        am[k] -= ha;
+        let da = (f(ap, t) - f(am, t)) / (2.0 * ha);
+        let (mut tp, mut tm) = (t, t);
+        tp[k] += ht;
+        tm[k] -= ht;
+        let dt = (f(a, tp) - f(a, tm)) / (2.0 * ht);
+        println!("angle {k} : {} contre {da} ; t {k} : {} contre {dt}", ga[k], gt[k]);
+        assert!(
+            (ga[k] - da).abs() < 1e-1 * da.abs().max(1e-3),
+            "angle {k} : {} contre {da}",
+            ga[k]
+        );
+        assert!(
+            (gt[k] - dt).abs() < 5e-2 * dt.abs().max(1e-4),
+            "t {k} : {} contre {dt}",
+            gt[k]
+        );
+    }
 }

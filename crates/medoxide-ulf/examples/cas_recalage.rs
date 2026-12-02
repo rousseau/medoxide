@@ -11,7 +11,14 @@
 use std::time::Instant;
 
 use burn::prelude::*;
-use medoxide_ulf::recalage::{echelle_lecture, iso2mm, permutation_plan, rigide, DepartKappa, ReglagesRecalage};
+use medoxide_ulf::recalage::{
+    echelle_lecture, iso2mm, permutation_plan, perte_gradient_rigide, rigide, DepartKappa, ReglagesRecalage,
+};
+
+/// Point hors des nœuds de G6.1 (comme `scripts/cas_recalage.py`) : décalage ajouté à la translation entière (mm) et
+/// angles (rad).
+const DECALAGE_MM: [f64; 3] = [0.37, -0.53, 0.29];
+const ANGLES_RAD: [f64; 3] = [0.01, -0.008, 0.012];
 use ndarray::{Array3, Ix3};
 use rustfft::num_complex::Complex64;
 
@@ -175,16 +182,29 @@ fn main() {
             d("ncc").map(|(x, y)| rel(x[0], y[0])),
             1e-5,
         );
+        // perte et gradient hors des nœuds (critère amendé), au palier de 4 mm, même point que `cas_recalage.py`
+        let ip = plans.iter().position(|q| *q == p).unwrap();
+        let t_hors: [f64; 3] = std::array::from_fn(|k| de[k] as f64 * 2.0 + DECALAGE_MM[k]);
+        let (perte, ga, gt) = perte_gradient_rigide(
+            &iso[0].1,
+            &iso[ip].1,
+            permutation_plan(p).unwrap(),
+            r.retournements,
+            ANGLES_RAD,
+            t_hors,
+            4.0,
+            &device,
+        );
         b.ligne(
-            "perte au départ (relatif)",
-            rel(r.perte0, f.f64(&c, "perte0")),
-            d("perte0").map(|(x, y)| rel(x[0], y[0])),
+            "perte hors des nœuds (relatif)",
+            rel(perte, f.f64(&c, "perte_hors")),
+            d("perte_hors").map(|(x, y)| rel(x[0], y[0])),
             1e-5,
         );
-        let gr: Vec<f64> = r.grad0_angles.iter().chain(&r.grad0_translation).copied().collect();
-        let grad = |h: &Cas| [h.f64s(&c, "grad0_angles"), h.f64s(&c, "grad0_t")].concat();
+        let gr: Vec<f64> = ga.iter().chain(&gt).copied().collect();
+        let grad = |h: &Cas| [h.f64s(&c, "grad_hors_angles"), h.f64s(&c, "grad_hors_t")].concat();
         b.ligne(
-            "gradient au départ (L2 relatif)",
+            "gradient hors des nœuds (L2 relatif)",
             rel_l2(&gr, &grad(&f)),
             g.as_ref().map(|g| rel_l2(&grad(g), &grad(&f))),
             1e-5,

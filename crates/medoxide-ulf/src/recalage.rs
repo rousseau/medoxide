@@ -15,11 +15,13 @@
 //! des NCC contre yz (masque recalculé à chaque pas sur la référence rééchantillonnée ; flou 4 puis 2 mm, 200 pas
 //! chacun ; départ κ = 0,9).
 //!
-//! Rééchantillonnage ([`echantillonner`]) : interpolation trilinéaire, voisins hors du volume nuls, comme `grid_sample`
-//! (`align_corners=True`, `padding_mode="zeros"`) ; le gradient passe par les poids (les indices des coins sont
-//! constants par morceaux), comme celui de `grid_sample` par rapport à la grille. Les volumes floutés sont calculés sur
-//! l'hôte en `f64` puis passés en `f32`, comme fmi (`gaussian_blur_3d` en `double`, puis `.float()`). L'Adam des sept
-//! paramètres (au plus) tourne sur l'hôte en `f64`.
+//! Rééchantillonnage ([`echantillonner_colonnes`]) : interpolation trilinéaire, voisins hors du volume nuls, comme
+//! `grid_sample` (`align_corners=True`, `padding_mode="zeros"`). Le gradient est analytique, sans autodiff : dérivées
+//! de l'interpolation (constantes par morceaux, comme le gradient de `grid_sample` par rapport à la grille), gradient
+//! de la NCC, réductions sur le dispositif, puis règle de chaîne vers les angles, t et log κ sur l'hôte en `f64`. Avec
+//! l'autodiff de Burn, la rétropropagation de l'interpolation prenait 0,8 s par pas (Metal, 115³), contre environ
+//! 15 ms ainsi. Les volumes floutés sont calculés sur l'hôte en `f64` puis passés en `f32`, comme fmi
+//! (`gaussian_blur_3d` en `double`, puis `.float()`). L'Adam des sept paramètres (au plus) tourne sur l'hôte en `f64`.
 
 use std::f64::consts::PI;
 
@@ -28,8 +30,6 @@ use burn::tensor::{DType, TensorData};
 use ndarray::{Array3, Axis};
 use rustfft::num_complex::Complex64;
 use rustfft::FftPlanner;
-
-use crate::produit::produit;
 
 /// Pas (mm) de la grille isotrope du recalage.
 pub const PAS: f64 = 2.0;
@@ -184,7 +184,7 @@ pub fn meilleur_decalage(reference: &Array3<f32>, mobile: &Array3<f32>) -> ([i64
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Dispositif : rééchantillonnage dérivable, NCC
+// Dispositif : rééchantillonnage, dérivées, NCC et son gradient (sans autodiff)
 
 /// Volume sur le dispositif, aplati.
 #[derive(Clone, Debug)]
@@ -204,164 +204,246 @@ impl Volume {
     }
 
     pub fn vers_hote(&self) -> Array3<f32> {
-        let v = self
-            .valeurs
-            .clone()
-            .try_into_data_dtype(DType::F32)
-            .unwrap()
-            .try_to_vec::<f32>()
-            .unwrap();
+        let v: Vec<f32> = self.valeurs.clone().into_data().iter::<f32>().collect();
         Array3::from_shape_vec((self.dims[0], self.dims[1], self.dims[2]), v).unwrap()
     }
 }
 
-/// Interpolation trilinéaire de `v` aux positions `p` ((M, 3), indices fractionnaires), voisins hors du volume nuls.
-pub fn echantillonner(v: &Volume, p: Tensor<2>) -> Tensor<1> {
-    let [m, _] = p.dims();
-    let n = v.dims;
-    let bas = p.clone().detach().floor();
-    let frac = p - bas.clone();
-    let bas = bas.int();
-    let colonne = |t: &Tensor<2>, a: usize| t.clone().slice([0..m, a..a + 1]).reshape([m]);
-    let colonne_i = |t: &Tensor<2, Int>, a: usize| t.clone().slice([0..m, a..a + 1]).reshape([m]);
-    let mut somme: Option<Tensor<1>> = None;
-    for coin in 0..8usize {
-        let d = [(coin >> 2) & 1, (coin >> 1) & 1, coin & 1];
-        let mut indice: Option<Tensor<1, Int>> = None;
-        let mut poids: Option<Tensor<1>> = None;
-        for a in 0..3 {
-            let i = colonne_i(&bas, a) + d[a] as i64;
-            let dedans = i.clone().greater_equal_elem(0).float() * i.clone().lower_equal_elem(n[a] as i64 - 1).float();
-            let f = colonne(&frac, a);
-            let w = if d[a] == 0 { f.neg() + 1.0 } else { f } * dedans;
-            let pas: usize = n[a + 1..].iter().product();
-            let i = i.clamp(0, n[a] as i64 - 1) * pas as i64;
-            indice = Some(match indice {
-                Some(s) => s + i,
-                None => i,
-            });
-            poids = Some(match poids {
-                Some(s) => s * w,
-                None => w,
-            });
-        }
-        let terme = v.valeurs.clone().gather(0, indice.unwrap()) * poids.unwrap();
-        somme = Some(match somme {
-            Some(s) => s + terme,
-            None => terme,
-        });
-    }
-    somme.unwrap()
+/// Lecture sur l'hôte dans le type du tenseur, convertie en `f64` sur l'hôte (la conversion en `f64` sur le dispositif
+/// est lente sur Metal).
+fn vecteur(t: Tensor<1>) -> Vec<f64> {
+    t.into_data().iter::<f64>().collect()
 }
 
-/// Coordonnées (mm, (M, 3)) des voxels d'une grille de `dims` voxels de pas [`PAS`], origine au voxel n/2.
-pub fn grille_mm(dims: [usize; 3], device: &Device) -> Tensor<2> {
-    let m: usize = dims.iter().product();
-    let mut v = Vec::with_capacity(3 * m);
-    for i0 in 0..dims[0] {
-        for i1 in 0..dims[1] {
-            for i2 in 0..dims[2] {
-                for (a, i) in [i0, i1, i2].into_iter().enumerate() {
-                    v.push(((i as i64 - (dims[a] / 2) as i64) as f64 * PAS) as f32);
+/// Sommes de plusieurs tenseurs, lues en une fois.
+fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
+    vecteur(Tensor::cat(t.into_iter().map(|x| x.sum()).collect(), 0))
+}
+
+/// Interpolation trilinéaire de `v` aux positions `p` (indices fractionnaires, une colonne par axe), voisins hors du
+/// volume nuls ; avec `derivees`, aussi ∂w/∂p par axe (dérivée de l'interpolation, constante par morceaux, comme le
+/// gradient de `grid_sample` par rapport à la grille : à un nœud, la dérivée à droite).
+pub fn echantillonner_colonnes(v: &Volume, p: &[Tensor<1>; 3], derivees: bool) -> (Tensor<1>, Option<[Tensor<1>; 3]>) {
+    let n = v.dims;
+    let mut poids = Vec::with_capacity(3); // (bas, haut, d bas, d haut) par axe
+    let mut indices = Vec::with_capacity(3); // (bas, haut) aplatis, en flottants exacts
+    for a in 0..3 {
+        let b = p[a].clone().floor();
+        let f = p[a].clone() - b.clone();
+        let n1 = n[a] as f32 - 1.0;
+        let v0 = b.clone().greater_equal_elem(0.0).float() * b.clone().lower_equal_elem(n1).float();
+        let v1 = b.clone().greater_equal_elem(-1.0).float() * b.clone().lower_equal_elem(n1 - 1.0).float();
+        let pas: usize = n[a + 1..].iter().product();
+        indices.push((
+            b.clone().clamp(0.0, n1) * pas as f32,
+            (b + 1.0).clamp(0.0, n1) * pas as f32,
+        ));
+        poids.push((
+            f.clone().neg().add_scalar(1.0) * v0.clone(),
+            f * v1.clone(),
+            v0.neg(),
+            v1,
+        ));
+    }
+    let mut w: Option<Tensor<1>> = None;
+    let mut dw: [Option<Tensor<1>>; 3] = [None, None, None];
+    let ajouter = |s: &mut Option<Tensor<1>>, t: Tensor<1>| {
+        *s = Some(match s.take() {
+            Some(x) => x + t,
+            None => t,
+        })
+    };
+    for coin in 0..8usize {
+        let d = [(coin >> 2) & 1, (coin >> 1) & 1, coin & 1];
+        let ch = |a: usize| {
+            if d[a] == 0 {
+                indices[a].0.clone()
+            } else {
+                indices[a].1.clone()
+            }
+        };
+        let wt = |a: usize| {
+            if d[a] == 0 {
+                poids[a].0.clone()
+            } else {
+                poids[a].1.clone()
+            }
+        };
+        let dwt = |a: usize| {
+            if d[a] == 0 {
+                poids[a].2.clone()
+            } else {
+                poids[a].3.clone()
+            }
+        };
+        let indice = (ch(0) + ch(1) + ch(2)).int();
+        let val = v.valeurs.clone().gather(0, indice);
+        ajouter(&mut w, val.clone() * wt(0) * wt(1) * wt(2));
+        if derivees {
+            ajouter(&mut dw[0], val.clone() * dwt(0) * wt(1) * wt(2));
+            ajouter(&mut dw[1], val.clone() * wt(0) * dwt(1) * wt(2));
+            ajouter(&mut dw[2], val * wt(0) * wt(1) * dwt(2));
+        }
+    }
+    let dw = derivees.then(|| dw.map(|x| x.unwrap()));
+    (w.unwrap(), dw)
+}
+
+/// Interpolation trilinéaire aux positions `p` ((M, 3), indices fractionnaires).
+pub fn echantillonner(v: &Volume, p: Tensor<2>) -> Tensor<1> {
+    let [m, _] = p.dims();
+    let col = |a: usize| p.clone().slice([0..m, a..a + 1]).reshape([m]);
+    echantillonner_colonnes(v, &[col(0), col(1), col(2)], false).0
+}
+
+/// Coordonnées (mm) des voxels d'une grille de `dims` voxels de pas [`PAS`], origine au voxel n/2 : une colonne par axe.
+#[derive(Clone, Debug)]
+pub struct Grille {
+    pub colonnes: [Tensor<1>; 3],
+    pub dims: [usize; 3],
+}
+
+impl Grille {
+    pub fn nouvelle(dims: [usize; 3], device: &Device) -> Self {
+        let m: usize = dims.iter().product();
+        let mut c: [Vec<f32>; 3] = std::array::from_fn(|_| Vec::with_capacity(m));
+        for i0 in 0..dims[0] {
+            for i1 in 0..dims[1] {
+                for i2 in 0..dims[2] {
+                    for (a, i) in [i0, i1, i2].into_iter().enumerate() {
+                        c[a].push(((i as i64 - (dims[a] / 2) as i64) as f64 * PAS) as f32);
+                    }
                 }
             }
         }
+        Self {
+            colonnes: c.map(|v| Tensor::from_data(TensorData::new(v, [m]), (device, DType::F32))),
+            dims,
+        }
     }
-    Tensor::from_data(TensorData::new(v, [m, 3]), (device, DType::F32))
 }
 
-/// Volume natif `v` vu dans le repère de référence (grille `g`, mm) par x_ref = M x_natif + t, avec `mi` = M⁻¹ :
-/// x_natif = M⁻¹ (x_ref − t), puis indices x_natif / pas + n/2 (`mo_register.warp_to_ref`, `resample_to_ref`).
-pub fn vers_reference(v: &Volume, g: &Tensor<2>, mi: Tensor<2>, t: Tensor<1>) -> Tensor<1> {
-    let [m, _] = g.dims();
-    let x = produit(g.clone() - t.reshape([1, 3]), mi.transpose());
-    let centre: Vec<f32> = v.dims.iter().map(|&n| (n / 2) as f32).collect();
-    let centre = Tensor::<1>::from_data(TensorData::new(centre, [3]), (&x.device(), DType::F32)).reshape([1, 3]);
-    let _ = m;
-    echantillonner(v, x / PAS + centre)
+/// Positions (indices de `dims_in`) des points de la grille de référence dans le volume natif : x_natif = M⁻¹ (x_ref − t),
+/// indice x_natif / pas + n/2 (`mo_operators._grid` puis `grid_sample` avec `align_corners=True`). Rend aussi
+/// d = x_ref − t, qui sert au gradient par rapport à M⁻¹.
+fn positions(g: &Grille, mi: &[[f64; 3]; 3], t: &[f64], dims_in: [usize; 3]) -> ([Tensor<1>; 3], [Tensor<1>; 3]) {
+    let d: [Tensor<1>; 3] = std::array::from_fn(|k| g.colonnes[k].clone().sub_scalar(t[k] as f32));
+    let p = std::array::from_fn(|j| {
+        let x = d[0].clone() * (mi[j][0] / PAS) as f32
+            + d[1].clone() * (mi[j][1] / PAS) as f32
+            + d[2].clone() * (mi[j][2] / PAS) as f32;
+        x.add_scalar((dims_in[j] / 2) as f32)
+    });
+    (p, d)
 }
 
-/// NCC de `a` et `b` dans le masque `masque` (0 ou 1) : `mo_register.ncc` (a[masque] centré, etc.).
-pub fn ncc(a: Tensor<1>, b: Tensor<1>, masque: &Tensor<1>) -> Tensor<1> {
-    let n = masque.clone().sum();
-    let ma = (a.clone() * masque.clone()).sum() / n.clone();
-    let mb = (b.clone() * masque.clone()).sum() / n;
-    let a = (a - ma) * masque.clone();
-    let b = (b - mb) * masque.clone();
-    let num = (a.clone() * b.clone()).sum();
-    let den = a.powi_scalar(2).sum().sqrt() * b.powi_scalar(2).sum().sqrt() + 1e-12;
-    num / den
+/// Volume natif `v` vu dans le repère de référence (x_ref = M x_natif + t, `mi` = M⁻¹ ; `mo_register.warp_to_ref`).
+pub fn vers_reference(v: &Volume, g: &Grille, mi: &[[f64; 3]; 3], t: &[f64]) -> Tensor<1> {
+    echantillonner_colonnes(v, &positions(g, mi, t, v.dims).0, false).0
 }
 
-fn scalaire(t: Tensor<1>) -> f64 {
-    t.try_into_data_dtype(DType::F64).unwrap().try_to_vec::<f64>().unwrap()[0]
-}
-
-fn vecteur(t: Tensor<1>) -> Vec<f64> {
-    t.try_into_data_dtype(DType::F64).unwrap().try_to_vec::<f64>().unwrap()
-}
-
-/// Feuille dérivable (f32) depuis des valeurs de l'hôte.
-fn feuille(v: &[f64], device: &Device) -> Tensor<1> {
-    let v: Vec<f32> = v.iter().map(|&x| x as f32).collect();
-    let n = v.len();
-    Tensor::<1>::from_data(TensorData::new(v, [n]), (device, DType::F32)).require_grad()
-}
-
-fn constante(v: &[f64], device: &Device) -> Tensor<1> {
-    let v: Vec<f32> = v.iter().map(|&x| x as f32).collect();
-    let n = v.len();
-    Tensor::<1>::from_data(TensorData::new(v, [n]), (device, DType::F32))
-}
-
-fn matrice3(e: Vec<Tensor<1>>) -> Tensor<2> {
-    Tensor::cat(e, 0).reshape([3, 3])
-}
-
-/// Rotation (angles d'Euler autour des axes 0, 1, 2 ; `mo_operators.rotation_matrix`) : R = R₂ R₁ R₀.
-pub fn rotation(angles: &Tensor<1>) -> Tensor<2> {
-    let a = |i: usize| angles.clone().slice(i..i + 1);
-    let (c, s) = (|i| a(i).cos(), |i| a(i).sin());
-    let un = a(0).ones_like();
-    let zero = a(0).zeros_like();
-    let r0 = matrice3(vec![
-        un.clone(),
-        zero.clone(),
-        zero.clone(),
-        zero.clone(),
-        c(0),
-        s(0).neg(),
-        zero.clone(),
-        s(0),
-        c(0),
+/// NCC de `a` et `b` dans le masque (0 ou 1), `mo_register.ncc`, et ses gradients par rapport à `a` (si `grad_a`) et à
+/// `b`. Le dénominateur garde le 1e-12 de fmi.
+pub fn ncc_gradient(
+    a: &Tensor<1>,
+    b: &Tensor<1>,
+    masque: &Tensor<1>,
+    grad_a: bool,
+) -> (f64, Option<Tensor<1>>, Tensor<1>) {
+    let s = sommes(vec![
+        masque.clone(),
+        a.clone() * masque.clone(),
+        b.clone() * masque.clone(),
     ]);
-    let r1 = matrice3(vec![
-        c(1),
-        zero.clone(),
-        s(1),
-        zero.clone(),
-        un.clone(),
-        zero.clone(),
-        s(1).neg(),
-        zero.clone(),
-        c(1),
+    let (ma, mb) = (s[1] / s[0], s[2] / s[0]);
+    let ac = a.clone().sub_scalar(ma as f32) * masque.clone();
+    let bc = b.clone().sub_scalar(mb as f32) * masque.clone();
+    let s = sommes(vec![
+        ac.clone() * bc.clone(),
+        ac.clone().powi_scalar(2),
+        bc.clone().powi_scalar(2),
     ]);
-    let r2 = matrice3(vec![
-        c(2),
-        s(2).neg(),
-        zero.clone(),
-        s(2),
-        c(2),
-        zero.clone(),
-        zero.clone(),
-        zero,
-        un,
-    ]);
-    produit(produit(r2, r1), r0)
+    let (na, nb) = (s[1].sqrt(), s[2].sqrt());
+    let den = na * nb + 1e-12;
+    let c = s[0] / den;
+    // Σ ac = Σ bc = 0 dans le masque : le centrage ne change pas le gradient
+    let db = ac.clone() * (1.0 / den) as f32 - bc.clone() * (c * na / (nb * den)) as f32;
+    let da = grad_a.then(|| bc * (1.0 / den) as f32 - ac * (c * nb / (na * den)) as f32);
+    (c, da, db)
 }
 
-/// Permutation signée P (x_ref = P x_natif ; `mo_operators.signed_permutation`), en `f64`.
-pub fn permutation_signee(perm: [usize; 3], retournements: [bool; 3]) -> [[f64; 3]; 3] {
+/// NCC seule.
+pub fn ncc(a: &Tensor<1>, b: &Tensor<1>, masque: &Tensor<1>) -> f64 {
+    ncc_gradient(a, b, masque, false).0
+}
+
+/// Gradient de la perte par rapport à M⁻¹ (3 × 3) et à t, depuis dL/dw aux points de la grille : dL/dx = dL/dw ∂w/∂p / pas,
+/// dL/dM⁻¹ = Σ dL/dx dᵀ, dL/dt = −M⁻ᵀ Σ dL/dx.
+fn gradient_transformation(
+    dl_dw: &Tensor<1>,
+    dw: &[Tensor<1>; 3],
+    d: &[Tensor<1>; 3],
+    mi: &[[f64; 3]; 3],
+) -> ([[f64; 3]; 3], [f64; 3]) {
+    let e: Vec<Tensor<1>> = (0..3).map(|j| dl_dw.clone() * dw[j].clone()).collect();
+    let mut termes = Vec::with_capacity(12);
+    for ej in &e {
+        termes.push(ej.clone());
+        termes.extend(d.iter().map(|dk| ej.clone() * dk.clone()));
+    }
+    let s = sommes(termes);
+    let somme: [f64; 3] = std::array::from_fn(|j| s[4 * j] / PAS);
+    let g_mi = std::array::from_fn(|j| std::array::from_fn(|k| s[4 * j + 1 + k] / PAS));
+    let g_t = std::array::from_fn(|k| -(0..3).map(|j| mi[j][k] * somme[j]).sum::<f64>());
+    (g_mi, g_t)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Matrices de l'hôte
+
+type M3 = [[f64; 3]; 3];
+
+fn mul(a: &M3, b: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+fn transposee(a: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
+}
+
+fn produit_scalaire(a: &M3, b: &M3) -> f64 {
+    (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| a[i][j] * b[i][j])
+        .sum()
+}
+
+/// Rotation (angles d'Euler autour des axes 0, 1, 2 ; `mo_operators.rotation_matrix`) : R = R₂ R₁ R₀, et ses dérivées
+/// par rapport à chaque angle.
+pub fn rotation(a: &[f64]) -> (M3, [M3; 3]) {
+    let (c, s) = (
+        [a[0].cos(), a[1].cos(), a[2].cos()],
+        [a[0].sin(), a[1].sin(), a[2].sin()],
+    );
+    let r0 = [[1.0, 0.0, 0.0], [0.0, c[0], -s[0]], [0.0, s[0], c[0]]];
+    let d0 = [[0.0, 0.0, 0.0], [0.0, -s[0], -c[0]], [0.0, c[0], -s[0]]];
+    let r1 = [[c[1], 0.0, s[1]], [0.0, 1.0, 0.0], [-s[1], 0.0, c[1]]];
+    let d1 = [[-s[1], 0.0, c[1]], [0.0, 0.0, 0.0], [-c[1], 0.0, -s[1]]];
+    let r2 = [[c[2], -s[2], 0.0], [s[2], c[2], 0.0], [0.0, 0.0, 1.0]];
+    let d2 = [[-s[2], -c[2], 0.0], [c[2], -s[2], 0.0], [0.0, 0.0, 0.0]];
+    let r = mul(&mul(&r2, &r1), &r0);
+    (
+        r,
+        [
+            mul(&mul(&r2, &r1), &d0),
+            mul(&mul(&r2, &d1), &r0),
+            mul(&mul(&d2, &r1), &r0),
+        ],
+    )
+}
+
+/// Permutation signée P (x_ref = P x_natif ; `mo_operators.signed_permutation`).
+pub fn permutation_signee(perm: [usize; 3], retournements: [bool; 3]) -> M3 {
     let mut m = [[0.0; 3]; 3];
     for i in 0..3 {
         m[i][perm[i]] = if retournements[i] { -1.0 } else { 1.0 };
@@ -369,9 +451,15 @@ pub fn permutation_signee(perm: [usize; 3], retournements: [bool; 3]) -> [[f64; 
     m
 }
 
-fn tenseur_matrice(m: [[f64; 3]; 3], device: &Device) -> Tensor<2> {
-    let v: Vec<f32> = m.iter().flatten().map(|&x| x as f32).collect();
-    Tensor::from_data(TensorData::new(v, [3, 3]), (device, DType::F32))
+/// M⁻¹ = D⁻¹ Pᵀ Rᵀ pour M = R P D, D = diag(κ, 1, 1), et ses dérivées par rapport aux angles et à log κ.
+fn inverse(p: &M3, angles: &[f64], log_k: f64) -> (M3, [M3; 3], M3) {
+    let (r, dr) = rotation(angles);
+    let dinv = [[(-log_k).exp(), 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let ddinv = [[-(-log_k).exp(), 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+    let ptrt = mul(&transposee(p), &transposee(&r));
+    let mi = mul(&dinv, &ptrt);
+    let d_angles = dr.map(|d| mul(&dinv, &mul(&transposee(p), &transposee(&d))));
+    (mi, d_angles, mul(&ddinv, &ptrt))
 }
 
 /// Adam de `torch.optim.Adam` (β = (0,9 ; 0,999), ε = 1e-8) sur un vecteur de l'hôte, en `f64`.
@@ -445,10 +533,6 @@ pub struct Rigide {
     /// NCC finale (flou 1 voxel) et NCC du meilleur retournement.
     pub ncc: f64,
     pub ncc_retournements: f64,
-    /// Perte et gradient (angles en radians, translation en mm) au départ du premier palier.
-    pub perte0: f64,
-    pub grad0_angles: [f64; 3],
-    pub grad0_translation: [f64; 3],
 }
 
 fn masque_seuil(v: &Array3<f32>, device: &Device) -> Tensor<1> {
@@ -458,12 +542,54 @@ fn masque_seuil(v: &Array3<f32>, device: &Device) -> Tensor<1> {
     Tensor::from_data(TensorData::new(m, [n]), (device, DType::F32))
 }
 
-fn tableau3(v: &[f64]) -> [f64; 3] {
-    [v[0], v[1], v[2]]
+/// Perte −NCC du recalage rigide et son gradient (angles en radians, translation en mm), `r` et `mv` floutés.
+fn perte_rigide(
+    r: &Volume,
+    mv: &Volume,
+    g: &Grille,
+    p: &M3,
+    masque: &Tensor<1>,
+    angles: &[f64],
+    t: &[f64],
+) -> (f64, [f64; 3], [f64; 3]) {
+    let (mi, d_angles, _) = inverse(p, angles, 0.0);
+    let (pos, d) = positions(g, &mi, t, mv.dims);
+    let (w, dw) = echantillonner_colonnes(mv, &pos, true);
+    let (c, _, db) = ncc_gradient(&r.valeurs, &w, masque, false);
+    let (g_mi, g_t) = gradient_transformation(&db.neg(), &dw.unwrap(), &d, &mi);
+    let g_a = std::array::from_fn(|k| produit_scalaire(&g_mi, &d_angles[k]));
+    (-c, g_a, g_t)
+}
+
+/// Perte et gradient du recalage rigide en un point donné (critère G6.1 amendé : point hors des nœuds), au palier de flou
+/// `sigma_mm`, masque de la référence floutée à 2 voxels comme [`rigide`].
+#[allow(clippy::too_many_arguments)]
+pub fn perte_gradient_rigide(
+    reference: &Array3<f32>,
+    mobile: &Array3<f32>,
+    perm: [usize; 3],
+    retournements: [bool; 3],
+    angles: [f64; 3],
+    t: [f64; 3],
+    sigma_mm: f64,
+    device: &Device,
+) -> (f64, [f64; 3], [f64; 3]) {
+    let masque = masque_seuil(&flou_f32(reference, 2.0), device);
+    let r = Volume::depuis(&flou_f32(reference, sigma_mm / PAS), device);
+    let mv = Volume::depuis(&flou_f32(mobile, sigma_mm / PAS), device);
+    let g = Grille::nouvelle(reference.dim().into(), device);
+    perte_rigide(
+        &r,
+        &mv,
+        &g,
+        &permutation_signee(perm, retournements),
+        &masque,
+        &angles,
+        &t,
+    )
 }
 
 /// Recalage rigide de `mobile` (grille isotrope, repère natif du plan) sur `reference` (yz), `mo_register.register`.
-/// `device` doit porter l'autodiff.
 pub fn rigide(
     reference: &Array3<f32>,
     mobile: &Array3<f32>,
@@ -484,58 +610,41 @@ pub fn rigide(
     }
     let (ncc_retournements, retournements, decalage) = meilleur.unwrap();
     let p = permutation_signee(perm, retournements);
-    // M = R P, M⁻¹ = Pᵀ Rᵀ
-    let pt = tenseur_matrice(p, device).transpose();
     let masque = masque_seuil(&ref4, device);
-    let g = grille_mm(reference.dim().into(), device);
+    let g = Grille::nouvelle(reference.dim().into(), device);
     let mut angles = vec![0.0; 3];
     let mut t: Vec<f64> = decalage.iter().map(|&d| (d as f64 * PAS) as f32 as f64).collect();
-    let mut depart = None;
     for &(sigma_mm, n_pas) in &reglages.paliers_rigide {
         let r = Volume::depuis(&flou_f32(reference, sigma_mm / PAS), device);
         let mv = Volume::depuis(&flou_f32(mobile, sigma_mm / PAS), device);
         let (mut adam_a, mut adam_t) = (AdamHote::nouveau(3), AdamHote::nouveau(3));
         for _ in 0..n_pas {
-            let (fa, ft) = (feuille(&angles, device), feuille(&t, device));
-            let mi = produit(pt.clone(), rotation(&fa).transpose());
-            let w = vers_reference(&mv, &g, mi, ft.clone());
-            let perte = ncc(r.valeurs.clone(), w, &masque).neg();
-            let grads = perte.backward();
-            let ga = vecteur(Tensor::from_inner(fa.grad(&grads).unwrap()));
-            let gt = vecteur(Tensor::from_inner(ft.grad(&grads).unwrap()));
-            if depart.is_none() {
-                depart = Some((scalaire(perte), tableau3(&ga), tableau3(&gt)));
-            }
+            let (_, ga, gt) = perte_rigide(&r, &mv, &g, &p, &masque, &angles, &t);
             adam_a.pas(&mut angles, &ga, reglages.lr_angles);
             adam_t.pas(&mut t, &gt, reglages.lr_translation);
         }
     }
     // NCC finale, flou 1 voxel des deux côtés
-    let mi = produit(pt, rotation(&constante(&angles, device)).transpose());
-    let w = vers_reference(&Volume::depuis(mobile, device), &g, mi, constante(&t, device));
+    let (mi, _, _) = inverse(&p, &angles, 0.0);
     let w = Volume {
-        valeurs: w,
+        valeurs: vers_reference(&Volume::depuis(mobile, device), &g, &mi, &t),
         dims: reference.dim().into(),
     }
     .vers_hote();
-    let ncc_finale = scalaire(ncc(
-        Volume::depuis(&flou_f32(reference, 1.0), device).valeurs,
-        Volume::depuis(&flou_f32(&w, 1.0), device).valeurs,
+    let ncc_finale = ncc(
+        &Volume::depuis(&flou_f32(reference, 1.0), device).valeurs,
+        &Volume::depuis(&flou_f32(&w, 1.0), device).valeurs,
         &masque,
-    ));
-    let (perte0, grad0_angles, grad0_translation) = depart.unwrap_or((0.0, [0.0; 3], [0.0; 3]));
+    );
     Rigide {
         perm,
         retournements,
         decalage,
         scores,
         angles_deg: std::array::from_fn(|i| angles[i] * 180.0 / PI),
-        translation_mm: tableau3(&t),
+        translation_mm: [t[0], t[1], t[2]],
         ncc: ncc_finale,
         ncc_retournements,
-        perte0,
-        grad0_angles,
-        grad0_translation,
     }
 }
 
@@ -545,7 +654,7 @@ pub fn rigide(
 /// Transformation d'un plan après G6.2 : x_ref = m x_natif + t (mm, grille isotrope).
 #[derive(Clone, Debug)]
 pub struct PlanKappa {
-    pub m: [[f64; 3]; 3],
+    pub m: M3,
     pub t: [f64; 3],
     pub angles_deg: [f64; 3],
     pub ncc: f64,
@@ -583,11 +692,50 @@ impl From<&Rigide> for DepartKappa {
     }
 }
 
-/// Perte, gradient en log κ et gradients (angles, translation) des plans autres que yz, au départ.
-type DepartGradient = (f64, f64, Vec<([f64; 3], [f64; 3])>);
+/// Perte, gradient en log κ et gradients (angles, translation) des plans autres que yz.
+type PerteKappa = (f64, f64, Vec<([f64; 3], [f64; 3])>);
+
+/// Perte −Σ NCC de G6.2 et gradients : (perte, d/d log κ, [(d/d angles, d/d t)] des plans autres que yz, dans l'ordre).
+fn perte_kappa(
+    bl: &[Volume],
+    g: &Grille,
+    ps: &[M3],
+    iyz: usize,
+    log_k: f64,
+    angles: &[Vec<f64>],
+    t: &[Vec<f64>],
+) -> PerteKappa {
+    let (mi_r, _, dk_r) = inverse(&ps[iyz], &angles[iyz], log_k);
+    let (pos_r, d_r) = positions(g, &mi_r, &t[iyz], bl[iyz].dims);
+    let (r, dw_r) = echantillonner_colonnes(&bl[iyz], &pos_r, true);
+    let max = vecteur(r.clone().max())[0];
+    let masque = r.clone().greater_elem((0.1 * max) as f32).float();
+    let mut perte = 0.0;
+    let mut dl_dr: Option<Tensor<1>> = None;
+    let mut g_k = 0.0;
+    let mut grads = Vec::new();
+    for p in (0..bl.len()).filter(|&p| p != iyz) {
+        let (mi, da, dk) = inverse(&ps[p], &angles[p], log_k);
+        let (pos, d) = positions(g, &mi, &t[p], bl[p].dims);
+        let (w, dw) = echantillonner_colonnes(&bl[p], &pos, true);
+        let (c, gr, gw) = ncc_gradient(&r, &w, &masque, true);
+        perte -= c;
+        let gr = gr.unwrap().neg();
+        dl_dr = Some(match dl_dr {
+            Some(s) => s + gr,
+            None => gr,
+        });
+        let (g_mi, g_t) = gradient_transformation(&gw.neg(), &dw.unwrap(), &d, &mi);
+        g_k += produit_scalaire(&g_mi, &dk);
+        grads.push((std::array::from_fn(|k| produit_scalaire(&g_mi, &da[k])), g_t));
+    }
+    let (g_mi_r, _) = gradient_transformation(&dl_dr.unwrap(), &dw_r.unwrap(), &d_r, &mi_r);
+    g_k += produit_scalaire(&g_mi_r, &dk_r);
+    (perte, g_k, grads)
+}
 
 /// κ commun et transformations rigides (`mo_register.register_readout_scale`). `volumes` : (nom, |u| isotrope), yz
-/// compris ; `departs` : même ordre. `device` doit porter l'autodiff.
+/// compris ; `departs` : même ordre.
 pub fn echelle_lecture(
     volumes: &[(String, Array3<f32>)],
     departs: &[DepartKappa],
@@ -595,11 +743,10 @@ pub fn echelle_lecture(
     device: &Device,
 ) -> Kappa {
     let iyz = volumes.iter().position(|(n, _)| n == "yz").expect("plan yz");
-    let dims: [usize; 3] = volumes[iyz].1.dim().into();
-    let g = grille_mm(dims, device);
-    let pts: Vec<Tensor<2>> = departs
+    let g = Grille::nouvelle(volumes[iyz].1.dim().into(), device);
+    let ps: Vec<M3> = departs
         .iter()
-        .map(|d| tenseur_matrice(permutation_signee(d.perm, d.retournements), device).transpose())
+        .map(|d| permutation_signee(d.perm, d.retournements))
         .collect();
     let mut log_k = vec![reglages.kappa_depart.ln()];
     let mut angles: Vec<Vec<f64>> = departs
@@ -607,24 +754,8 @@ pub fn echelle_lecture(
         .map(|d| d.angles_deg.iter().map(|a| a.to_radians()).collect())
         .collect();
     let mut t: Vec<Vec<f64>> = departs.iter().map(|d| d.translation_mm.to_vec()).collect();
-    // M⁻¹ = D⁻¹ Pᵀ Rᵀ, D = diag(κ, 1, 1)
-    let inverse = |lk: &Tensor<1>, a: &Tensor<1>, p: usize| {
-        let un = lk.ones_like();
-        let dinv = matrice3(vec![
-            lk.clone().neg().exp(),
-            un.zeros_like(),
-            un.zeros_like(),
-            un.zeros_like(),
-            un.clone(),
-            un.zeros_like(),
-            un.zeros_like(),
-            un.zeros_like(),
-            un,
-        ]);
-        produit(dinv, produit(pts[p].clone(), rotation(a).transpose()))
-    };
     let autres: Vec<usize> = (0..volumes.len()).filter(|&p| p != iyz).collect();
-    let mut depart: Option<DepartGradient> = None;
+    let mut depart: Option<PerteKappa> = None;
     for &(sigma_mm, n_pas) in &reglages.paliers_kappa {
         let bl: Vec<Volume> = volumes
             .iter()
@@ -634,55 +765,12 @@ pub fn echelle_lecture(
         let mut adam_a: Vec<AdamHote> = (0..volumes.len()).map(|_| AdamHote::nouveau(3)).collect();
         let mut adam_t: Vec<AdamHote> = (0..volumes.len()).map(|_| AdamHote::nouveau(3)).collect();
         for _ in 0..n_pas {
-            let lk = feuille(&log_k, device);
-            let fa: Vec<Tensor<1>> = (0..volumes.len())
-                .map(|p| {
-                    if p == iyz {
-                        constante(&angles[p], device)
-                    } else {
-                        feuille(&angles[p], device)
-                    }
-                })
-                .collect();
-            let ft: Vec<Tensor<1>> = (0..volumes.len())
-                .map(|p| {
-                    if p == iyz {
-                        constante(&t[p], device)
-                    } else {
-                        feuille(&t[p], device)
-                    }
-                })
-                .collect();
-            let r = vers_reference(&bl[iyz], &g, inverse(&lk, &fa[iyz], iyz), ft[iyz].clone());
-            let max = r.clone().detach().max();
-            let masque = r.clone().detach().greater(max * 0.1).float();
-            let mut perte: Option<Tensor<1>> = None;
-            for &p in &autres {
-                let w = vers_reference(&bl[p], &g, inverse(&lk, &fa[p], p), ft[p].clone());
-                let terme = ncc(r.clone(), w, &masque).neg();
-                perte = Some(match perte {
-                    Some(s) => s + terme,
-                    None => terme,
-                });
-            }
-            let perte = perte.unwrap();
-            let grads = perte.backward();
-            let gk = vecteur(Tensor::from_inner(lk.grad(&grads).unwrap()));
-            let mut gp = Vec::new();
-            for &p in &autres {
-                let ga = vecteur(Tensor::from_inner(fa[p].grad(&grads).unwrap()));
-                let gt = vecteur(Tensor::from_inner(ft[p].grad(&grads).unwrap()));
-                gp.push((p, ga, gt));
-            }
+            let (perte, gk, gp) = perte_kappa(&bl, &g, &ps, iyz, log_k[0], &angles, &t);
             if depart.is_none() {
-                depart = Some((
-                    scalaire(perte),
-                    gk[0],
-                    gp.iter().map(|(_, a, b)| (tableau3(a), tableau3(b))).collect(),
-                ));
+                depart = Some((perte, gk, gp.clone()));
             }
-            adam_k.pas(&mut log_k, &gk, reglages.lr_log_kappa);
-            for (p, ga, gt) in gp {
+            adam_k.pas(&mut log_k, &[gk], reglages.lr_log_kappa);
+            for (&p, (ga, gt)) in autres.iter().zip(gp) {
                 adam_a[p].pas(&mut angles[p], &ga, reglages.lr_angles);
                 adam_t[p].pas(&mut t[p], &gt, reglages.lr_translation);
             }
@@ -691,38 +779,28 @@ pub fn echelle_lecture(
     // sorties : M = R P D, NCC finale à flou 0,5 voxel
     let kappa = log_k[0].exp();
     let (perte0, grad0_log_kappa, grads0) = depart.unwrap_or((0.0, 0.0, Vec::new()));
-    let lk = constante(&log_k, device);
     let bl: Vec<Volume> = volumes
         .iter()
         .map(|(_, v)| Volume::depuis(&flou_f32(v, 0.5), device))
         .collect();
-    let r = vers_reference(
-        &bl[iyz],
-        &g,
-        inverse(&lk, &constante(&angles[iyz], device), iyz),
-        constante(&t[iyz], device),
-    );
-    let max = r.clone().max();
-    let masque = r.clone().greater(max * 0.1).float();
+    let (mi_r, _, _) = inverse(&ps[iyz], &angles[iyz], log_k[0]);
+    let r = vers_reference(&bl[iyz], &g, &mi_r, &t[iyz]);
+    let max = vecteur(r.clone().max())[0];
+    let masque = r.clone().greater_elem((0.1 * max) as f32).float();
     let mut plans = Vec::new();
     for (p, (nom, _)) in volumes.iter().enumerate() {
-        let a = constante(&angles[p], device);
-        let w = vers_reference(&bl[p], &g, inverse(&lk, &a, p), constante(&t[p], device));
-        let ncc_p = scalaire(ncc(r.clone(), w, &masque));
-        let rot = vecteur(rotation(&a).reshape([9]));
-        let pm = permutation_signee(departs[p].perm, departs[p].retournements);
-        let d = [kappa, 1.0, 1.0];
-        let m = std::array::from_fn(|i| {
-            std::array::from_fn(|j| (0..3).map(|k| rot[3 * i + k] * pm[k][j]).sum::<f64>() * d[j])
-        });
+        let (mi, _, _) = inverse(&ps[p], &angles[p], log_k[0]);
+        let w = vers_reference(&bl[p], &g, &mi, &t[p]);
+        let (rot, _) = rotation(&angles[p]);
+        let d = [[kappa, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let k = autres.iter().position(|&q| q == p);
         plans.push((
             nom.clone(),
             PlanKappa {
-                m,
-                t: tableau3(&t[p]),
+                m: mul(&mul(&rot, &ps[p]), &d),
+                t: [t[p][0], t[p][1], t[p][2]],
                 angles_deg: std::array::from_fn(|i| angles[p][i].to_degrees()),
-                ncc: ncc_p,
+                ncc: ncc(&r, &w, &masque),
                 grad0_angles: k.map(|k| grads0[k].0),
                 grad0_translation: k.map(|k| grads0[k].1),
             },

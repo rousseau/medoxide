@@ -7,14 +7,16 @@
 
 Entrées : les images `u` de la méthode jointe de `mo_joint` (`<OUT>/<plan>/cache/joint_none.pt`), celles que la
 référence a recalées. Les sorties finales sont celles des fonctions de fmi (`register`, `register_readout_scale`)
-appelées telles quelles ; la perte et son gradient au point de départ du premier palier (flou 4 mm) sont recalculés
-avec les mêmes fonctions, pour isoler le rééchantillonnage et la NCC de l'optimiseur.
+appelées telles quelles ; la perte et son gradient sont recalculés avec les mêmes fonctions au premier palier
+(flou 4 mm), pour isoler le rééchantillonnage et la NCC de l'optimiseur : pour G6.2 au point de départ, pour G6.1 en
+un point hors des nœuds de la grille (départ décalé de `DECALAGE_MM`, angles `ANGLES_RAD` ; critère amendé le
+2026-12-02, au départ toutes les positions tombent sur des nœuds où l'interpolation n'est pas dérivable).
 
 Contenu :
 - `u/<p>` (complexe, grille native), `iso/<p>` (|u| sur la grille isotrope 2 mm, `iso2mm`) ;
 - `rigide/<p>` (p = xy, zx) : attributs `perm`, `flips`, `decalage` (voxels, translation entière choisie),
   `scores` (NCC des 8 retournements, ordre de `itertools.product`), `angles_deg`, `shift_mm`, `ncc`, `ncc_flips`,
-  `perte0`, `grad0_angles`, `grad0_t`, `secondes` ;
+  `perte_hors`, `grad_hors_angles`, `grad_hors_t` (point hors des nœuds), `secondes` ;
 - `kappa` : attributs `kappa`, `perte0`, `grad0_log_k`, `secondes` ; `kappa/<p>` (p = yz, xy, zx) : `m` (3 × 3),
   `t`, attributs `angles_deg`, `shift_mm`, `ncc`, `grad0_angles`, `grad0_t` (absents pour yz).
 """
@@ -33,10 +35,12 @@ import mo_register as R
 from sr_common import utils_cpr
 
 PLANS = ("yz", "xy", "zx")
+DECALAGE_MM = (0.37, -0.53, 0.29)
+ANGLES_RAD = (0.01, -0.008, 0.012)
 
 
 def depart_rigide(ref, mov, perm):
-    """Retournement choisi, scores des 8 retournements, et perte / gradient au départ du palier à 4 mm."""
+    """Retournement choisi, scores des 8 retournements, et perte / gradient du palier à 4 mm hors des nœuds."""
     blur = utils_cpr.gaussian_blur_3d
     ref4, mov4 = blur(ref.double(), [2.0] * 3).float(), blur(mov.double(), [2.0] * 3).float()
     scores, best = [], None
@@ -46,8 +50,9 @@ def depart_rigide(ref, mov, perm):
         if best is None or score > best[0]:
             best = (score, flips, shift)
     _, flips, shift = best
-    angles = torch.zeros(3, device=ref.device, requires_grad=True)
-    t = torch.tensor([s * R.SPACING for s in shift], device=ref.device, dtype=torch.float32, requires_grad=True)
+    angles = torch.tensor(ANGLES_RAD, device=ref.device, dtype=torch.float32, requires_grad=True)
+    t = torch.tensor([s * R.SPACING + d for s, d in zip(shift, DECALAGE_MM)], device=ref.device, dtype=torch.float32,
+                     requires_grad=True)
     mask = ref4 > 0.1 * ref4.max()
     r = blur(ref.double(), [4.0 / R.SPACING] * 3).float()
     mv = blur(mov.double(), [4.0 / R.SPACING] * 3).float()
@@ -104,8 +109,8 @@ def main():
             g = h.create_group(f"rigide/{p}")
             g.attrs.update(perm=list(R.PERMS[p]), flips=[int(f) for f in flips], decalage=list(shift),
                            scores=scores, angles_deg=reg[p]["angles_deg"], shift_mm=reg[p]["shift_mm"],
-                           ncc=reg[p]["ncc"], ncc_flips=reg[p]["ncc_flips"], perte0=perte0, grad0_angles=ga,
-                           grad0_t=gt, secondes=secondes)
+                           ncc=reg[p]["ncc"], ncc_flips=reg[p]["ncc_flips"], perte_hors=perte0,
+                           grad_hors_angles=ga, grad_hors_t=gt, secondes=secondes)
             print(p, reg[p], f"{secondes:.1f} s", flush=True)
         perte0, g_logk, grads = depart_kappa(vols, reg)
         t0 = time.time()
