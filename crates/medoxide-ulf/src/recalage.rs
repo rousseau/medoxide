@@ -233,7 +233,13 @@ fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
     let f64_possible = t.first().is_some_and(|x| somme_f64_possible(&x.device()));
     vecteur(Tensor::cat(
         t.into_iter()
-            .map(|x| if f64_possible { x.cast(DType::F64).sum() } else { x.sum() })
+            .map(|x| {
+                if f64_possible {
+                    x.cast(DType::F64).sum()
+                } else {
+                    x.sum()
+                }
+            })
             .collect(),
         0,
     ))

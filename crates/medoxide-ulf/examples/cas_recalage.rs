@@ -95,6 +95,11 @@ impl Bilan {
             if tenu { "tenu" } else { "NON TENU" }
         );
     }
+
+    /// Mesure rapportée sans verdict.
+    fn rapport(&self, nom: &str, ecart: f64) {
+        println!("  {nom:<34} {ecart:>10.2e}  {:>10}  {:>9}  rapporté", "—", "");
+    }
 }
 
 fn main() {
@@ -209,6 +214,22 @@ fn main() {
             g.as_ref().map(|g| rel_l2(&grad(g), &grad(&f))),
             1e-5,
         );
+        // sensibilité du gradient à l'arrondi des positions : même évaluation, translation décalée de 1e-5 voxel
+        // (2e-5 mm) sur chaque axe ; la dérivée de l'interpolation trilinéaire saute aux nœuds, et l'arrondi `f32` des
+        // coordonnées (≈ 6e-6 voxel vers l'indice 100) décide du côté pour les points qui en sont tout proches
+        let t_eps: [f64; 3] = std::array::from_fn(|k| t_hors[k] + 2e-5);
+        let (_, ga2, gt2) = perte_gradient_rigide(
+            &iso[0].1,
+            &iso[ip].1,
+            permutation_plan(p).unwrap(),
+            r.retournements,
+            ANGLES_RAD,
+            t_eps,
+            4.0,
+            &device,
+        );
+        let gr2: Vec<f64> = ga2.iter().chain(&gt2).copied().collect();
+        b.rapport("gradient, décalage 1e-5 voxel", rel_l2(&gr2, &gr));
     }
 
     // G6.2, depuis la sortie rigide de fmi
