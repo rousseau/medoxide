@@ -8,6 +8,9 @@ inversé par rapport à l'en-tête (colonne 0 de la rotation de signe opposé). 
 transformation monde appliquée APRÈS l'affine d'en-tête (même convention que `poses_*.tsv`). Format : `stack, coupe, 16 valeurs de M` (ordre colonne). Le repère de sortie de NeSVoR peut différer de celui de
 medoxide : on ne compare que des quantités indépendantes du repère (concordance aux intersections).
 
+À lancer avec l'interpréteur de l'environnement de NeSVoR (il relance NeSVoR avec le même interpréteur), par exemple
+`~/Exp/oxide/svr/nesvor-env/bin/python scripts/run_nesvor.py …`.
+
 Usage : python scripts/run_nesvor.py --stacks s0 s1 s2 --masques m0 m1 m2 --sortie dossier/ [--nesvor ~/Sync-Exp/NeSVoR-0.5.0] [--poses poses_nesvor.tsv]
         python scripts/run_nesvor.py --valider --stacks ... --masques ... --coupes dossier_de_coupes_sans_recalage
 """
@@ -15,6 +18,7 @@ Usage : python scripts/run_nesvor.py --stacks s0 s1 s2 --masques m0 m1 m2 --sort
 import argparse
 import os
 import subprocess
+import sys
 import time
 
 import nibabel as nib
@@ -91,7 +95,7 @@ if args.valider:
 sortie = os.path.abspath(args.sortie)
 os.makedirs(os.path.join(sortie, "coupes"), exist_ok=True)
 commande = [
-    "python3", "-m", "nesvor.cli.main", "svr",
+    sys.executable, "-m", "nesvor.cli.main", "svr",
     "--input-stacks", *stacks, "--stack-masks", *masques,
     "--registration", "stack", "--output-resolution", "0.8", "--device", "-1", "--seed", str(args.graine),
     "--output-volume", os.path.join(sortie, "nesvor.nii.gz"), "--output-slices", os.path.join(sortie, "coupes"),

@@ -72,7 +72,7 @@ def taches(args, sujet):
     def nesvor(nom, indices, graine):
         d = f"{f52}/nesvor_{nom}_g{graine}"
         sortie.append((f"nesvor {nom} graine {graine}", f"{d}/poses_nesvor.tsv",
-                       py + [f"{SCRIPTS}/run_nesvor.py", "--stacks", *[stacks[i] for i in indices],
+                       [args.python_nesvor, "-I", f"{SCRIPTS}/run_nesvor.py", "--stacks", *[stacks[i] for i in indices],
                              "--masques", *[masques[i] for i in indices], "--sortie", d, "--nesvor", args.nesvor,
                              "--graine", str(graine)], DUREES["nesvor"]))
 
@@ -131,7 +131,7 @@ def verifier(args):
         if not os.path.isdir(args.nesvor):
             manques.append(f"NeSVoR absent : {args.nesvor} (sources de NeSVoR 0.5.0 et son environnement)")
         else:
-            r = subprocess.run([sys.executable, "-c", "import nesvor"], cwd=args.nesvor, capture_output=True, text=True,
+            r = subprocess.run([args.python_nesvor, "-c", "import nesvor"], cwd=args.nesvor, capture_output=True, text=True,
                                env={**os.environ, "PYTHONPATH": args.nesvor})
             if r.returncode != 0:
                 manques.append(f"NeSVoR non importable depuis {args.nesvor} ({r.stderr.strip()[-200:]})")
@@ -147,6 +147,8 @@ def main():
     parser.add_argument("--sujets", nargs="+", required=True)
     parser.add_argument("--parties", nargs="+", default=PARTIES, choices=PARTIES)
     parser.add_argument("--nesvor", default=os.path.expanduser("~/Exp/oxide/svr/NeSVoR-0.5.0"))
+    parser.add_argument("--python-nesvor", default=os.path.expanduser("~/Exp/oxide/svr/nesvor-env/bin/python"),
+                        help="interpréteur de l'environnement de NeSVoR")
     parser.add_argument("--medx", default=os.path.abspath("target/release/medx"))
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--verifier", action="store_true")
