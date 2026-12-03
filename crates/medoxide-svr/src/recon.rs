@@ -12693,19 +12693,33 @@ mod tests {
                 )
             })
             .collect();
-        // Le modèle `lisse` tire des gaussiennes par Box–Muller (`ln`, `cos`) : la bibliothèque mathématique de macOS ne
-        // rend pas les mêmes bits que celle de Linux. L'empreinte de Linux est celle d'avant le déplacement (identité
-        // vérifiée sur la PGX le 7 novembre 2026, retrouvée sur x86_64 le 3 décembre) ; celle de macOS a été relevée
-        // par la CI le 3 décembre 2026, après la réunion dans `main`, et ne sert que de témoin de régression.
-        let lisse = if cfg!(target_os = "macos") {
-            11086343432190993356
+        // Les modèles `lisse` et `sauts` tirent des gaussiennes par Box–Muller (`ln`, `cos`) : la bibliothèque
+        // mathématique de macOS ne rend pas les mêmes bits que celle de Linux. Les empreintes de Linux sont celles
+        // d'avant le déplacement (identité vérifiée sur la PGX le 7 novembre 2026, retrouvée sur x86_64 le 3 décembre) ;
+        // celles de macOS ont été relevées par la CI le 3 décembre 2026, après la réunion dans `main`, et ne servent que
+        // de témoin de régression.
+        let attendues: [u64; 4] = if cfg!(target_os = "macos") {
+            [
+                6979914938435424673,
+                11086343432190993356,
+                3994699901524410000,
+                14471395011525650189,
+            ]
         } else {
-            5240878286591737327
+            [
+                6979914938435424673,
+                5240878286591737327,
+                17756321101287233842,
+                14471395011525650189,
+            ]
         };
-        let attendues: [u64; 4] = [6979914938435424673, lisse, 17756321101287233842, 14471395011525650189];
-        for ((m, e), a) in empreintes.iter().zip(attendues) {
-            assert_eq!(*e, a, "modèle {m}");
-        }
+        let ecarts: Vec<String> = empreintes
+            .iter()
+            .zip(attendues)
+            .filter(|((_, e), a)| e != a)
+            .map(|((m, e), a)| format!("modèle {m} : {e} au lieu de {a}"))
+            .collect();
+        assert!(ecarts.is_empty(), "{}", ecarts.join(" ; "));
     }
 
     /// DIAGNOSTIC (sans critère) : plage du logarithme du champ de biais estimé par stack (`BiasFields::log_field_range`, poses d'en-tête, configuration par
