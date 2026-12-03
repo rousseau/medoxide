@@ -3,7 +3,8 @@
 //! Chaque module (mask, recon, register, ...) devient une sous-commande,
 //! sur le modèle `git <sous-commande>` / `cargo <sous-commande>`.
 //! Sous-commandes : `fetalbet`, nommée d'après l'algorithme (Fetal-BET, extraction cérébrale en
-//! IRM fœtale), et `svr` (reconstruction coupe-vers-volume, en développement).
+//! IRM fœtale), `svr` (reconstruction coupe-vers-volume, en développement), et `ulf` (super-résolution IRM ultra-bas
+//! champ, feature `ulf`, activée par défaut).
 
 mod describe;
 
@@ -448,11 +449,109 @@ enum Command {
         #[arg(long, env = "MEDOXIDE_MODEL")]
         model: Option<PathBuf>,
     },
+    /// Super-résolution IRM ultra-bas champ (48 mT) depuis les acquisitions ISMRMRD d'un sujet : étape 1 (B0 et image) de
+    /// chaque plan, recalage des plans, super-résolution à 1 mm (docs/ULF.md)
+    #[cfg(feature = "ulf")]
+    Ulf {
+        /// Dossier des fichiers ISMRMRD `.h5` du sujet : une acquisition normale et une inversée par plan (yz, xy, zx ;
+        /// plan et polarité lus dans les fichiers), rien d'autre
+        input: PathBuf,
+        /// Dossier de sortie : `sr_a1.nii.gz`, `sr_a0.5.nii.gz`, `sr.tsv`, `recalage.h5`, `etape1/<plan>.h5`,
+        /// `provenance.json`
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Par défaut, la machine la plus rapide disponible : CUDA si medx est compilé avec et qu'un GPU NVIDIA est là, sinon
+        /// le GPU sous macOS (Metal), sinon le CPU (très lent : plusieurs heures)
+        #[arg(long, value_enum)]
+        device: Option<DeviceArg>,
+        /// Graine des tirages de l'étape 1
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Itérations PnP-HQS de la super-résolution finale
+        #[arg(long, default_value_t = medoxide_ulf::sr::ReglagesSr::default().hqs.n_iter)]
+        iterations: usize,
+        /// Recalage sans déformation de lecture (s'arrête au recalage fin)
+        #[arg(long)]
+        no_deformation: bool,
+        /// Sans a priori : débruiteur identité
+        #[arg(long)]
+        no_prior: bool,
+        /// Poids de l'a priori DRUNet (vérifiés par SHA-256 ; non distribués)
+        #[arg(long, env = "MEDOXIDE_ULF_A_PRIORI", conflicts_with = "no_prior")]
+        weights: Option<PathBuf>,
+        /// Reprise : dossier des sorties de l'étape 1 (`<plan>.h5`), au lieu de les calculer
+        #[arg(long)]
+        stage1: Option<PathBuf>,
+        /// Reprise : fichier de recalage (HDF5), au lieu de le calculer ; les plans traités sont les siens
+        #[arg(long)]
+        registration: Option<PathBuf>,
+    },
     /// Reconstruction coupe-vers-volume en IRM fœtale (en développement)
     Svr {
         #[command(subcommand)]
         action: SvrAction,
     },
+}
+
+/// `medx ulf` : charge l'a priori, puis lance `medoxide_ulf::chaine::executer`.
+#[cfg(feature = "ulf")]
+fn ulf(
+    entree: &std::path::Path,
+    sortie: &std::path::Path,
+    options: &medoxide_ulf::chaine::OptionsChaine,
+    poids: Option<&std::path::Path>,
+    sans_a_priori: bool,
+    device: Option<DeviceArg>,
+) -> ExitCode {
+    use medoxide_bounti::segmentation::Calcul;
+    use medoxide_ulf::chaine::{executer, APriori, Lancement};
+    let calcul = match calcul_des_reseaux(device) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("medx ulf : {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let appareil = calcul.appareil();
+    let a_priori = match (sans_a_priori, poids) {
+        (true, _) => None,
+        (false, Some(p)) => match APriori::charger(p, &appareil) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!("medx ulf : a priori : {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        (false, None) => {
+            eprintln!("medx ulf : poids de l'a priori absents (--weights ou MEDOXIDE_ULF_A_PRIORI), ou --no-prior");
+            return ExitCode::FAILURE;
+        }
+    };
+    let lancement = Lancement {
+        outil: "medx ulf".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        commit: option_env!("MEDX_COMMIT").map(String::from),
+        ligne_de_commande: std::env::args().collect(),
+        dispositif: match calcul {
+            Calcul::Cuda => "cuda",
+            Calcul::Gpu => "wgpu",
+            Calcul::Cpu => "cpu",
+        }
+        .into(),
+    };
+    eprintln!("calculs : {}", lancement.dispositif);
+    match executer(entree, sortie, options, a_priori.as_ref(), &appareil, &lancement, |l| {
+        println!("{l}")
+    }) {
+        Ok(b) => {
+            println!("Sorties écrites dans {sortie:?} en {:.0} s", b.secondes_totales);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("medx ulf : {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Où `medx svr recon` écrit ses résultats.
@@ -913,6 +1012,29 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        #[cfg(feature = "ulf")]
+        Command::Ulf {
+            input,
+            output,
+            device,
+            seed,
+            iterations,
+            no_deformation,
+            no_prior,
+            weights,
+            stage1,
+            registration,
+        } => {
+            let mut options = medoxide_ulf::chaine::OptionsChaine {
+                graine: seed,
+                deformation: !no_deformation,
+                etape1: stage1,
+                recalage: registration,
+                ..Default::default()
+            };
+            options.sr.hqs.n_iter = iterations;
+            ulf(&input, &output, &options, weights.as_deref(), no_prior, device)
+        }
         Command::Svr {
             action:
                 SvrAction::Qc {

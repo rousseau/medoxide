@@ -5,9 +5,11 @@
 //! interpolation séparables ([`separable`]), pondération de l'attache ([`poids`]),
 //! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
 //! modèle multi-plans et gradient conjugué ([`multiplan`]), DRUNet ([`drunet`]), PnP-HQS ([`hqs`]), modèle de bruit
-//! ([`bruit`]), chaîne complète ([`sr`]).
+//! ([`bruit`]), chaîne de la SR ([`sr`]). Chaîne complète d'un sujet, des fichiers ISMRMRD aux sorties écrites
+//! (S1.1, `medx ulf`) : [`chaine`].
 
 pub mod bruit;
+pub mod chaine;
 pub mod cpr;
 pub mod drunet;
 pub mod entrees;
