@@ -1636,6 +1636,105 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 - **Quoi (méthode)** : le test « défaut identique au bit près » (empreinte SHA-256 des poses et du volume) est écrit et commité **avant** le code, sur `main` ; la factorisation du coupe-coupe en `s2s_chain` doit le laisser passer tel quel. Limite écrite : la pose consensus est exactement équivariante à un mouvement rigide du lancement de référence, mais changer de lancement de référence ne la laisse pas exactement identique (deux ajustements de Kabsch par moindres carrés ne se composent pas exactement) ; cet écart n'est pas mesuré.
 - **Où** : `crates/medoxide-svr/src/consensus.rs`, `crates/medoxide-svr/src/pipeline.rs` (`s2s_chain`, `s2s_motion`, `check_consensus`), `crates/medoxide-svr/src/recon.rs` (`the_default_slice_to_slice_output_is_bit_identical`, `the_seed_consensus_is_exact_aligned_and_equivariant`, `the_pipeline_runs_and_fuses_the_seed_consensus`).
 
+## 2026-11-20 — Lire du HDF5 et du XML : types composés par nom, arbre emprunté, égalité au bit près
+
+- **Quoi (concept)** : `roxmltree::Document<'a>` est un arbre XML **emprunté** au texte : ses nœuds pointent dans la
+  chaîne d'origine au lieu de la copier, et la durée de vie `'a` garantit que le texte vit plus longtemps que l'arbre.
+  `Entete::depuis_xml` en tire des valeurs possédées (`String`, nombres) avant de rendre la main : la structure rendue ne
+  dépend plus du texte. La fermeture appelée sur place `(|| Some([...?, ...?]))()` permet d'utiliser `?` sur des `Option`
+  au milieu d'une fonction qui rend un `Result`.
+- **Quoi (concept)** : un type composé HDF5 (l'équivalent d'une `struct` C) se lit dans une `struct` Rust annotée
+  `#[derive(H5Type)]` et `#[repr(C)]` (disposition mémoire de C, sinon Rust réordonne les champs). HDF5 convertit
+  **par nom de champ** : on ne déclare que les champs utiles (`flags`, `idx.kspace_encode_step_1`…) de l'en-tête
+  ISMRMRD qui en compte une trentaine, structure imbriquée comprise. `VarLenArray<f32>` lit un tableau de longueur
+  variable (les échantillons d'une lecture). La feature `static` de `hdf5-metno` compile la bibliothèque C HDF5 depuis
+  ses sources dans un script de construction (`build.rs`, via cmake) : rien à installer sur la machine, sauf cmake.
+- **Quoi (méthode)** : le lecteur est comparé au code Python de référence par l'**empreinte SHA-256** des octets du
+  k-space (complex64, ordre C, comme `ndarray.tobytes()`) : égalité au bit près sur 17 fichiers réels (11 de fmi, 6 de
+  Spinloop), sans copier de données dans le dépôt public. Pour Spinloop, l'égalité au bit près tient parce que la
+  moyenne des lignes répétées est faite comme en Python : somme en `f64` dans l'ordre du fichier, division, puis
+  conversion en `f32`. Deux mutations (train d'équilibre non ignoré, somme au lieu de la moyenne) font échouer le test
+  synthétique.
+- **Où** : `crates/medoxide-ismrmrd/src/{lib.rs,entete.rs}`, `crates/medoxide-ismrmrd/tests/`,
+  `scripts/ecrire_fixtures_ismrmrd.py`, `scripts/empreintes_ismrmrd.py`, `docs/ULF.md`.
+
+## 2026-11-20 — Un code générique en précision, et un test qui ne voit pas tout
+
+- **Quoi (concept)** : `ModeleCpr<T: Reel>` est écrit une fois pour `f32` et `f64`. `Reel` est un trait qui ne fait que
+  regrouper ce dont le code a besoin (`FftNum` de rustfft ; `Float` et `FloatConst` de `num_traits`, pour `sqrt`,
+  `sin_cos`, `TAU`), avec une implémentation pour tout type qui les a déjà (`impl<T: ...> Reel for T {}`). Le
+  compilateur produit une version par type utilisé (monomorphisation) : aucun coût à l'exécution. Le `f64` sert à la
+  parité avec la référence, le `f32` est la précision des GPU (wgpu, Metal).
+- **Quoi (méthode)** : la FFT 3D se factorise (lecture × phases) ; comme on ne garde qu'une ligne de la FFT de lecture,
+  une seule ligne de sa matrice sert, et le modèle coûte une FFT 2D par échantillon de lecture au lieu d'une FFT 3D.
+  Les sommes sont faites dans un ordre fixe (parallélisme sur des sorties indépendantes) : le résultat ne dépend pas du
+  nombre de fils.
+- **Quoi (méthode, tests)** : un test du produit scalaire vérifie que deux opérateurs sont adjoints l'un de l'autre, pas
+  qu'ils sont les bons. Changer le signe de la ligne de la FFT de lecture donne une autre paire d'opérateurs, adjoints
+  et unitaires : ces tests passent, seule la parité avec fmi échoue. Il faut les deux.
+- **Où** : `crates/medoxide-ulf/src/cpr.rs`, `crates/medoxide-ulf/tests/parite.rs`, `scripts/cas_cpr.py`, `docs/ULF.md`.
+
+## 2026-11-22 — Reproduire PyTorch au bit près, et les sommes en `f32`
+
+- **Quoi (concept)** : une grille de hachage multi-résolution (Instant-NGP) range des vecteurs de caractéristiques aux
+  sommets de grilles de plus en plus fines ; un point lit les 8 sommets de sa cellule à chaque niveau, interpolés en
+  trilinéaire, puis un petit MLP les combine. Quand la grille fine a trop de sommets, l'indice du sommet est haché
+  (produits par des nombres premiers, XOR, modulo la taille de la table). Ici les points sont toujours les mêmes (les
+  voxels) : indices et poids se calculent une fois, sur CPU, en entiers 64 bits et en `f64`.
+- **Quoi (méthode)** : pour retrouver les mêmes indices que PyTorch, il faut les mêmes coordonnées au bit près ; or
+  `torch.linspace` calcule chaque valeur en une multiplication-addition fusionnée (`f64::mul_add` en Rust), sur CPU
+  comme sur CUDA. Pour trouver la formule, on a comparé plusieurs candidates à PyTorch sur 298 tailles.
+- **Quoi (méthode, précision)** : en `f32`, une somme séquentielle de n termes accumule une erreur en n · ε. Au retour
+  d'une diffusion (un scalaire ajouté à 595 125 voxels), Burn somme le gradient ainsi, sur CPU comme sur GPU ; une
+  diffusion en deux étapes (1 → blocs → points) le ramène à deux sommes courtes. Le seuil d'un test `f32` doit tenir
+  compte du conditionnement κ = Σ|termes| / |somme| : on mesure ce que fait PyTorch `f32` sur le même cas, et l'on se
+  compare à lui.
+- **Quoi (outil)** : en Burn 0.22, le type flottant se donne à la création de chaque tenseur
+  (`Tensor::from_data(données, (&device, DType::F64))`) ; sans lui, les données sont converties dans le type par défaut
+  du device (`f32`). Au retour, `burn-autodiff` 0.22.1 calcule l'inverse d'un diviseur scalaire en `f32` : multiplier
+  par l'inverse plutôt que diviser.
+- **Où** : `crates/medoxide-ulf/src/inr.rs`, `crates/medoxide-ulf/tests/inr.rs`, `scripts/cas_inr.py`, `docs/ULF.md`.
+
 ---
 
 *(à compléter à la prochaine étape)*
+
+## 2026-11-30 — `scatter` pour l'adjoint d'une interpolation, et une référence moins reproductible que son seuil
+
+- **Quoi.** L'adjoint d'une interpolation trilinéaire (`reechantillonnage.rs`) : le direct lit huit voisins par `gather`
+  et les pondère ; l'adjoint redistribue chaque valeur sur les mêmes huit voisins par `scatter(0, indices, valeurs,
+  IndexingUpdateOp::Add)`. Plusieurs points natifs tombent sur le même voisin : les additions se font dans un ordre
+  quelconque sur GPU (résultat non déterministe au dernier bit, comme l'adjoint de `grid_sample` dans PyTorch).
+- **Mesurer une durée sur GPU.** Burn évalue paresseusement : lire un seul élément de la sortie peut ne pas forcer tout
+  le calcul. Dans `tests/sr_cas.rs`, on lit la somme de la sortie.
+- **Un seuil plus fin que la référence.** R_p s'écartait de fmi de 2e-5 pour un seuil de 1e-5. Avant de toucher au code,
+  refaire le calcul de fmi autrement (PyTorch sur CPU, coordonnées en `f32` puis en `f64`) a montré que la référence
+  elle-même ne se reproduit pas à mieux que 1,7e-5 entre CPU et CUDA sur un vecteur de bruit blanc, et que Rust est
+  exactement le calcul de fmi en coordonnées `f64`. Le seuil se règle sur la dispersion de la référence, pas l'inverse.
+
+## 2026-11-30 — Une opération séparable comme produit matriciel le long d'un axe
+
+- **Quoi.** `separable::le_long` applique une matrice (L, N) à l'axe a d'un volume : `swap_dims(a, 2)` amène l'axe en
+  dernier, `reshape` aplatit les deux autres, `matmul` par la transposée, puis on remet l'axe en place. Le flou gaussien
+  à bords nuls (matrice de Toeplitz tronquée), l'interpolation linéaire (deux coefficients par ligne), la TF centrée
+  (DFT centrée) et le zéro-remplissage (DFT restreinte transposée conjuguée) sont tous des matrices de ce genre.
+- **Pourquoi.** Pas de convolution 3D ni de FFT à écrire : trois produits matriciels par volume, sur n'importe quel
+  dispositif, et un test facile contre une boucle naïve.
+- **Où.** `separable.rs`, `poids.rs`, `initialisation.rs`, `sensibilites.rs`.
+
+## 2026-11-30 — Un réseau écrit à la main en Burn et des poids PyTorch renommés
+
+- **Quoi.** Le DRUNet (`drunet.rs`) est écrit à la main, sans générateur : chaque brique est une structure
+  `#[derive(Module)]` (`BlocResiduel`, `Descente`, `Montee`, `Drunet`) dont les champs sont des couches de `burn::nn`
+  (`Conv2d`, `ConvTranspose2d`) ou des `Vec` de briques. Le dérivé `Module` donne à chaque tenseur de poids un chemin
+  fait des noms de champs et des indices des `Vec` (`bas1.blocs.2.conv1.weight`).
+- **Charger des poids de PyTorch.** `burn-store` lit un `state_dict` (fichier PyTorch ou safetensors) et range chaque
+  tenseur à son chemin ; `with_key_remapping(regex, remplacement)` traduit les noms de deepinv (`m_down1.2.res.0.weight`)
+  en chemins du module. Une expression rationnelle ne fait pas d'arithmétique : les blocs montants, aux indices 1 à 4
+  dans PyTorch et 0 à 3 dans le `Vec`, ont une règle par indice. Le résultat du chargement (`ApplyResult`) liste les
+  tenseurs manquants et inutilisés : on exige les deux listes vides. Convolutions : même disposition des poids que
+  PyTorch, aucune transposition.
+- **Piège.** Le lecteur PyTorch de `burn-store` 0.22 (crate `zip` 9) refuse les archives écrites par un PyTorch
+  récent ; un script (`scripts/drunet_poids.py`) convertit une fois en safetensors, de façon déterministe (même
+  empreinte à chaque conversion), et c'est l'empreinte du fichier converti que le code vérifie.
+- **Où.** `crates/medoxide-ulf/src/drunet.rs`, `tests/drunet.rs`, `tests/sr_cas.rs` (`g4_drunet_comme_deepinv`).
