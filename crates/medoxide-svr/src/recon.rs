@@ -5318,22 +5318,39 @@ mod tests {
         // mesurée sur le code d'avant le consensus (medoxide@4a61691) puis retrouvée identique après. Sur la PGX, la
         // garde du biais écarte la correction (même empreinte avec et sans) ; sur les deux autres, elle l'applique.
         // `std::env::consts::{OS, ARCH}` disent pour quelle plateforme le test a été compilé.
-        let attendues = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("linux", "aarch64") => (
+        // Sur une même plateforme, les octets dépendent encore du processeur (instructions choisies à l'exécution par
+        // les bibliothèques de calcul) : la RTX 2080 Ti et les machines x86_64 génériques (runner de la CI GitHub,
+        // conteneur cloud) ne rendent pas les mêmes. Chaque empreinte acceptée a été mesurée sur medoxide@4a61691
+        // (avant le consensus) sur la machine nommée, puis retrouvée identique après le consensus.
+        let attendues: &[(&str, &str)] = match (std::env::consts::OS, std::env::consts::ARCH) {
+            // PGX
+            ("linux", "aarch64") => &[(
                 "59ecf1c387cad49289f434326758bda9eea8e8e6cf149e04230a5c7a601e864b",
                 "59ecf1c387cad49289f434326758bda9eea8e8e6cf149e04230a5c7a601e864b",
-            ),
-            ("linux", "x86_64") => (
-                "d2c376b1a852e4927be01b5c0d8a75e3d64847b74aac7791b1bdb59854f24cbf",
-                "2840fbf04482ae187a7f430e9b11cb802a9cc8780467f73a2ef9dfc3efed19bf",
-            ),
-            ("macos", "aarch64") => (
+            )],
+            ("linux", "x86_64") => &[
+                // RTX 2080 Ti
+                (
+                    "d2c376b1a852e4927be01b5c0d8a75e3d64847b74aac7791b1bdb59854f24cbf",
+                    "2840fbf04482ae187a7f430e9b11cb802a9cc8780467f73a2ef9dfc3efed19bf",
+                ),
+                // x86_64 générique : conteneur cloud (4a61691 et après consensus, 3 décembre 2026), runner ubuntu-latest
+                (
+                    "7f2f07ffbe67e12859ad9afa996e96359896c0dbf91ca75ce12869d32d855da0",
+                    "7d5a6b7139a01b74e3a75b70e203a1718ce2916802ae969ce21332d3a969be27",
+                ),
+            ],
+            // Mac
+            ("macos", "aarch64") => &[(
                 "f67683ab2ca345b4c9f5119a8b3b8be9068e6a0fdd8bdad656b26172dfd6a4a0",
                 "120ea97e7ff0a055a036aeef1cd71e40e3f46607befee94aa25abf838258b327",
-            ),
+            )],
             (os, arch) => panic!("pas d'empreinte de référence pour {os} {arch} : la mesurer sur medoxide@4a61691"),
         };
-        assert_eq!((sans.as_str(), avec.as_str()), attendues);
+        assert!(
+            attendues.contains(&(sans.as_str(), avec.as_str())),
+            "empreinte du défaut inconnue pour cette machine : la mesurer sur medoxide@4a61691 ; si elle est identique, l'ajouter"
+        );
     }
 
     /// Un lancement fictif du coupe-coupe : les poses `base` perturbées coupe par coupe (±`degres`, ±`mm`, graine `graine` ; 0 : aucune perturbation), un rapport par coupe qui porte le numéro du lancement
