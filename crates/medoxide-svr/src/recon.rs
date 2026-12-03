@@ -2912,6 +2912,16 @@ mod tests {
             "(b) écart relatif {ecart:.2e} avec la coupe retirée du masque"
         );
 
+        // (d) un stack entier absent (rejeté par l'outil) : même volume que la reconstruction de l'autre stack seul… à la
+        // grille près, qui reste celle des deux stacks ; la reconstruction aboutit et liste toutes ses coupes
+        let mut sans_stack = PosesExternes::vides(&stacks);
+        for k in 0..stacks[0].dim().2 {
+            sans_stack.set(0, k, *vraies.get(0, k));
+        }
+        let un = reconstruct_with_external_poses(&stacks, &sans_stack, &config).unwrap();
+        assert_eq!(un.excluded, (0..stacks[1].dim().2).map(|k| (1, k)).collect::<Vec<_>>());
+        assert!(un.volume.iter().all(|v| v.is_finite()));
+
         let mut a_l_identite = trouee.clone();
         a_l_identite.set(1, 1, Matrix4::identity());
         let faux = reconstruct_with_external_poses(&stacks, &a_l_identite, &config).unwrap();

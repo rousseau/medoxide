@@ -508,9 +508,10 @@ pub fn reconstruct(
 /// 1. grille de [`reconstruction_grid`] (boîte des masques **à l'en-tête**, plus la marge) ;
 /// 2. poses recalées rigidement sur l'en-tête ([`PosesExternes::calees_sur_en_tete`], Kabsch), pour que cette grille
 ///    contienne le cerveau quel que soit le repère de sortie de l'outil ;
-/// 3. coupes absentes du fichier retirées du masque (jamais placées à l'identité) ;
+/// 3. coupes absentes du fichier retirées du masque (jamais placées à l'identité) ; un stack sans aucune coupe présente est
+///    retiré ;
 /// 4. la fin de la chaîne coupe-coupe aux réglages de `config` : champ de biais de chaque stack estimé aux poses et
-///    corrigé (si `s2s_bias_rounds > 0`, avec le garde `s2s_bias_min_reduction`), reconstruction (Tikhonov, ou Huber
+///    corrigé (si `s2s_bias_rounds > 0` et s'il reste deux stacks, avec le garde `s2s_bias_min_reduction`), reconstruction (Tikhonov, ou Huber
 ///    si `edge_kappa > 0`), échelle par coupe (`slice_scale_rounds`), rejet robuste (`robust_rounds`).
 ///
 /// Les réglages du mouvement (`motion`, `s2s_*` hors biais, `s2v_*`) sont sans effet. Le rapport par coupe est vide ;
@@ -540,11 +541,25 @@ pub fn reconstruct_with_external_poses(
             poses.set(s, k, g);
         }
     }
-    let corriges = if config.s2s_bias_rounds > 0 {
+    // un stack sans aucune coupe présente (rejeté en entier par l'outil) ne contribue pas : il est retiré de la suite (le champ
+    // de biais d'un stack sans pixel n'existe pas)
+    let gardes: Vec<usize> = (0..stacks.len())
+        .filter(|&s| utiles[s].brain_mask().is_some_and(|m| m.voxels().iter().any(|&v| v)))
+        .collect();
+    if gardes.is_empty() {
+        return Err(SvrError::ExternalPoses {
+            path: stacks[0].path().to_path_buf(),
+            detail: "aucune coupe à masque n'a de pose".to_string(),
+        });
+    }
+    let utiles: Vec<Stack> = gardes.iter().map(|&s| utiles[s].clone()).collect();
+    let poses_gardees = poses.select(&gardes);
+    // le champ de biais s'estime aux intersections entre stacks : il en faut deux
+    let corriges = if config.s2s_bias_rounds > 0 && utiles.len() >= 2 {
         phase("champ de biais (aux poses externes)", || -> Result<_, SvrError> {
             Ok(correct_stacks(
                 &utiles,
-                &estimate_bias_fields(&utiles, &poses, &BiasConfig::default())?,
+                &estimate_bias_fields(&utiles, &poses_gardees, &BiasConfig::default())?,
                 config.s2s_bias_min_reduction,
             ))
         })?
@@ -552,10 +567,10 @@ pub fn reconstruct_with_external_poses(
         utiles
     };
     let volume = phase("reconstruction du volume", || {
-        reconstruct_with_poses(&grid, &corriges, &poses, config)
+        reconstruct_with_poses(&grid, &corriges, &poses_gardees, config)
     })?;
-    let (utilises, volume) = scale_refinement(&grid, corriges, &poses, volume, config)?;
-    let volume = robust_refinement(&grid, &utilises, &poses, volume, config)?;
+    let (utilises, volume) = scale_refinement(&grid, corriges, &poses_gardees, volume, config)?;
+    let volume = robust_refinement(&grid, &utilises, &poses_gardees, volume, config)?;
     let excluded = (0..stacks.len())
         .flat_map(|s| calees.absentes(s).into_iter().map(move |k| (s, k)))
         .collect();
