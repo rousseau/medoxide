@@ -1846,3 +1846,78 @@ Lecture : le recalage de Rust, parti d'une étape 1 différente de celle de la r
 l'écart est le plus grand sur subB xy, le plan au plus grand mouvement (≈ 12 mm de translation). L'écart aux données
 est du même ordre qu'avec le recalage de fmi, un peu meilleur pour subB. Durées sur la RTX avec le GPU partagé
 (déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) : à reprendre sur une machine libre.
+
+## M1 : profil de bruit en miroir pour inv, conception (2026-12-03, à valider)
+
+fmi a changé l'estimation du profil de bruit le long de la lecture (commit `ae6d2e7`, branche
+`fix/noise-profile-mirror`, pas encore dans `main` de fmi). Le portage suit fmi @ 904827d, qui précède ce changement.
+
+**Pourquoi.** inv est acquise avec la lecture inversée. Le profil du filtre du récepteur y est donc le miroir de celui
+de reg (x ↔ N−1−x). fmi le mesure ainsi :
+
+- corrélation des profils propres de reg et de inv : 0,99 – 1,00 après miroir, contre 0,71 – 0,91 au même indice ;
+- mesure faite en yz et zx, sur les deux sujets.
+
+L'ancienne estimation regroupait reg[x] et inv[x], et appliquait aux deux acquisitions ce profil symétrisé, faux pour
+chacune.
+
+**Référence.** fmi @ 904827d, plus les seules parties de `ae6d2e7` qui touchent la chaîne : `utils_denoise.py` et
+`super_resolution/mo_sr1mm.py`. Le correctif s'applique sans conflit sur 904827d (vérifié). Les cas de test sont
+produits par `cas_sr.sh`, avec une option qui applique le correctif à l'extraction de fmi.
+
+### Ce qui change dans medoxide-ulf
+
+Inventaire, fait sur 904827d plus le correctif :
+
+1. **`bruit::profil_bruit`** : regroupe reg[x] et inv[N−1−x]. L'image et le fond de inv sont retournés le long de la
+   lecture. Le profil est rendu dans l'orientation de reg.
+2. **`ModeleBruit::profil_de(acq)`** : `reg` (tel quel), `inv` (retourné) ou `paire` (moyenne quadratique des deux :
+   √((p² + p̃²)/2), où p̃ est le profil retourné).
+3. **σ dans l'objet** (`sigma_objet`, donc w_p et σ_y) : calculé avec le profil `paire`, comme `estimate_sigma` de fmi.
+   Il change, parce que le masque de l'objet n'est pas symétrique le long de la lecture.
+4. **Profil appliqué aux sensibilités** : un profil par acquisition. Celui de inv est retourné sur la grille BR (115
+   positions), puis interpolé sur la grille 1 mm, comme `Plane.readout_profiles` de fmi. Concerne :
+   - la SR (`MultiPlan.profil` devient une paire) ;
+   - le recalage fin et la déformation, qui reprennent ces sensibilités.
+5. **Code inchangé, valeurs changées**, puisque le profil estimé change :
+   - ρ (`rapport_sigma_hr` : fmi tire le bruit de reg) ;
+   - normes du bruit (écart aux données, `n2` du recalage) : elles ne dépendent que de la somme de p², que le miroir
+     conserve.
+6. **Non touchés** :
+   - l'étape 1, qui ne lit pas le modèle de bruit ;
+   - les simulations de fmi (`--simulate-from`, `utils_sim`…), qui ne sont pas portées.
+
+### Critères (écrits avant le code)
+
+Règle de G6 : max(seuil fixe, 2 × dispersion de fmi entre CPU et CUDA).
+
+1. **Modèle de bruit**, deux sujets, trois plans, contre fmi corrigé :
+   - profil ≤ 1e-6 ;
+   - σ_p, w_p et σ_y ≤ 1e-6 ;
+   - ρ comme au critère 1 de G5.
+2. **Sensibilités** :
+   - initiales, avec les profils reg et inv : ≤ 1e-5 (G3.0) ;
+   - mises à jour : ≤ 1e-4 (G3.1 amendé) ;
+   - état de départ des cas de G4 : ≤ 1e-5 (critère 2 de G5).
+3. **Recalage fin et déformation** : perte au départ ≤ 1e-5 et gradient au départ ≤ 1e-4, comme G6.3 et G6.4 amendés,
+   sur des cas refaits avec fmi corrigé.
+4. **Synthétique**, tests sans données :
+   - un profil asymétrique tiré pour reg et retourné pour inv est retrouvé (corrélation > 0,99, comme le contrôle
+     synthétique de `check_noise_profile.py` de fmi) ;
+   - `profil_de` contre une version naïve ;
+   - un profil symétrique donne le même résultat qu'avant le changement.
+5. **Chaîne**, rapportée sans seuil. `ulf_sr` (étape 1 de G5.3, recalage de fmi) est comparé :
+   - à la même chaîne sans le miroir (G5.3) : effet du changement sur le volume et sur les écarts aux données par plan ;
+   - à `p1_etape2.py` de fmi corrigé, nourri par la même étape 1 : critère de G4.4 amendé, si une exécution de fmi
+     par sujet sur la RTX (≈ 1 h) est retenue.
+6. **Plates-formes** : tests verts sur la CI (Linux x86_64, macOS) ; critères 1 à 3 sur la RTX (CUDA) et sur Metal.
+
+### Décisions à prendre
+
+- **Option ou remplacement.** Proposition : le miroir remplace l'ancienne estimation, sans option, comme dans fmi.
+  Alternative : une option `--profil-commun` pour retrouver les sorties d'avant ; G5.3 et G6.5 resteraient alors
+  reproductibles sans revenir à un ancien commit.
+- **Référence de la chaîne (critère 5).** Comparer à fmi corrigé demande d'exécuter fmi, environ 1 h par sujet sur la
+  RTX. Sans cette exécution, seul l'effet du miroir est rapporté (Rust contre Rust).
+- **Moment de la fusion.** S1.1 (`ulf/medx-ulf`, en cours dans une autre session) touche `sr.rs` et `ulf_sr`. M1 sera
+  rebasé sur S1.1 si S1.1 est fusionné avant.
