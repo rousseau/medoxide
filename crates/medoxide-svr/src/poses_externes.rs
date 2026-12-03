@@ -1624,6 +1624,25 @@ mod tests {
                 continue;
             };
             let volume = crate::Volume::from_stack(&Stack::read(&cas.volume).unwrap());
+            // SVRTK : coupes « gardées » (seuil écrit avant le calcul, ROADMAP F5.2.1) : poids moyen du rejet robuste
+            // (`weightsN`) sur les pixels non nuls de `sliceN` au moins 0,5 ; score descriptif, sans valeur de critère
+            let mut gardees = std::collections::HashSet::new();
+            if cas.format == FormatPoses::Svrtk {
+                for (i, &(s, k)) in numerotation_svrtk(&cas.dossier, &stacks).unwrap().iter().enumerate() {
+                    let coupe = medoxide_core::read_volume(&cas.dossier.join(format!("slice{i}.nii.gz"))).unwrap();
+                    let poids = medoxide_core::read_volume(&cas.dossier.join(format!("weights{i}.nii.gz"))).unwrap();
+                    let w: Vec<f32> = coupe
+                        .iter()
+                        .zip(poids.iter())
+                        .filter(|(c, _)| **c != 0.0)
+                        .map(|(_, p)| *p)
+                        .collect();
+                    if !w.is_empty() && w.iter().sum::<f32>() / w.len() as f32 >= 0.5 {
+                        gardees.insert((s, k));
+                    }
+                }
+            }
+            let (mut gardees_mesurables, mut gardees_gagnees) = (0, 0);
             let (mut mesurables, mut contre_i, mut contre_inv, mut les_deux) = (0, 0, 0, 0);
             for (s, stack) in stacks.iter().enumerate() {
                 let masque = stack.brain_mask().unwrap().voxels();
@@ -1653,6 +1672,10 @@ mod tests {
                     contre_i += usize::from(sm > si);
                     contre_inv += usize::from(sm > sinv);
                     les_deux += usize::from(sm > si && sm > sinv);
+                    if gardees.contains(&(s, k)) {
+                        gardees_mesurables += 1;
+                        gardees_gagnees += usize::from(sm > si && sm > sinv);
+                    }
                 }
             }
             let part = |n: usize| 100.0 * n as f64 / mesurables.max(1) as f64;
@@ -1664,6 +1687,13 @@ mod tests {
                 part(contre_inv),
                 part(les_deux)
             );
+            if cas.format == FormatPoses::Svrtk {
+                println!(
+                    "{} SVRTK, coupes gardées (poids ≥ 0,5, descriptif) : {gardees_mesurables} coupes, M meilleure que les deux {:.0} %",
+                    cas.sujet,
+                    100.0 * gardees_gagnees as f64 / gardees_mesurables.max(1) as f64
+                );
+            }
             if part(les_deux) < 90.0 {
                 echecs.push(format!("{} {} : {:.0} %", cas.sujet, cas.outil, part(les_deux)));
             }
