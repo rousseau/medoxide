@@ -3,7 +3,10 @@
 # déformation) sur une machine CUDA, chronométrée ; comparée à G6.5 par scripts/compare_s11.py ensuite.
 #
 #   lance rtx oxide/medoxide -b ulf/medx-ulf --vers garage:dev-fridge-magnet-imaging/calculs --nom s11-c -- \
-#       'MEDOXIDE_ULF_S11=<sujet> bash scripts/s11_c.sh'
+#       'MEDOXIDE_ULF_S11=<sujet> [ETAPE1=<dossier>] bash scripts/s11_c.sh'
+#
+# ETAPE1 : reprise depuis l'étape 1 d'une exécution précédente (`--stage1`), dans un nouveau processus. Sur la RTX
+# (11 Go), l'étape 1 puis le recalage dans un même processus manquent de mémoire (docs/ULF.md, S1.1).
 set -euo pipefail
 S=$PWD
 SUJ=${MEDOXIDE_ULF_S11:?MEDOXIDE_ULF_S11 non défini}
@@ -29,7 +32,9 @@ done; done
 O=$SORTIE/$SUJ
 mkdir -p "$O"
 echo "== C : medx ulf de bout en bout ($(date -u +%FT%TZ), $(hostname))"
-/usr/bin/time -v "$X/medx" ulf "$I" -o "$O/C" --no-deformation --device cuda > "$O/C.journal" 2> "$O/C.temps" \
+REPRISE=()
+[ -n "${ETAPE1:-}" ] && REPRISE=(--stage1 "$ETAPE1")
+/usr/bin/time -v "$X/medx" ulf "$I" -o "$O/C" --no-deformation --device cuda "${REPRISE[@]}" > "$O/C.journal" 2> "$O/C.temps" \
   || echo "ÉCHEC C"
 echo "== fin ($(date -u +%FT%TZ))"
 rm -rf "$TRAVAIL"
