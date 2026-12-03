@@ -742,6 +742,10 @@ impl EdgeWeights {
 mod tests {
     use super::*;
     use crate::align::AlignmentReport;
+    use crate::mouvement::{
+        instants_entrelaces, mouvement_rigide, mouvement_vrai, poses_aleatoires, poses_lisses, poses_par_stack_reel,
+        Alea,
+    };
     use nalgebra::{Rotation3, Vector4};
     use nifti::{writer::WriterOptions, NiftiHeader};
     use std::path::{Path, PathBuf};
@@ -1336,16 +1340,6 @@ mod tests {
     use nalgebra::{DMatrix, DVector};
 
     /// Générateur pseudo-aléatoire (xorshift64) déterministe, valeurs dans [0, 1[.
-    struct Alea(u64);
-    impl Alea {
-        fn suivant(&mut self) -> f64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            (self.0 >> 11) as f64 / (1u64 << 53) as f64
-        }
-    }
-
     /// Deux petits stacks (axial et coronal, 6 × 6 × 2 pixels de 3 mm, épaisseur 4 mm, obliques), intensités et masques (≈ 70 %)
     /// aléatoires, et leur grille de 5 mm avec une marge de 12 mm, assez large pour que des voxels soient **hors du domaine** (sans quoi les vérifications
     /// « hors du domaine » seraient vides) : un problème assez petit pour construire sa matrice dense.
@@ -1453,34 +1447,6 @@ mod tests {
     #[test]
     fn objective_with_poses_matches_dense_linear_algebra() {
         verifier_objectif_dense(true);
-    }
-
-    /// Mouvement rigide `M = T(c + t) · R(ω) · T(−c)` : rotation du vecteur `omega` (rad) autour du point `c`, puis translation `t`.
-    fn mouvement_rigide(omega: &Vector3<f64>, t: &Vector3<f64>, c: &Vector3<f64>) -> Matrix4<f64> {
-        let r = Rotation3::from_scaled_axis(*omega);
-        let mut m = Matrix4::identity();
-        m.fixed_view_mut::<3, 3>(0, 0).copy_from(r.matrix());
-        m.fixed_view_mut::<3, 1>(0, 3).copy_from(&(c + t - r * c));
-        m
-    }
-
-    /// Poses aléatoires par coupe (autour du centre de la coupe) : rotation et translation tirées uniformément dans ± `degres` et ± `mm`.
-    fn poses_aleatoires(stacks: &[Stack], degres: f64, mm: f64, graine: u64) -> SlicePoses {
-        let mut alea = Alea(graine);
-        let mut poses = SlicePoses::identity(stacks);
-        let mut tire = |a: f64| (alea.suivant() * 2.0 - 1.0) * a;
-        for (si, stack) in stacks.iter().enumerate() {
-            for coupe in stack.slices() {
-                let omega = Vector3::new(tire(degres), tire(degres), tire(degres)).map(f64::to_radians);
-                let t = Vector3::new(tire(mm), tire(mm), tire(mm));
-                poses.set(
-                    si,
-                    coupe.index(),
-                    mouvement_rigide(&omega, &t, &coupe.geometric_center()),
-                );
-            }
-        }
-        poses
     }
 
     fn verifier_objectif_dense(avec_poses: bool) {
@@ -4769,13 +4735,6 @@ mod tests {
         );
     }
 
-    /// Instants d'acquisition d'un stack entrelacé de `n` coupes : les coupes paires d'abord (0, 2, 4, …), puis les impaires.
-    fn instants_entrelaces(n: usize) -> Vec<f64> {
-        (0..n)
-            .map(|j| if j % 2 == 0 { j / 2 } else { n.div_ceil(2) + j / 2 } as f64)
-            .collect()
-    }
-
     /// Voisines temporelles branchées dans les deux a priori (F3.2) : pour une coupe paire intérieure d'un stack entrelacé, dont les voisines dans le temps sont k − 2 et k + 2 (translatées de (2, 0, 0) et (0, 4, 0)) tandis que k − 1 et k + 1 portent une autre pose (0, 0, 9), (a) coupe-volume (`align::prior_temporel`) : la cible est le décalage moyen (1, 2, 0) avec les instants, et celui de k ± 1 (0, 0, 9) sans instants ; (b) coupe-coupe (`s2s::temporal_prior_inputs`) : même contraste ; (c) pour des instants séquentiels, croissants ou décroissants, les cibles des deux a priori sont IDENTIQUES (même vecteur, bit à bit) à celles obtenues sans instants, sur toutes les coupes.
     #[test]
     fn the_temporal_priors_follow_the_acquisition_order() {
@@ -6756,57 +6715,117 @@ mod tests {
             .collect()
     }
 
-    /// Les coupes d'un stack dans l'ordre d'acquisition : celui des instants `SliceTiming` s'ils sont attachés au stack, sinon l'ordre des indices (le tri est stable : sans instants, rien ne change).
-    fn coupes_dans_l_ordre(stack: &Stack) -> Vec<crate::Slice<'_>> {
-        let mut coupes: Vec<_> = stack.slices().collect();
-        if let Some(instants) = stack.slice_times() {
-            coupes.sort_by(|a, b| instants[a.index()].total_cmp(&instants[b.index()]));
-        }
-        coupes
+    /// Niveau du banc stratifié par mal-posé (F4.0.7, section du ROADMAP validée le 2026-11-17) : nombre de stacks conservés et artefacts injectés dans les coupes (mouvement vrai identique entre niveaux).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum NiveauMalPose {
+        Good,
+        Med,
+        Bad,
+        Single,
     }
 
-    /// Mouvement par coupe À SAUTS le long de chaque stack : comme [`poses_lisses`] (marche autorégressive de coefficient `rho`, bornée à ± amplitude), mais à chaque coupe, avec la probabilité `proba`, chaque paramètre est retiré uniformément dans ± amplitude (un saut qui persiste ensuite).
-    fn poses_a_sauts(stacks: &[Stack], degres: f64, mm: f64, graine: u64, rho: f64, proba: f64) -> SlicePoses {
-        let mut alea = Alea(graine);
-        let mut poses = SlicePoses::identity(stacks);
-        for (si, stack) in stacks.iter().enumerate() {
-            let mut x = [0.0_f64; 6];
-            for coupe in coupes_dans_l_ordre(stack) {
-                let saut = alea.suivant() < proba;
-                for (p, v) in x.iter_mut().enumerate() {
-                    let amplitude = if p < 3 { degres } else { mm };
-                    let (u, w) = (alea.suivant().max(1e-12), alea.suivant());
-                    let gauss = (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * w).cos();
-                    *v = if saut {
-                        (alea.suivant() * 2.0 - 1.0) * amplitude
-                    } else {
-                        (rho * *v + (1.0 - rho * rho).sqrt() * amplitude / 3.0_f64.sqrt() * gauss)
-                            .clamp(-amplitude, amplitude)
-                    };
-                }
-                let omega = Vector3::new(x[0], x[1], x[2]).map(f64::to_radians);
-                poses.set(
-                    si,
-                    coupe.index(),
-                    mouvement_rigide(&omega, &Vector3::new(x[3], x[4], x[5]), &coupe.geometric_center()),
-                );
+    /// Facteur du creux de signal (la coupe est multipliée par lui) et écart type du flou dans le plan (pixels) : valeurs figées par F4.0.7.
+    const FACTEUR_CREUX: f32 = 0.3;
+    const SIGMA_FLOU_PLAN: f64 = 1.5;
+
+    impl NiveauMalPose {
+        /// `good`, `med`, `bad` ou `single` (sans casse) ; `None` sinon.
+        fn depuis_nom(nom: &str) -> Option<Self> {
+            match nom.to_ascii_lowercase().as_str() {
+                "good" => Some(Self::Good),
+                "med" => Some(Self::Med),
+                "bad" => Some(Self::Bad),
+                "single" => Some(Self::Single),
+                _ => None,
             }
         }
-        poses
+
+        fn nom(self) -> &'static str {
+            match self {
+                Self::Good => "good",
+                Self::Med => "med",
+                Self::Bad => "bad",
+                Self::Single => "single",
+            }
+        }
+
+        /// Indices des stacks conservés (axial 0, coronal 1, sagittal 2) : toujours un préfixe, pour que les coupes et le bruit des stacks conservés soient ceux du niveau Good. Bad : axial et coronal ; Single : axial.
+        fn stacks(self) -> &'static [usize] {
+            match self {
+                Self::Good | Self::Med => &[0, 1, 2],
+                Self::Bad => &[0, 1],
+                Self::Single => &[0],
+            }
+        }
+
+        /// Fractions de coupes (creux de signal, manquantes, floues), tirées indépendamment sans remise.
+        fn fractions(self) -> (f64, f64, f64) {
+            match self {
+                Self::Good | Self::Single => (0.0, 0.0, 0.0),
+                Self::Med => (0.1, 0.1, 0.0),
+                Self::Bad => (0.3, 0.3, 0.1),
+            }
+        }
     }
 
-    /// Mouvement vrai d'un banc d'essai selon son modèle : `independante`, `lisse` (marche autorégressive, ρ = 0,9), `sauts` (lisse avec sauts de probabilité 0,08 par coupe) ou `stack` (un décalage rigide par stack).
-    fn mouvement_vrai(stacks: &[Stack], modele: &str, amplitude: f64, graine: u64) -> SlicePoses {
-        match modele {
-            "lisse" => poses_lisses(stacks, amplitude, amplitude, graine, 0.9),
-            "sauts" => poses_a_sauts(stacks, amplitude, amplitude, graine, 0.9, 0.08),
-            "stack" => poses_par_stack_reel(stacks, amplitude, amplitude, graine),
-            _ => poses_aleatoires(stacks, amplitude, amplitude, graine),
+    /// `round(fraction · n)` indices de `0..n`, tirés sans remise (mélange de Fisher-Yates), dans l'ordre croissant.
+    fn tirer_coupes_sans_remise(n: usize, fraction: f64, alea: &mut Alea) -> Vec<usize> {
+        let mut indices: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            let j = ((alea.suivant() * (i + 1) as f64) as usize).min(i);
+            indices.swap(i, j);
+        }
+        let mut choisies: Vec<usize> = indices
+            .into_iter()
+            .take((fraction * n as f64).round() as usize)
+            .collect();
+        choisies.sort_unstable();
+        choisies
+    }
+
+    /// Injecte dans un stack simulé (`data`, `masque`, coupes selon l'axe 2) les artefacts du niveau : creux de signal (coupe × [`FACTEUR_CREUX`]), flou dans le plan
+    /// (gaussienne de [`SIGMA_FLOU_PLAN`] pixels, dans le masque de la coupe), puis coupes manquantes (masque vidé). Les trois tirages sont indépendants, sans remise, de graine
+    /// `graine_artefacts` et du numéro de stack `n_stack` (les mêmes coupes pour un même niveau, une même graine et un même stack, quels que soient les autres stacks).
+    fn injecter_artefacts(
+        data: &mut Array3<f32>,
+        masque: &mut Array3<u8>,
+        niveau: NiveauMalPose,
+        graine_artefacts: u64,
+        n_stack: usize,
+    ) {
+        let (creux, manquantes, floues) = niveau.fractions();
+        let nb = data.dim().2;
+        let mut alea = Alea(
+            graine_artefacts.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (n_stack as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407)
+                | 1,
+        );
+        for _ in 0..8 {
+            alea.suivant();
+        }
+        let (c, m, f) = (
+            tirer_coupes_sans_remise(nb, creux, &mut alea),
+            tirer_coupes_sans_remise(nb, manquantes, &mut alea),
+            tirer_coupes_sans_remise(nb, floues, &mut alea),
+        );
+        for k in f {
+            let coupe = data.index_axis(Axis(2), k).to_owned();
+            let zone = masque.index_axis(Axis(2), k).mapv(|v| v > 0);
+            let floue = crate::s2s::blur_slice_in_mask(coupe.view(), zone.view(), SIGMA_FLOU_PLAN);
+            data.index_axis_mut(Axis(2), k).assign(&floue);
+        }
+        for k in c {
+            data.index_axis_mut(Axis(2), k).mapv_inplace(|v| v * FACTEUR_CREUX);
+        }
+        for k in m {
+            masque.index_axis_mut(Axis(2), k).fill(0);
         }
     }
 
     /// **Stacks semi-synthétiques à contenu réel** : simule, depuis un volume RÉEL reconstruit, les coupes des stacks `modeles` (géométrie, résolution et épaisseur des vrais stacks) avec le mouvement vrai `vraies`, avec un bruit gaussien de `bruit_pct` % de l'intensité moyenne et, si `biais_pct > 0`, un champ de biais multiplicatif lisse
     /// par stack fixe dans le repère du scanner (4 ondes planes de 100 à 200 mm, plus un gain global, comme `make_pyrecon_benchmark.py`). Le masque d'un pixel : couvert et d'intensité > 3 % du maximum. La vérité est exacte (`vraies`) et le contenu est celui d'images réelles.
+    /// `artefacts = Some((niveau, graine))` injecte ensuite les artefacts du niveau (F4.0.7, [`injecter_artefacts`]) ; `None` : aucun, sortie identique à l'historique.
+    #[allow(clippy::too_many_arguments)]
     fn simuler_reel(
         t: &Temp,
         volume: &Volume,
@@ -6815,6 +6834,7 @@ mod tests {
         bruit_pct: f64,
         biais_pct: f64,
         graine: u64,
+        artefacts: Option<(NiveauMalPose, u64)>,
     ) -> Vec<Stack> {
         let maximum = volume.data().iter().cloned().fold(0.0_f32, f32::max);
         let moyenne = {
@@ -6869,6 +6889,9 @@ mod tests {
                             ((f64::from(v) * champ(&nominale)) + bruit_pct / 100.0 * moyenne * gauss()) as f32;
                         masque[[i, j, coupe.index()]] = u8::from(sim.coverage[[i, j]] >= 0.99 && v > 0.03 * maximum);
                     }
+                }
+                if let Some((niveau, graine_artefacts)) = artefacts {
+                    injecter_artefacts(&mut data, &mut masque, niveau, graine_artefacts, n);
                 }
                 let e = modele.spacing();
                 stack_avec_masque(
@@ -6945,10 +6968,35 @@ mod tests {
         let detail = std::env::var("MEDOXIDE_DETAIL").is_ok_and(|v| v == "1");
         let device = burn::tensor::Device::flex().autodiff();
         let t = Temp::new("semi_synthetique");
+        // MEDOXIDE_NIVEAU=good|med|bad|single (F4.0.7 : banc stratifié par mal-posé ; défaut : absent, comportement historique) ; MEDOXIDE_GRAINE_ARTEFACTS : graine des artefacts (défaut : la graine du mouvement). Une colonne `niveau=<n>` est ajoutée aux lignes SEMISYN.
+        let niveau = std::env::var("MEDOXIDE_NIVEAU")
+            .ok()
+            .map(|v| NiveauMalPose::depuis_nom(v.trim()).expect("MEDOXIDE_NIVEAU : good, med, bad ou single"));
+        let graine_artefacts: Option<u64> = std::env::var("MEDOXIDE_GRAINE_ARTEFACTS")
+            .ok()
+            .map(|v| v.trim().parse().expect("MEDOXIDE_GRAINE_ARTEFACTS : entier"));
+        let suffixe = niveau.map_or_else(String::new, |n| format!(" niveau={}", n.nom()));
         for &a in &amplitudes {
             for &graine in &graines {
                 let vraies = mouvement_vrai(&modeles, &modele, a, graine);
-                let stacks = simuler_reel(&t, &volume, &modeles, &vraies, bruit, biais, graine);
+                let stacks = simuler_reel(
+                    &t,
+                    &volume,
+                    &modeles,
+                    &vraies,
+                    bruit,
+                    biais,
+                    graine,
+                    niveau.map(|n| (n, graine_artefacts.unwrap_or(graine))),
+                );
+                // niveau : seuls les stacks conservés (préfixe des stacks simulés, donc même bruit et même mouvement que Good) ; poses vraies restreintes de même
+                let (stacks, vraies) = match niveau {
+                    None => (stacks, vraies),
+                    Some(n) => (
+                        n.stacks().iter().map(|&i| stacks[i].clone()).collect::<Vec<_>>(),
+                        vraies.select(n.stacks()),
+                    ),
+                };
                 let part = |poses: &SlicePoses| {
                     let mut e: Vec<f64> = erreurs_de_pose_sans_mouvement_commun(&stacks, poses, &vraies)
                         .into_iter()
@@ -6962,7 +7010,7 @@ mod tests {
                     )
                 };
                 let (p, m, q) = part(&SlicePoses::identity(&stacks));
-                println!("SEMISYN {modele} {a} {graine} entete {p:.2} {m:.2} {q:.2}");
+                println!("SEMISYN {modele} {a} {graine} entete {p:.2} {m:.2} {q:.2}{suffixe}");
                 for (nom, config) in &variantes {
                     let mut travail = if nom.contains("bias=1") {
                         correct_stacks(
@@ -7014,7 +7062,7 @@ mod tests {
                         .poses;
                     }
                     let (p, m, q) = part(&poses);
-                    println!("SEMISYN {modele} {a} {graine} {nom} {p:.2} {m:.2} {q:.2}");
+                    println!("SEMISYN {modele} {a} {graine} {nom} {p:.2} {m:.2} {q:.2}{suffixe}");
                     if let Some(dossier) = &oracle_sortie {
                         let reglages = crate::pipeline::ReconstructionConfig {
                             alpha: 0.05,
@@ -11534,6 +11582,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_stratified_levels_keep_the_documented_stacks_and_fractions() {
+        use NiveauMalPose::*;
+        assert_eq!(NiveauMalPose::depuis_nom("Bad"), Some(Bad));
+        assert_eq!(NiveauMalPose::depuis_nom("inconnu"), None);
+        assert_eq!(Good.stacks(), &[0, 1, 2]);
+        assert_eq!(Med.stacks(), &[0, 1, 2]);
+        assert_eq!(Bad.stacks(), &[0, 1]);
+        assert_eq!(Single.stacks(), &[0]);
+        assert_eq!(Good.fractions(), (0.0, 0.0, 0.0));
+        assert_eq!(Med.fractions(), (0.1, 0.1, 0.0));
+        assert_eq!(Bad.fractions(), (0.3, 0.3, 0.1));
+        assert_eq!(Single.fractions(), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn slices_are_drawn_without_replacement_reproducibly_and_depend_on_the_seed() {
+        let tirage = |graine: u64, fraction: f64| tirer_coupes_sans_remise(40, fraction, &mut Alea(graine | 1));
+        let a = tirage(5, 0.3);
+        assert_eq!(a.len(), 12); // round(0,3 × 40)
+        assert_eq!(a, tirage(5, 0.3)); // reproductible
+        assert!(a.windows(2).all(|w| w[0] < w[1]) && a.iter().all(|&k| k < 40)); // distinctes, dans l'intervalle, croissantes
+        assert_eq!(tirage(5, 0.1).len(), 4);
+        assert!(tirage(5, 0.0).is_empty());
+        assert_ne!(a, tirage(6, 0.3)); // une autre graine : un autre tirage
+        assert_ne!(a, (0..12).collect::<Vec<_>>()); // pas le préfixe
+        assert_eq!(
+            tirer_coupes_sans_remise(10, 1.0, &mut Alea(3)),
+            (0..10).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn artefacts_follow_the_level_counts_and_definitions() {
+        let (nx, ny, nb) = (9, 9, 40);
+        // oracle à la main : une impulsion de 100 au centre sur un fond de 1, masque plein
+        let base = Array3::from_shape_fn((nx, ny, nb), |(i, j, _)| if (i, j) == (4, 4) { 100.0_f32 } else { 1.0 });
+        let masque_plein = Array3::<u8>::from_elem((nx, ny, nb), 1);
+        let injecte = |niveau, graine, n_stack| {
+            let (mut d, mut m) = (base.clone(), masque_plein.clone());
+            injecter_artefacts(&mut d, &mut m, niveau, graine, n_stack);
+            (d, m)
+        };
+        // Good : aucun changement, au bit près
+        let (d, m) = injecte(NiveauMalPose::Good, 3, 0);
+        assert_eq!((d, m), (base.clone(), masque_plein.clone()));
+        // Med : 4 coupes à creux (fond 0,3 ; impulsion 30), 4 coupes manquantes, aucune floue
+        let (d, m) = injecte(NiveauMalPose::Med, 3, 0);
+        let creuses = (0..nb).filter(|&k| (d[[0, 0, k]] - FACTEUR_CREUX).abs() < 1e-6).count();
+        let manquantes = (0..nb)
+            .filter(|&k| m.index_axis(Axis(2), k).iter().all(|&v| v == 0))
+            .count();
+        assert_eq!((creuses, manquantes), (4, 4));
+        assert!((0..nb).all(|k| d[[4, 4, k]] == 100.0 || (d[[4, 4, k]] - 30.0).abs() < 1e-4)); // jamais floue
+                                                                                               // Bad : 12 creuses, 12 manquantes, 4 floues (l'impulsion centrale n'est ni 100 ni 30)
+        let (d, m) = injecte(NiveauMalPose::Bad, 3, 0);
+        let creuses = (0..nb).filter(|&k| d[[0, 0, k]] < 0.5).count();
+        let manquantes = (0..nb)
+            .filter(|&k| m.index_axis(Axis(2), k).iter().all(|&v| v == 0))
+            .count();
+        let floues = (0..nb)
+            .filter(|&k| (d[[4, 4, k]] - 100.0).abs() > 1e-3 && (d[[4, 4, k]] - 30.0).abs() > 1e-3)
+            .count();
+        assert_eq!((creuses, manquantes, floues), (12, 12, 4));
+        // reproductible, dépend de la graine et du numéro de stack
+        assert_eq!(injecte(NiveauMalPose::Bad, 3, 0), (d.clone(), m.clone()));
+        assert_ne!(injecte(NiveauMalPose::Bad, 4, 0).1, m);
+        assert_ne!(injecte(NiveauMalPose::Bad, 3, 1).1, m);
+    }
+
     /// Flou gaussien séparable d'écart type `sigma` (en voxels), bords prolongés par le voxel le plus proche. `sigma = 0` rend l'image telle quelle.
     fn flouter(image: &Array3<f32>, sigma: f64) -> Array3<f32> {
         if sigma <= 0.0 {
@@ -12138,50 +12256,6 @@ mod tests {
         )
     }
 
-    /// Lit un fichier de poses (stack, coupe, 16 valeurs en ordre colonne) pour des stacks donnés ; les coupes absentes gardent l'identité.
-    /// Un mouvement rigide par STACK (le même pour toutes ses coupes), autour du barycentre cérébral du stack, tiré dans ± `degres` et ± `mm` : un décalage de stack entier, ce que l'alignement par blocs doit corriger.
-    fn poses_par_stack_reel(stacks: &[Stack], degres: f64, mm: f64, graine: u64) -> SlicePoses {
-        let mut alea = Alea(graine);
-        let mut poses = SlicePoses::identity(stacks);
-        let mut tire = |a: f64| (alea.suivant() * 2.0 - 1.0) * a;
-        for (si, stack) in stacks.iter().enumerate() {
-            let centre = stack.brain_barycenter_world().unwrap_or_else(Vector3::zeros);
-            let omega = Vector3::new(tire(degres), tire(degres), tire(degres)).map(f64::to_radians);
-            let m = mouvement_rigide(&omega, &Vector3::new(tire(mm), tire(mm), tire(mm)), &centre);
-            for k in 0..stack.dim().2 {
-                poses.set(si, k, m);
-            }
-        }
-        poses
-    }
-
-    /// Mouvement par coupe LISSE le long de chaque stack : chaque paramètre suit une marche autorégressive d'ordre 1 de coefficient `rho` (écart type `amplitude / √3`, comme un tirage uniforme dans ± `amplitude`), borné à ± `amplitude` ; les coupes voisines ont donc des poses proches.
-    fn poses_lisses(stacks: &[Stack], degres: f64, mm: f64, graine: u64, rho: f64) -> SlicePoses {
-        let mut alea = Alea(graine);
-        let mut gauss = move || {
-            let (u, v) = (alea.suivant().max(1e-12), alea.suivant());
-            (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
-        };
-        let mut poses = SlicePoses::identity(stacks);
-        for (si, stack) in stacks.iter().enumerate() {
-            let mut x = [0.0_f64; 6];
-            for coupe in coupes_dans_l_ordre(stack) {
-                for (p, v) in x.iter_mut().enumerate() {
-                    let amplitude = if p < 3 { degres } else { mm };
-                    let sigma = amplitude / 3.0_f64.sqrt();
-                    *v = (rho * *v + (1.0 - rho * rho).sqrt() * sigma * gauss()).clamp(-amplitude, amplitude);
-                }
-                let omega = Vector3::new(x[0], x[1], x[2]).map(f64::to_radians);
-                poses.set(
-                    si,
-                    coupe.index(),
-                    mouvement_rigide(&omega, &Vector3::new(x[3], x[4], x[5]), &coupe.geometric_center()),
-                );
-            }
-        }
-        poses
-    }
-
     fn lire_poses_tsv(chemin: &Path, stacks: &[Stack]) -> SlicePoses {
         let mut poses = SlicePoses::identity(stacks);
         for ligne in std::fs::read_to_string(chemin)
@@ -12573,6 +12647,108 @@ mod tests {
                 "τ = {tau} : départ médiane {:.2} mm ; après recalage médiane {:.2}, p90 {:.2}, max {:.2} ; ≤ 0,5 mm {:.0} %, ≤ 1 mm {:.0} % ; {} relancées ; NCC finale moyenne {:.3} ; {:.0} s",
                 d[d.len() / 2], a[a.len() / 2], a[(a.len() as f64 * 0.9) as usize], a[a.len() - 1], part(&a, 0.5), part(&a, 1.0),
                 rapport.slices.iter().filter(|r| r.runs > 1).count(), ncc.iter().sum::<f64>() / ncc.len() as f64, debut.elapsed().as_secs_f64()
+            );
+        }
+    }
+
+    /// Empreinte (repliement XOR des bits de tous les coefficients) des poses d'un modèle de mouvement, dans l'ordre des stacks puis des coupes.
+    fn empreinte_des_poses(poses: &SlicePoses, stacks: &[Stack]) -> u64 {
+        let mut e = 0xCBF2_9CE4_8422_2325_u64;
+        for (s, stack) in stacks.iter().enumerate() {
+            for k in 0..stack.dim().2 {
+                for v in poses.get(s, k).iter() {
+                    e = (e ^ v.to_bits()).wrapping_mul(0x0000_0100_0000_01B3);
+                }
+            }
+        }
+        e
+    }
+
+    /// Les quatre modèles de mouvement vrai du banc E2 (`independante`, `lisse`, `sauts`, `stack`) produisent, pour une graine fixée, EXACTEMENT les poses enregistrées avant leur déplacement hors du module de tests (`crate::mouvement`) : l'empreinte porte sur les bits de tous les coefficients. Deux piles obliques, dont la seconde est entrelacée (ordre d'acquisition ≠ ordre des indices).
+    #[test]
+    fn the_true_motion_models_keep_their_recorded_fingerprints() {
+        let t = Temp::new("empreintes_mouvement");
+        let mut stacks: Vec<Stack> = [(0.1, "a"), (1.3, "b")]
+            .iter()
+            .map(|&(angle, nom)| {
+                let r = Rotation3::from_euler_angles(angle, 0.2, -0.1);
+                let affine = affine_centree(&r, [3.0, 3.0, 4.0], [4.5, 4.5, 5.5], [10.0, -5.0, 20.0]);
+                stack_avec_masque(
+                    &t,
+                    nom,
+                    &Array3::from_elem((10, 10, 12), 1.0),
+                    &Array3::from_elem((10, 10, 12), 1u8),
+                    &affine,
+                    [3.0, 3.0, 4.0],
+                )
+            })
+            .collect();
+        stacks[1].set_slice_times(instants_entrelaces(12));
+        let empreintes: Vec<(String, u64)> = ["independante", "lisse", "sauts", "stack"]
+            .iter()
+            .map(|m| {
+                (
+                    m.to_string(),
+                    empreinte_des_poses(&mouvement_vrai(&stacks, m, 3.0, 7), &stacks),
+                )
+            })
+            .collect();
+        // Les modèles `lisse` et `sauts` tirent des gaussiennes par Box–Muller (`ln`, `cos`) : la bibliothèque
+        // mathématique de macOS ne rend pas les mêmes bits que celle de Linux. Les empreintes de Linux sont celles
+        // d'avant le déplacement (identité vérifiée sur la PGX le 7 novembre 2026, retrouvée sur x86_64 le 3 décembre) ;
+        // celles de macOS ont été relevées par la CI le 3 décembre 2026, après la réunion dans `main`, et ne servent que
+        // de témoin de régression.
+        let attendues: [u64; 4] = if cfg!(target_os = "macos") {
+            [
+                6979914938435424673,
+                11086343432190993356,
+                3994699901524410000,
+                14471395011525650189,
+            ]
+        } else {
+            [
+                6979914938435424673,
+                5240878286591737327,
+                17756321101287233842,
+                14471395011525650189,
+            ]
+        };
+        let ecarts: Vec<String> = empreintes
+            .iter()
+            .zip(attendues)
+            .filter(|((_, e), a)| e != a)
+            .map(|((m, e), a)| format!("modèle {m} : {e} au lieu de {a}"))
+            .collect();
+        assert!(ecarts.is_empty(), "{}", ecarts.join(" ; "));
+    }
+
+    /// DIAGNOSTIC (sans critère) : plage du logarithme du champ de biais estimé par stack (`BiasFields::log_field_range`, poses d'en-tête, configuration par
+    /// défaut), pour calibrer l'amplitude du biais du simulateur sur des piles réelles (docs/ROADMAP.md, F4.0.1, amendement 1). Variables : `MEDOXIDE_PILES` et
+    /// `MEDOXIDE_MASQUES` (chemins séparés par des virgules, dans le même ordre). Écrit `BIAIS pile min max etendue reduction_incoherence` par pile.
+    #[test]
+    #[ignore = "diagnostic sur piles locales ; échoue sans MEDOXIDE_PILES et MEDOXIDE_MASQUES (voir la documentation du test)"]
+    fn diagnose_the_estimated_bias_range() {
+        use crate::bias::{estimate_bias_fields, BiasConfig};
+        let liste = |nom: &str| -> Vec<PathBuf> {
+            std::env::var(nom)
+                .unwrap_or_else(|_| panic!("{nom} : chemins séparés par des virgules"))
+                .split(',')
+                .map(PathBuf::from)
+                .collect()
+        };
+        let (piles, masques) = (liste("MEDOXIDE_PILES"), liste("MEDOXIDE_MASQUES"));
+        assert_eq!(piles.len(), masques.len(), "une masque par pile");
+        let mut stacks: Vec<Stack> = piles.iter().map(|p| Stack::read(p).unwrap()).collect();
+        for (s, m) in stacks.iter_mut().zip(&masques) {
+            s.set_brain_mask(m).unwrap();
+        }
+        let champs = estimate_bias_fields(&stacks, &SlicePoses::identity(&stacks), &BiasConfig::default()).unwrap();
+        for s in 0..stacks.len() {
+            let (bas, haut) = champs.log_field_range(s);
+            println!(
+                "BIAIS {s} {bas:.4} {haut:.4} {:.4} {:.4}",
+                haut - bas,
+                champs.inconsistency_reduction()
             );
         }
     }

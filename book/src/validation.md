@@ -43,6 +43,14 @@ assemblée.
 
 Les écarts d'intensité sont relatifs au maximum de la valeur de référence.
 
+## Juge hors échantillon contre la vérité du banc interne (F4.0.2)
+
+**Question.** Le juge hors échantillon (reconstruire avec deux stacks, prédire le troisième) classe-t-il des variantes comme le fait la vérité d'un banc simulé ? **Mesure.** Six sujets simulés avec les réglages figés du banc interne, mouvement lisse ±6, trois replis par sujet (un stack mis de côté), cinq variantes : en-tête seul et alignement coupe-volume avec α = 0,03 / 0,05 / 0,1 / 0,3. Corrélation de rang de Spearman, par repli, entre le juge et le PSNR à la vérité, moyennée sur les replis puis sur les sujets (le sujet est l'unité statistique). **Critère fixé avant la mesure** : ρ̄ ≥ 0,8 le juge garde son rôle ; entre 0,5 et 0,8 il ne décide pas seul ; sous 0,5 il sort de la règle de décision.
+
+**Résultat : ρ̄ = +0,42** (de +0,23 à +0,60 selon le sujet), donc le juge sort de la règle de décision. Sur les seules variantes α, ρ̄ = −0,06 : le juge croît avec α dans les 18 replis (il désigne α = 0,3 partout) alors que le PSNR à la vérité est maximal à α = 0,1 et baisse à α = 0,3. Il voit en revanche l'écart grossier (l'en-tête seul est moins bon que α = 0,05 au juge comme au PSNR dans 17 replis sur 18). Hypothèse non vérifiée : le juge récompense le lissage, qui prédit mieux une pile mise de côté bruitée.
+
+**Limite.** Le banc interne n'est pas plausible en absolu (réglages non physiques) et n'est valable que pour des comparaisons relatives : ce résultat dit que le juge ne suit pas la vérité du banc, pas qu'il échouerait sur des données réelles.
+
 ## Bruit de graine : de combien deux exécutions peuvent différer (F4.0.3)
 
 Quand on compare deux variantes de la reconstruction, un écart de score ne veut rien dire s'il est plus petit que ce qu'on obtient en relançant la **même** méthode avec une autre graine. Cette section mesure cette variabilité, pour pouvoir la citer ensuite : *un écart plus petit que l'étendue entre graines n'est pas un gain*.
@@ -483,6 +491,34 @@ L'option expérimentale `--edge-kappa` remplace la pénalité quadratique de Tik
 - **Données réelles**, sujets de réglage (juge hors échantillon + indicateur de netteté `S` : gradient moyen du volume légèrement lissé, normalisé par l'intensité médiane du tissu ; `S` a été validé par dose-réponse sur des volumes floutés, après l'échec d'une première normalisation) : **aucun gain sur la frontière juge / netteté de Tikhonov**. Sujet calme : Tikhonov à α = 0,05 (juge 0,881, netteté 0,109) domine Huber à α = 0,1 et κ = 4 (0,878 ; 0,101). Sujet très agité : Huber à α = 0,3 et κ = 4 (0,714 ; 0,037) égale Tikhonov à la même netteté ; Huber à α = 0,1 est légèrement en dessous.
 
 L'option reste donc désactivée par défaut. Les deux mesures (juge et `S`) sont des substituts, et le juge favorise le lissage : un gain de netteté réel n'est pas exclu, mais il n'est pas démontré. Autre constat : l'optimum de Tikhonov sur l'atlas simulé (α = 0,01) est dix fois plus petit que sur données réelles (0,1), une nouvelle illustration du fait que les simulations ne prédisent pas le réel.
+
+## Un banc stratifié par mal-posé : validité de l'instrument
+
+Les bancs récents de la littérature stratifient par nombre de stacks et par sévérité des artefacts, pas seulement par
+amplitude de mouvement. Un banc à trois niveaux a été construit, à mouvement vrai identique : **Good** (3 stacks, rien d'ajouté),
+**Med** (3 stacks, 10 % de coupes à signal ×0,3, 10 % de coupes manquantes) et **Bad** (2 stacks, 30 % de signal ×0,3, 30 % de
+coupes manquantes, 10 % de coupes floues, σ = 1,5 pixel dans le plan), plus un niveau **Single** (1 stack) rapporté à part. Les
+artefacts sont injectés par le test d'alignement semi-synthétique (variables `MEDOXIDE_NIVEAU`, `MEDOXIDE_GRAINE_ARTEFACTS`, défaut
+inchangé au bit près) et, pour la fidélité, par `scripts/banc_stratifie.py` sur les piles du simulateur interne. Ce qui est
+mesuré est la validité de l'instrument (6 sujets de développement, 3 graines), pas une méthode. Critères fixés avant la mesure :
+(i) deux exécutions identiques donnent les mêmes chiffres ; (ii) l'erreur croît (le PSNR décroît) de Good à Med à Bad pour au moins 5
+sujets sur 6 ; (iii) l'écart Good − Bad dépasse 3 fois l'étendue entre graines.
+
+- **(i) Déterminisme : tenu.** Seconde passe identique pour deux sujets : 16 comparaisons de journaux du banc d'alignement
+  (au caractère près) et 18 comparaisons du banc interne (volumes reconstruits identiques, écart de PSNR et de SSIM nul).
+- **(ii) et (iii) : non tenus pour le banc d'alignement (mouvement)**, dans les huit familles évaluées (modèle de mouvement ×
+  amplitude × grandeur) : au plus 4 sujets sur 6 monotones (médiane) et 2 sur 6 au plus pour la part de coupes à plus de 4 mm ;
+  l'écart Good − Bad est inférieur à 3 fois l'étendue entre graines (par exemple médiane, mouvement lisse ±4 mm : 0,53 mm en Good,
+  1,00 en Med, 1,87 en Bad ; écart 1,34 mm, étendue 2,16 mm). La tendance moyenne est dans le bon sens pour la médiane, mais le
+  bruit entre graines et entre sujets la masque.
+- **Banc interne (fidélité) : (ii) tenu, (iii) non tenu.** PSNR moyen 18,60 (Good), 17,67 (Med), 17,31 dB (Bad), monotone pour 6
+  sujets sur 6 ; SSIM 0,358, 0,286, 0,264, monotone pour 5 sur 6 ; mais l'écart Good − Bad (1,28 dB) reste sous 3 fois
+  l'étendue entre graines (1,53 dB).
+
+Conclusion : l'instrument est reproductible, et la fidélité se dégrade dans le bon sens, mais la séparation des niveaux n'est pas
+démontrée dans les conditions de ce banc (six sujets, trois graines). Il n'entre donc pas, en l'état, dans une règle de décision.
+Réserves : banc interne non validé pour la résolution absolue, réglages de simulation non physiques ; artefacts injectés par des
+modèles simples ; le niveau Single n'est mesuré que par le banc d'alignement (la reconstruction exige au moins deux piles).
 
 ## Un score automatique de qualité : FetMRQC_SR
 
