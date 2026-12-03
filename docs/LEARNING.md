@@ -1762,3 +1762,17 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
   récent ; un script (`scripts/drunet_poids.py`) convertit une fois en safetensors, de façon déterministe (même
   empreinte à chaque conversion), et c'est l'empreinte du fichier converti que le code vérifie.
 - **Où.** `crates/medoxide-ulf/src/drunet.rs`, `tests/drunet.rs`, `tests/sr_cas.rs` (`g4_drunet_comme_deepinv`).
+
+## 2026-12-03 — Lire un format binaire : `from_be_bytes` et `TryInto` d'une tranche vers un tableau
+
+- **Quoi.** Un `.dof` de MIRTK est une suite d'octets gros-boutistes (octet de poids fort d'abord) : trois `u32`, puis six
+  `f64`. `f64::from_be_bytes` et `u32::from_be_bytes` prennent un **tableau de taille fixe** (`[u8; 8]`, `[u8; 4]`), pas une
+  tranche : `octets.get(a..b)` rend une `Option<&[u8]>` (pas de panique si le fichier est trop court), puis `.try_into()`
+  convertit `&[u8]` en `[u8; 8]` et échoue si la longueur n'est pas la bonne. Les deux échecs deviennent un message d'erreur
+  avec `ok_or_else`.
+- **Pourquoi.** Lire les poses de SVRTK sans MIRTK ni Docker (le lecteur Python passait par `mirtk convert-dof` dans un
+  conteneur) ; l'écrivain inverse utilise `to_be_bytes` et `extend_from_slice`.
+- **Kabsch avec nalgebra.** `Matrix3::svd(true, true)` rend `U` et `Vᵀ` dans des `Option` (on peut ne pas les demander) ; la
+  rotation optimale est `V · diag(1, 1, d) · Uᵀ` avec `d` le signe de `det(V Uᵀ)`, qui écarte une réflexion (elle superpose
+  aussi bien des points coplanaires, cas réel d'une seule coupe présente).
+- **Où.** `crates/medoxide-svr/src/poses_externes.rs` (`decode_dof`, `encode_dof`, `PosesExternes::calage_sur_en_tete`).

@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use medoxide_svr::pipeline::{DeviceKind, Motion, ReconstructionConfig};
+use medoxide_svr::poses_externes::{self, FormatPoses};
 
 #[derive(Parser)]
 #[command(
@@ -43,6 +44,30 @@ impl From<MotionArg> for Motion {
         match m {
             MotionArg::S2s => Motion::SliceToSlice,
             MotionArg::S2v => Motion::SliceToVolume,
+        }
+    }
+}
+
+/// Format des poses d'un autre outil (`--format` de `medx svr recon --poses-externes` et de `medx svr export-poses`).
+#[derive(Clone, Copy, ValueEnum)]
+enum FormatPosesArg {
+    /// SVRTK : dossier de sortie de `mirtk reconstruct … -debug` (`transformationN.dof`, `sliceN.nii.gz`)
+    Svrtk,
+    /// NiftyMIC : dossier `motion_correction` (`<stack>.tfm`, `<stack>_slice<k>.tfm`)
+    Niftymic,
+    /// NeSVoR : dossier des coupes de sortie (`--output-slices`)
+    Nesvor,
+    /// medoxide : fichier de `medx svr recon --poses` (pile par son nom, ou par son rang dans `--input`)
+    Tsv,
+}
+
+impl From<FormatPosesArg> for FormatPoses {
+    fn from(f: FormatPosesArg) -> FormatPoses {
+        match f {
+            FormatPosesArg::Svrtk => FormatPoses::Svrtk,
+            FormatPosesArg::Niftymic => FormatPoses::Niftymic,
+            FormatPosesArg::Nesvor => FormatPoses::Nesvor,
+            FormatPosesArg::Tsv => FormatPoses::Tsv,
         }
     }
 }
@@ -283,6 +308,15 @@ enum SvrAction {
         /// Écrit aussi le mouvement estimé de chaque coupe (texte : stack, coupe, matrice 4 x 4 en ordre colonne). Hors BIDS
         #[arg(long, conflicts_with = "bids")]
         poses: Option<PathBuf>,
+        /// Poses par coupe d'un autre outil (SVRTK, NiftyMIC, NeSVoR) ou d'un fichier `--poses`, **figées** : aucune
+        /// estimation du mouvement ; poses recalées rigidement sur l'en-tête (Kabsch), coupes absentes exclues, puis
+        /// champ de biais, reconstruction et échelle par coupe aux réglages donnés. Avec `--poses`, écrit les poses
+        /// calées des coupes présentes. Hors BIDS ; demande `--format`
+        #[arg(long, requires = "format", conflicts_with_all = ["bids", "quality", "motion"])]
+        poses_externes: Option<PathBuf>,
+        /// Format de `--poses-externes`
+        #[arg(long, value_enum, requires = "poses_externes")]
+        format: Option<FormatPosesArg>,
         /// Racine d'un jeu de données BIDS : lit les stacks de `sub-X/ses-Y/anat/` et leurs masques dans
         /// `<étude>/derivatives/medx-fetalbet/`, écrit dans `<étude>/derivatives/medx-svr/sub-X/ses-Y/anat/` (volume
         /// `_desc-svr_T2w.nii.gz` et son `.json`, `_desc-svr_motion.tsv`, `_desc-svr_slicequality.tsv`) ; `<étude>` est le
@@ -448,6 +482,30 @@ enum SvrAction {
         /// Écart maximal entre barycentres de masques, en mm, pour que deux stacks soient dans le même groupe
         #[arg(long, default_value_t = medoxide_svr::DEFAULT_GROUP_GAP_MM)]
         group_gap_mm: f64,
+    },
+    /// Écrit des poses (fichier de `medx svr recon --poses`) au format d'entrée d'un autre outil, pour qu'il reconstruise à
+    /// ces poses figées (matrice croisée de F5.2.1) : SVRTK (`-transformations`), NiftyMIC (`--dir-input-mc`), NeSVoR
+    /// (`--input-slices`)
+    ExportPoses {
+        /// Les stacks des poses, dans le même ordre (deux au moins)
+        #[arg(long, num_args = 2.., required = true)]
+        input: Vec<PathBuf>,
+        /// Masques cérébraux, un par stack et dans le même ordre
+        #[arg(long, num_args = 2.., required = true)]
+        mask: Vec<PathBuf>,
+        /// Poses au format de `medx svr recon --poses`
+        #[arg(long)]
+        poses: PathBuf,
+        /// Format de sortie (svrtk, niftymic ou nesvor)
+        #[arg(long, value_enum)]
+        format: FormatPosesArg,
+        /// Dossier de sortie (créé s'il manque)
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Avec `--format svrtk` : dossier `-debug` d'un passage de SVRTK sur les mêmes stacks et le même masque, qui fixe
+        /// la numérotation des coupes de SVRTK
+        #[arg(long)]
+        svrtk_reference: Option<PathBuf>,
     },
     /// Simule des piles 2D depuis un volume source (banc de vérité terrain) : mouvement vrai, biais, échelle de coupe et bruit de Rice connus ; écrit les piles, leurs masques et les poses vraies
     Simulate {
@@ -618,6 +676,7 @@ fn svr_recon(
     device: Option<DeviceArg>,
     config: &ReconstructionConfig,
     slice_timing: SliceTimingArg,
+    externes: Option<&(PathBuf, FormatPoses)>,
 ) -> ExitCode {
     if let Some(Err(e)) = device.map(DeviceArg::verifie) {
         eprintln!("medx svr recon : {e}");
@@ -661,15 +720,22 @@ fn svr_recon(
             ..config.clone()
         };
         eprintln!(
-            "{} stacks, {n_coupes} coupes ; mouvement {:?}, calculs {}",
+            "{} stacks, {n_coupes} coupes ; mouvement {}, calculs {}",
             stacks.len(),
-            config.motion,
+            if externes.is_some() {
+                "figé (poses externes)".to_string()
+            } else {
+                format!("{:?}", config.motion)
+            },
             match kind {
                 DeviceKind::Wgpu => "GPU (wgpu)",
                 DeviceKind::Cpu => "CPU (flex)",
                 DeviceKind::Cuda => "GPU (CUDA)",
             }
         );
+        if let Some((chemin, format)) = externes {
+            return recon_aux_poses_externes(&stacks, masques, chemin, *format, destination, config);
+        }
         let sortie_reconstruction =
             medoxide_svr::pipeline::reconstruct(&stacks, config, &medoxide_svr::pipeline::autodiff_device(kind))?;
         match destination {
@@ -705,6 +771,101 @@ fn svr_recon(
             ExitCode::FAILURE
         }
     }
+}
+
+/// `medx svr export-poses` : lit les stacks, leurs masques et les poses (TSV), écrit les poses au format d'entrée de
+/// l'outil (voir [`poses_externes::write_svrtk`], [`poses_externes::write_niftymic`], [`poses_externes::write_nesvor`]).
+fn svr_export_poses(
+    entrees: &[PathBuf],
+    masques: &[PathBuf],
+    poses: &std::path::Path,
+    format: FormatPoses,
+    dossier: &std::path::Path,
+    reference: Option<&std::path::Path>,
+) -> ExitCode {
+    if masques.len() != entrees.len() {
+        eprintln!(
+            "medx svr export-poses : {} masque(s) pour {} stack(s)",
+            masques.len(),
+            entrees.len()
+        );
+        return ExitCode::FAILURE;
+    }
+    let resultat = (|| -> Result<usize, medoxide_svr::SvrError> {
+        let mut stacks = medoxide_svr::read_stacks(entrees)?;
+        for (s, m) in stacks.iter_mut().zip(masques) {
+            s.set_brain_mask(m)?;
+        }
+        let lues = poses_externes::lire_tsv(poses, &stacks)?;
+        match format {
+            FormatPoses::Svrtk => {
+                let Some(reference) = reference else {
+                    return Err(medoxide_svr::SvrError::ExternalPoses {
+                        path: dossier.to_path_buf(),
+                        detail: "--format svrtk demande --svrtk-reference (numérotation des coupes de SVRTK)"
+                            .to_string(),
+                    });
+                };
+                poses_externes::write_svrtk(reference, dossier, &stacks, &lues)?
+            }
+            FormatPoses::Niftymic => poses_externes::write_niftymic(dossier, &stacks, &lues)?,
+            FormatPoses::Nesvor => poses_externes::write_nesvor(dossier, &stacks, &lues)?,
+            FormatPoses::Tsv => lues.write_tsv(&stacks, &dossier.join("poses.tsv"))?,
+        }
+        Ok(lues.nombre())
+    })();
+    match resultat {
+        Ok(n) => {
+            println!(
+                "{n} poses écrites dans {dossier:?} ({})",
+                poses_externes::description(format)
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("medx svr export-poses : {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `medx svr recon --poses-externes` : lit les poses de l'autre outil, rapporte leur couverture et leur calage sur
+/// l'en-tête, reconstruit aux poses figées ([`medoxide_svr::pipeline::reconstruct_with_external_poses`]) et écrit le
+/// volume, et les poses calées des coupes présentes si `--poses` est donné. Rend le chemin du volume.
+fn recon_aux_poses_externes(
+    stacks: &[medoxide_svr::Stack],
+    masques: &[PathBuf],
+    chemin: &std::path::Path,
+    format: FormatPoses,
+    destination: &DestinationSvr,
+    config: &ReconstructionConfig,
+) -> Result<PathBuf, medoxide_svr::SvrError> {
+    let DestinationSvr::Libre { volume, poses, .. } = destination else {
+        unreachable!("--poses-externes est exclusif de --bids (clap)")
+    };
+    let externes = poses_externes::lire(format, chemin, stacks, masques)?;
+    let c = externes.couverture(stacks)?;
+    let (calees, g) = externes.calees_sur_en_tete(stacks)?;
+    let angle = ((g.fixed_view::<3, 3>(0, 0).trace() - 1.0) / 2.0)
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    eprintln!(
+        "poses externes ({}) : {} coupes, {} des {} coupes à masque, {} stack(s) ; case {} ; calage sur l'en-tête : {angle:.2}°, {:.2} mm",
+        poses_externes::description(format),
+        externes.nombre(),
+        c.coupes_presentes,
+        c.coupes_a_masque,
+        c.piles,
+        if c.evaluable() { "évaluable" } else { "non évaluable (moins de 50 % des coupes ou d'un stack)" },
+        g.fixed_view::<3, 1>(0, 3).norm()
+    );
+    let sortie = medoxide_svr::pipeline::reconstruct_with_external_poses(stacks, &externes, config)?;
+    sortie.write_volume(volume)?;
+    if let Some(p) = poses {
+        calees.write_tsv(stacks, p)?;
+    }
+    Ok(volume.clone())
 }
 
 /// Masque de chaque pile de `medx svr recon --bids`, les mêmes règles que `medx fetalbet --bids` : les piles de la session (ou celles de `--input`) et leurs masques.
@@ -1131,6 +1292,24 @@ fn main() -> ExitCode {
         } => svr_info(&input, &mask, group_gap_mm),
         Command::Svr {
             action:
+                SvrAction::ExportPoses {
+                    input,
+                    mask,
+                    poses,
+                    format,
+                    output_dir,
+                    svrtk_reference,
+                },
+        } => svr_export_poses(
+            &input,
+            &mask,
+            &poses,
+            format.into(),
+            &output_dir,
+            svrtk_reference.as_deref(),
+        ),
+        Command::Svr {
+            action:
                 SvrAction::Simulate {
                     source,
                     source_mask,
@@ -1173,6 +1352,8 @@ fn main() -> ExitCode {
                     output,
                     quality,
                     poses,
+                    poses_externes,
+                    format,
                     bids,
                     participant,
                     session,
@@ -1294,7 +1475,16 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            svr_recon(&entrees, &masques, &destination, device, &config, slice_timing)
+            let externes = poses_externes.zip(format).map(|(p, f)| (p, FormatPoses::from(f)));
+            svr_recon(
+                &entrees,
+                &masques,
+                &destination,
+                device,
+                &config,
+                slice_timing,
+                externes.as_ref(),
+            )
         }
         Command::Fetalbet {
             input,
@@ -1747,6 +1937,66 @@ mod tests {
             ]),
             "--participant sans --bids"
         );
+    }
+
+    /// Arguments de `medx svr recon --poses-externes` : `--format` est requis avec lui et seulement avec lui ; il exclut `--bids`, `--quality` et
+    /// `--motion` (aucune estimation du mouvement) ; `--poses` reste permis (poses calées écrites).
+    #[test]
+    fn the_external_poses_arguments_are_exclusive_or_required_as_documented() {
+        let essai = |args: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "medx", "svr", "recon", "--input", "a", "b", "--mask", "m", "n", "--output", "v",
+                ]
+                .into_iter()
+                .chain(args.iter().copied()),
+            )
+            .is_ok()
+        };
+        assert!(essai(&["--poses-externes", "d", "--format", "svrtk"]));
+        assert!(essai(&["--poses-externes", "d", "--format", "tsv", "--poses", "p"]));
+        assert!(!essai(&["--poses-externes", "d"]), "sans --format");
+        assert!(!essai(&["--format", "nesvor"]), "--format sans --poses-externes");
+        assert!(
+            !essai(&["--poses-externes", "d", "--format", "autre"]),
+            "format inconnu"
+        );
+        assert!(!essai(&[
+            "--poses-externes",
+            "d",
+            "--format",
+            "niftymic",
+            "--quality",
+            "q"
+        ]));
+        assert!(!essai(&[
+            "--poses-externes",
+            "d",
+            "--format",
+            "niftymic",
+            "--motion",
+            "s2v"
+        ]));
+        let export = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["medx", "svr", "export-poses", "--input", "a", "b", "--mask", "m", "n"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .is_ok()
+        };
+        assert!(export(&["--poses", "p", "--format", "nesvor", "--output-dir", "o"]));
+        assert!(export(&[
+            "--poses",
+            "p",
+            "--format",
+            "svrtk",
+            "--output-dir",
+            "o",
+            "--svrtk-reference",
+            "r"
+        ]));
+        assert!(!export(&["--format", "nesvor", "--output-dir", "o"]), "sans --poses");
     }
 
     /// Arguments de `medx svr qc` : hors BIDS `--input`, `--mask` et `--output` sont requis ; en BIDS seul `--participant` l'est ; `--mask` et `--output` sont exclusifs de `--bids` ; `--participant` demande `--bids`.

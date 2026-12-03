@@ -2856,6 +2856,72 @@ mod tests {
         (simuler_blobs(t, volume, &modeles, &vraies), vraies)
     }
 
+    /// Reconstruction aux **poses externes** (F5.2.1, `pipeline::reconstruct_with_external_poses`), blobs à mouvement connu ±3°/±3 mm :
+    /// (a) les poses vraies composées d'un déplacement global `G₀` (environ 25° et 13 mm, ce que fait le repère de sortie d'un autre outil) donnent, après le calage
+    /// de Kabsch, le même volume qu'avec les poses vraies (écart relatif < 1e-6) ; (b) une coupe absente du fichier est exclue : même volume que les poses
+    /// vraies complètes avec le masque de cette coupe vidé, et elle est listée dans `excluded` ; (c) l'identité à la place de la coupe absente (ce qu'il ne
+    /// faut pas faire) change le volume.
+    #[test]
+    fn external_poses_are_aligned_and_absent_slices_are_excluded() {
+        use crate::pipeline::{reconstruct_with_external_poses, ReconstructionConfig};
+        use crate::poses_externes::PosesExternes;
+        let t = Temp::new("poses_externes_recon");
+        let volume = volume_de_blobs();
+        let (stacks, vraies) = stacks_de_blobs(&t, &volume, 3.0, 5);
+        let config = ReconstructionConfig::default();
+        let compare = |a: &Array3<f64>, b: &Array3<f64>| {
+            let norme = a.iter().map(|v| v * v).sum::<f64>().sqrt();
+            a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt() / norme
+        };
+        let completes = PosesExternes::completes(vraies.clone(), &stacks).unwrap();
+        let reference = reconstruct_with_external_poses(&stacks, &completes, &config).unwrap();
+        assert!(reference.excluded.is_empty());
+
+        let g0 = mouvement_rigide(
+            &Vector3::new(0.3, -0.25, 0.2),
+            &Vector3::new(12.0, -5.0, 3.0),
+            &Vector3::zeros(),
+        );
+        let mut deplacees = PosesExternes::vides(&stacks);
+        for (s, stack) in stacks.iter().enumerate() {
+            for k in 0..stack.dim().2 {
+                deplacees.set(s, k, g0 * vraies.get(s, k));
+            }
+        }
+        let calee = reconstruct_with_external_poses(&stacks, &deplacees, &config).unwrap();
+        let ecart = compare(&reference.volume, &calee.volume);
+        assert!(ecart < 1e-6, "(a) écart relatif {ecart:.2e} après calage");
+
+        let mut trouee = PosesExternes::vides(&stacks);
+        for (s, stack) in stacks.iter().enumerate() {
+            for k in (0..stack.dim().2).filter(|&k| (s, k) != (1, 1)) {
+                trouee.set(s, k, *vraies.get(s, k));
+            }
+        }
+        let sans = reconstruct_with_external_poses(&stacks, &trouee, &config).unwrap();
+        assert_eq!(sans.excluded, vec![(1, 1)]);
+        let masque_vide: Vec<Stack> = stacks
+            .iter()
+            .enumerate()
+            .map(|(s, st)| if s == 1 { st.without_slices(&[1]) } else { st.clone() })
+            .collect();
+        let attendu = reconstruct_with_external_poses(&masque_vide, &completes, &config).unwrap();
+        let ecart = compare(&attendu.volume, &sans.volume);
+        assert!(
+            ecart < 1e-6,
+            "(b) écart relatif {ecart:.2e} avec la coupe retirée du masque"
+        );
+
+        let mut a_l_identite = trouee.clone();
+        a_l_identite.set(1, 1, Matrix4::identity());
+        let faux = reconstruct_with_external_poses(&stacks, &a_l_identite, &config).unwrap();
+        let ecart = compare(&sans.volume, &faux.volume);
+        assert!(
+            ecart > 1e-4,
+            "(c) l'identité à la place d'une coupe absente devrait changer le volume ({ecart:.2e})"
+        );
+    }
+
     /// Critère 1 (version analytique, sans bruit, ±2°/±2 mm) : le recalage de toutes les coupes contre le volume de référence retrouve leurs poses :
     /// chaque erreur de pose est ≤ 1 mm et nettement inférieure à l'erreur de départ ; les poses identité de départ sont bien composées (`D · M`).
     #[test]

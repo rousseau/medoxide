@@ -18,6 +18,7 @@ parser.add_argument("--stacks", nargs="+", required=True)
 parser.add_argument("--masques", nargs="+", required=True)
 parser.add_argument("--sortie", required=True)
 parser.add_argument("--delai-h", type=float, default=4.0, help="durée maximale (heures)")
+parser.add_argument("--mouvement", action="store_true", help="écrit aussi les transformations par coupe (`--write-motion-correction 1`, dossier motion_correction), lues par `medx svr recon --poses-externes … --format niftymic`")
 args = parser.parse_args()
 assert len(args.stacks) == len(args.masques)
 
@@ -33,7 +34,7 @@ for i, (s, m) in enumerate(zip(args.stacks, args.masques)):
     shutil.copy(m, f"{entree}/stack{i}_mask.nii.gz")
 n = len(args.stacks)
 commande = ["docker", "run", "--rm", "--platform", "linux/amd64", "-v", f"{entree}:/in:ro", "-v", f"{sortie}:/out", "renbem/niftymic:latest", "niftymic_reconstruct_volume",
-            "--filenames", *[f"/in/stack{i}.nii.gz" for i in range(n)], "--filenames-masks", *[f"/in/stack{i}_mask.nii.gz" for i in range(n)], "--output", "/out/srr.nii.gz", "--use-masks-srr", "1"]
+            "--filenames", *[f"/in/stack{i}.nii.gz" for i in range(n)], "--filenames-masks", *[f"/in/stack{i}_mask.nii.gz" for i in range(n)], "--output", "/out/srr.nii.gz", "--use-masks-srr", "1"] + (["--write-motion-correction", "1"] if args.mouvement else [])
 debut = time.time()
 with open(f"{sortie}/niftymic.log", "w") as j:
     r = subprocess.run(commande, stdout=j, stderr=subprocess.STDOUT, timeout=args.delai_h * 3600)

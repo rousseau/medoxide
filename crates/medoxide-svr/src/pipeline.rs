@@ -14,6 +14,7 @@ use crate::align::{reconstruct_with_motion_correction, AlignmentReport, LoopConf
 use crate::bias::{estimate_bias_fields, BiasConfig, BiasFields};
 use crate::consensus::{fuse_runs, S2sConsensus};
 use crate::diff::RobustConfig;
+use crate::poses_externes::PosesExternes;
 use crate::recon::{reconstruction_grid, GridSpec, ReconstructionProblem, SlicePoses};
 use crate::s2s::{phase, register_slices_s2s, S2sConfig};
 use crate::{Stack, SvrError};
@@ -499,6 +500,72 @@ pub fn reconstruct(
             })
         }
     }
+}
+
+/// **Reconstruit un volume aux poses figées d'un autre outil** (matrice croisée de F5.2.1, colonne « reconstruction de
+/// medoxide ») : aucune estimation du mouvement. Étapes :
+///
+/// 1. grille de [`reconstruction_grid`] (boîte des masques **à l'en-tête**, plus la marge) ;
+/// 2. poses recalées rigidement sur l'en-tête ([`PosesExternes::calees_sur_en_tete`], Kabsch), pour que cette grille
+///    contienne le cerveau quel que soit le repère de sortie de l'outil ;
+/// 3. coupes absentes du fichier retirées du masque (jamais placées à l'identité) ;
+/// 4. la fin de la chaîne coupe-coupe aux réglages de `config` : champ de biais de chaque stack estimé aux poses et
+///    corrigé (si `s2s_bias_rounds > 0`, avec le garde `s2s_bias_min_reduction`), reconstruction (Tikhonov, ou Huber
+///    si `edge_kappa > 0`), échelle par coupe (`slice_scale_rounds`), rejet robuste (`robust_rounds`).
+///
+/// Les réglages du mouvement (`motion`, `s2s_*` hors biais, `s2v_*`) sont sans effet. Le rapport par coupe est vide ;
+/// `excluded` liste les coupes absentes. Les poses rendues sont les poses calées (l'identité calée pour une coupe
+/// absente).
+///
+/// # Erreurs
+/// [`SvrError::NotEnoughStacks`] ; [`SvrError::PoseMismatch`] ; celles de [`PosesExternes::calees_sur_en_tete`], du
+/// champ de biais et de la reconstruction.
+pub fn reconstruct_with_external_poses(
+    stacks: &[Stack],
+    externes: &PosesExternes,
+    config: &ReconstructionConfig,
+) -> Result<ReconstructionOutput, SvrError> {
+    if stacks.len() < 2 {
+        return Err(SvrError::NotEnoughStacks);
+    }
+    let grid = reconstruction_grid(stacks, config.resolution_mm, config.margin_mm)?;
+    let (calees, _) = externes.calees_sur_en_tete(stacks)?;
+    let utiles = calees.sans_les_absentes(stacks)?;
+    let mut poses = calees.poses().clone();
+    // les coupes absentes gardent le seul calage (l'identité calée) : elles ne contribuent pas
+    let g = externes.calage_sur_en_tete(stacks)?;
+    for (s, stack) in stacks.iter().enumerate() {
+        for k in calees.absentes(s) {
+            debug_assert!(k < stack.dim().2);
+            poses.set(s, k, g);
+        }
+    }
+    let corriges = if config.s2s_bias_rounds > 0 {
+        phase("champ de biais (aux poses externes)", || -> Result<_, SvrError> {
+            Ok(correct_stacks(
+                &utiles,
+                &estimate_bias_fields(&utiles, &poses, &BiasConfig::default())?,
+                config.s2s_bias_min_reduction,
+            ))
+        })?
+    } else {
+        utiles
+    };
+    let volume = phase("reconstruction du volume", || {
+        reconstruct_with_poses(&grid, &corriges, &poses, config)
+    })?;
+    let (utilises, volume) = scale_refinement(&grid, corriges, &poses, volume, config)?;
+    let volume = robust_refinement(&grid, &utilises, &poses, volume, config)?;
+    let excluded = (0..stacks.len())
+        .flat_map(|s| calees.absentes(s).into_iter().map(move |k| (s, k)))
+        .collect();
+    Ok(ReconstructionOutput {
+        grid,
+        volume,
+        poses,
+        slices: Vec::new(),
+        excluded,
+    })
 }
 
 /// Refuse les réglages de consensus incohérents : consensus avec le coupe-volume, moins de deux lancements, médiane à deux lancements.
