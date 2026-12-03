@@ -1346,7 +1346,7 @@ mod tests {
         let analyse = |args: &[&str]| {
             let cli = Cli::try_parse_from(std::iter::once("medx").chain(args.iter().copied())).unwrap();
             match cli.command {
-                super::Command::Svr {
+                Some(super::Command::Svr {
                     action:
                         super::SvrAction::Simulate {
                             motion,
@@ -1362,7 +1362,7 @@ mod tests {
                             no_recenter,
                             ..
                         },
-                } => super::config_simulation(
+                }) => super::config_simulation(
                     motion,
                     amplitude,
                     interleaved,
