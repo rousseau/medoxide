@@ -12392,12 +12392,16 @@ mod tests {
                 )
             })
             .collect();
-        let attendues: [u64; 4] = [
-            6979914938435424673,
-            5240878286591737327,
-            17756321101287233842,
-            14471395011525650189,
-        ];
+        // Le modèle `lisse` tire des gaussiennes par Box–Muller (`ln`, `cos`) : la bibliothèque mathématique de macOS ne
+        // rend pas les mêmes bits que celle de Linux. L'empreinte de Linux est celle d'avant le déplacement (identité
+        // vérifiée sur la PGX le 7 novembre 2026, retrouvée sur x86_64 le 3 décembre) ; celle de macOS a été relevée
+        // par la CI le 3 décembre 2026, après la réunion dans `main`, et ne sert que de témoin de régression.
+        let lisse = if cfg!(target_os = "macos") {
+            11086343432190993356
+        } else {
+            5240878286591737327
+        };
+        let attendues: [u64; 4] = [6979914938435424673, lisse, 17756321101287233842, 14471395011525650189];
         for ((m, e), a) in empreintes.iter().zip(attendues) {
             assert_eq!(*e, a, "modèle {m}");
         }
