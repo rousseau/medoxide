@@ -1,0 +1,34 @@
+[package]
+name = "medoxide-ulf"
+version.workspace = true
+edition.workspace = true
+description = "Reconstruction IRM ultra-bas champ (48 mT) : modèle direct avec champ B0 et son adjoint (étape 1), voir docs/ULF.md"
+
+[dependencies]
+# FFT sur CPU, toute taille (base mixte) : la plus rapide aux tailles utiles d'après oxide/bench/ulf-essais.md.
+rustfft = "6.4"
+ndarray = { workspace = true }
+# Lignes de lecture traitées en parallèle.
+rayon = { workspace = true }
+# INR (grille de hachage + MLP) et pertes de l'estimation jointe, avec gradients ; `flex` : backend CPU (tests, f64).
+burn = { workspace = true, features = ["autodiff", "optim", "flex"] }
+# Poids du DRUNet (state_dict PyTorch lu directement) et leur empreinte.
+burn-store = { workspace = true }
+sha2 = { workspace = true }
+# Lecture des paires d'acquisitions (P6, `entrees`).
+medoxide-ismrmrd = { path = "../medoxide-ismrmrd" }
+# Fichier de recalage de l'étape 2 (`sr::lire_recalage`) et cas de test (HDF5 écrits par h5py, complexes compris) ;
+# déjà dans le graphe par medoxide-ismrmrd.
+hdf5 = { package = "hdf5-metno", version = "0.15", features = ["static", "complex"] }
+
+[dev-dependencies]
+# Écriture des volumes de l'exemple `ulf_sr` (NIfTI, affine cohérente).
+nifti = { workspace = true }
+medoxide-core = { path = "../medoxide-core" }
+
+[features]
+cuda = ["burn/cuda"]
+# Autoréglage des noyaux et fusion des opérations de CubeCL (CUDA, wgpu), absents sans les options par défaut de burn
+# (workspace) : à l'essai (docs/ULF.md, durée du DRUNet), non activés par défaut.
+autotune = ["burn/autotune"]
+fusion = ["burn/fusion"]
