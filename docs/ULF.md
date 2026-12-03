@@ -1846,3 +1846,61 @@ Lecture : le recalage de Rust, parti d'une étape 1 différente de celle de la r
 l'écart est le plus grand sur subB xy, le plan au plus grand mouvement (≈ 12 mm de translation). L'écart aux données
 est du même ordre qu'avec le recalage de fmi, un peu meilleur pour subB. Durées sur la RTX avec le GPU partagé
 (déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) : à reprendre sur une machine libre.
+
+## S1.1 : commande `medx ulf` (conception, 2026-12-03)
+
+Premier jalon du branchement de la chaîne ULF sur oxide (S1, mi-janvier 2027) : la chaîne de `ulf_sr` (étape 1 de
+chaque plan, `recalage::recaler`, `sr::reconstruire`, écriture) devient une fonction de bibliothèque de `medoxide-ulf`
+(module `chaine`), que l'exemple `ulf_sr` et la nouvelle sous-commande `medx ulf` appellent toutes deux. Aucune méthode
+ne change : les volumes doivent être ceux de `ulf_sr`.
+
+### Ce qui change
+
+- **`medoxide_ulf::chaine`** : `executer(ismrmrd, sortie, options, a_priori, device, journal)` ; options : graine,
+  nombre d'itérations, déformation de lecture, dossier de l'étape 1 et fichier de recalage facultatifs (pour reprendre).
+  Écrit toutes les sorties, y compris l'étape 1 et le recalage quand ils sont donnés (le dossier de sortie se suffit
+  pour reprendre), et `provenance.json`. Les noms de fichiers viennent de `medoxide_core::contrat` (source unique,
+  comme pour les commandes BIDS).
+- **`medx ulf <dossier ISMRMRD> -o <sortie>`** : options `--device`, `--seed`, `--iterations`, `--stage1 <dossier>`,
+  `--registration <h5>`, `--no-deformation`, `--no-prior`, `--weights <a priori>` (défaut : `MEDOXIDE_ULF_A_PRIORI`,
+  vérifié par SHA-256). Noms d'options en anglais comme le reste de `medx` (`--stage1` et `--registration` pour
+  `--etape1` et `--recalage` de `ulf_sr`).
+- **Sorties** (dans `<sortie>`) : `sr_a1.nii.gz`, `sr_a0.5.nii.gz` (affine actuelle : diagonale, pas de 1 mm ; le repère
+  de la machine et le RAS de l'ADR 0029 de Spinloop feront une PR suivante), `sr.tsv`, `recalage.h5`,
+  `etape1/<plan>.h5`, `provenance.json`.
+- **`medx --describe`** : entrée `ulf`. Le schéma `oxide-describe/1` ne décrit aujourd'hui que des commandes BIDS
+  (guioxide, `docs/donnees.md`, section 5, « Portée ») ; `medx ulf` n'en a pas (les données ISMRMRD ne sont pas du
+  BIDS). Ajouts proposés, sans changer de version (champs et valeurs nouveaux seulement) : `"bids": {"mode": "none"}`,
+  cardinalités `run` (un fichier par exécution, motif relatif au dossier `-o`) et `per_plane` (`{plane}` parmi les plans
+  trouvés), natures `registration` et `reconstruction` (fichiers HDF5). À faire valider côté guioxide.
+- **Feature cargo `ulf` de `medx`**, activée par défaut (décision structurante, voir plus bas).
+
+### Critères (écrits avant le code)
+
+Règle des seuils de G6 : max(seuil fixe, 2 × dispersion), la dispersion étant celle de `ulf_sr` lui-même sur GPU
+(additions atomiques).
+
+1. **(a) Mêmes volumes que `ulf_sr`.** sub000, PGX, CUDA, depuis l'étape 1 de Rust de G5.3 (`--stage1`), sans
+   déformation (comme G6.5) : `medx ulf` (branche) contre `ulf_sr <dossier> calcul` de `main` (a97c0cd), et deux
+   exécutions de ce `ulf_sr` pour la dispersion. Volume (α = 1 et 0,5) : écart relatif L2 ≤ max(1e-6, 2 × dispersion) ;
+   positions du recalage sur la grille native, max ≤ max(1e-4 mm, 2 × dispersion) ; écarts aux données par plan
+   ≤ max(1e-6, 2 × dispersion) en relatif. Rapporté sans seuil : écart à G6.5 (même calcul, RTX).
+2. **(b) Sorties déclarées écrites.** Chaque sortie de `ulf` dans `medx --describe` (table `medoxide_core::contrat`)
+   existe après une exécution, sur le cas synthétique (test) et sur l'essai réel ; les fichiers écrits sont tous
+   déclarés.
+3. **(c) Provenance.** `provenance.json` contient : outil, version et commit de medoxide, ligne de commande et options,
+   graine, dispositif, SHA-256 de chaque fichier d'entrée (ISMRMRD, et étape 1 et recalage s'ils sont donnés) et des
+   poids de l'a priori, durées par étape (étape 1 par plan, recalage, assemblage, PnP-HQS, total) ; vérifié par test.
+4. **(d) Plates-formes.** Tests sans données privées (cas synthétique de `tests/sr.rs` : chaîne avec étape 1 et recalage
+   donnés, sorties, provenance, reprise) verts sur macOS arm64 et Linux x86_64 (CI) et Linux aarch64 (PGX) ;
+   `cargo fmt`, `clippy -D warnings`.
+5. **Essai réel** : `medx ulf` de bout en bout (étape 1 calculée, graine 0) sur sub000, PGX, CUDA ; durées par étape
+   et écarts à G6.5 rapportés, sans seuil.
+
+### Décision structurante à prendre : feature `ulf` de `medx`
+
+`medx` dépendrait de `medoxide-ulf`, donc de `hdf5-metno` statique : la compilation de HDF5 demande `cmake`, que la
+RTX n'a pas (`bench/chaine.sh` y compile `medx`). Proposition : feature `ulf` activée par défaut (`medx` complet
+partout où `cmake` existe : Mac, PGX, CI) ; `--no-default-features` donne le `medx` d'avant (sans HDF5) là où `cmake`
+manque. Autres voies : feature désactivée par défaut (aucune machine ne change, mais `medx ulf` absent d'un build
+ordinaire), binaire séparé, ou `cmake` installé sur la RTX (`setup/install.sh`).
