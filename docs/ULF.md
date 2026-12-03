@@ -1887,3 +1887,53 @@ Le partage du GPU ne coûtait donc presque rien : de 30 à 290 s sur le total. D
 G6.1 et G6.2 restent plus lents que fmi (non analysé : quelques dizaines de secondes par sujet). G6.3 est plus rapide
 que fmi sur CUDA. Sur Metal, les étages sur l'attache aux données prennent environ 2,3 fois la durée sur CUDA.
 
+
+## Tour de Spinloop et G1 (GNL) : conception et critères (2026-12-03)
+
+Demande de François (projet Spinloop, 3 déc.) : reconstruire de bout en bout un tour de référence joué par Spinloop
+(S31, 3 déc., fantôme : trois orientations, une paire T1w A et une paire TSEv4 Leiden dans chacune, 12 volumes sur 12),
+avec la GNL de l'équipe. Deux écarts à ce que la chaîne savait faire, et la GNL.
+
+**1. Les orientations de Spinloop.** La chaîne ne connaissait que les plans de fmi (`yz`, `xy`, `zx` : lectures selon
+y, x et z). Le tour de Spinloop ne lit jamais selon x : o1 = `yz`, o2 = `zx`, o3 = `yx` (lecture y, phase 1 x, phase 2 z).
+La permutation des axes ([`recalage::permutation_plan`]) et l'axe replié ([`sr::axe_repli`]) ne sont plus une table :
+ils se déduisent des lettres du plan ([`sr::axes_du_plan`] : lecture, phase 1, puis l'axe restant ; la référence est
+rangée (y, z, x) comme le plan yz, et l'axe replié est celui qui code x en phase). Les trois plans de fmi redonnent
+exactement l'ancienne table (test `plans_de_spinloop`), donc rien ne change pour eux. Les six permutations sont
+acceptées ; `yz` reste la référence obligatoire. Pour `yx`, x est la phase 1 (axe natif 1, replié), le plan est carré
+(115 × 115 × 45) comme l'exige `iso2mm`.
+
+**2. G1 : la GNL appliquée au volume super-résolu** (module [`gnl`], options `--gnl…` de `ulf_sr`). La conception de
+G2 prévoyait d'insérer la GNL dans le calcul des coordonnées sources de R_p. Plus simple et équivalent au rééchantillonnage
+près : le déplacement d(r) vient des seules bobines, il est le même pour les trois plans (lus ou codés en phase) et ne
+change pas avec la polarité (Baldwin 2007 ; Quillien, fmi). Les plans étant recalés sur le plan yz, lui-même déformé, la
+SR rend l'objet vu à travers d : on le ramène sur la grille vraie par rappel, V(r) = V_d(r + d(r)) · det(I + ∇d(r)),
+comme `correct_pair.py` de fmi sans son terme B0 (déjà traité par A_{p,a}). Convention : celle de `spinloop_calib.gnl`
+(ADR 0035 de Spinloop : harmoniques solides réelles sans phase de Condon-Shortley, signes par axe), modèle désigné par
+son empreinte (`--gnl-sha256`), jamais versionné. Repère de la référence : axes (y, z, x) de la machine, 1 mm, indice
+N/2 au centre du champ de vue (`--gnl-centre`, l'isocentre par défaut), indice croissant avec la coordonnée de la
+machine (convention de l'export de Spinloop, `spinloop_recon.ulf_pairs` : phases tournées pour que l'indice croisse
+avec k). Au-delà de `--gnl-limite-x` le long du tunnel (valeur de la machine, privée), d est gelé à sa valeur à la limite.
+`--gnl-sans-lineaire` retire les termes l = 1 : ils sont relatifs aux échelles des gradients des données de l'ajustement
+(TSEv2), alors que l'état calibré de Spinloop porte ses propres échelles (M11) ; la lecture, elle, est en plus recalée
+par κ.
+
+Ce qui n'est pas vérifié : que l'indice de la référence croisse bien avec chaque coordonnée de la machine pour des
+fichiers de Spinloop (un signe faux sur un axe appliquerait d au point symétrique). Sur le fantôme centré de S31, d reste
+sous le millimètre (moins de 1 mm à moins de 80 mm de l'isocentre selon le modèle) : la correction y est petite, et
+cette donnée ne peut pas trancher le signe ; un placement décentré le pourrait.
+
+**Critères (écrits avant le code).**
+
+1. Parité de d(r) avec `spinloop_calib.gnl` : coefficients synthétiques et d(r) attendus versionnés dans les deux dépôts
+   (`tests/donnees/gnl_parite.json`, `python/spinloop-calib/tests/data/gnl_parity.json` de Spinloop), deux jeux de signes,
+   26 points : ≤ 1e-9 mm.
+2. Correction d'un volume : un modèle nul rend le volume ; un modèle d'échelle pure (l = 1) donne la dilatation attendue,
+   jacobien compris (≤ 1e-5 relatif) ; au-delà de la limite, le déplacement est gelé.
+3. Plans : les permutations et axes repliés de fmi inchangés ; `yx` → permutation [0, 2, 1], axe replié 1.
+4. Le modèle est refusé s'il n'a pas l'empreinte demandée, avant tout calcul.
+5. Tour S31 sur la RTX (`scripts/ulf_tour.sh`, lancé par `spinloop_recon.tour run`), rapporté sans seuil : écart aux
+   données par plan, recalage (NCC, κ), bilan de la GNL (|d| max et rms dans l'objet, det min).
+
+**Résultats des critères 1 à 4 (2026-12-03)** : `tests/gnl.rs`, 6 tests verts (Linux x86_64, CPU) ; parité au 1e-9 mm
+sur les 52 valeurs (26 points × 2 jeux de signes) ; dilatation à 1e-5 près, det = 1 + a à 1e-9.

@@ -3,7 +3,9 @@
 //!
 //!     cargo run --release -p medoxide-ulf --example ulf_sr [--features cuda] -- \
 //!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
-//!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation]
+//!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation] \
+//!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
+//!          [--gnl-sans-lineaire]]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
 //! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
@@ -13,10 +15,15 @@
 //! - `--etape1` : dossier de `<plan>.h5` (`b0_hz`, `u`), sorties de `ulf_paire` ou `scripts/etape1_h5.py` ; sans lui,
 //!   l'étape 1 est calculée (graine `--graine`, fixée une fois avant le premier plan) et écrite dans
 //!   `<sortie>/etape1/` ;
-//! - a priori : poids de `MEDOXIDE_ULF_A_PRIORI` (vérifiés par SHA-256) ; `--sans-a-priori` : débruiteur identité.
+//! - a priori : poids de `MEDOXIDE_ULF_A_PRIORI` (vérifiés par SHA-256) ; `--sans-a-priori` : débruiteur identité ;
+//! - `--gnl` : modèle de non-linéarité des gradients (G1, `medoxide_ulf::gnl`), appliqué au volume super-résolu ;
+//!   `--gnl-sha256` refuse un autre fichier que celui désigné ; signes des axes du modèle contre ceux joués (défaut
+//!   1,1,1), centre du champ de vue dans la machine (mm, défaut l'isocentre), limite de confiance le long du tunnel
+//!   (mm, valeur de la machine : jamais dans le dépôt), `--gnl-sans-lineaire` retire les termes l = 1.
 //!
 //! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320, pas de 1 mm, affine diagonale comme
-//! dans fmi), `sr.tsv` (écart aux données par plan et par α ; gains, σ, w_p, durées).
+//! dans fmi), avec `--gnl` aussi `sr_a<α>_gnl.nii.gz` (même grille, corrigée), `sr.tsv` (écart aux données par plan et
+//! par α ; gains, σ, w_p, durées ; bilan de la GNL).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,6 +34,7 @@ use burn::tensor::DType;
 use medoxide_ulf::drunet::Drunet;
 use medoxide_ulf::entrees::depuis_fichiers;
 use medoxide_ulf::etape1::etape1;
+use medoxide_ulf::gnl::{corriger_volume, GeometrieReference, ModeleGnl};
 use std::collections::BTreeMap;
 
 use medoxide_ulf::recalage::{recaler, ReglagesChaine};
@@ -46,6 +54,18 @@ struct Options {
     graine: u64,
     iterations: Option<usize>,
     deformation: bool,
+    gnl: Option<PathBuf>,
+    gnl_sha256: Option<String>,
+    gnl_signes: [f64; 3],
+    gnl_centre: [f64; 3],
+    gnl_limite_x: Option<f64>,
+    gnl_sans_lineaire: bool,
+}
+
+fn trois(texte: &str) -> [f64; 3] {
+    let v: Vec<f64> = texte.split(',').map(|x| x.trim().parse().expect("nombre")).collect();
+    assert_eq!(v.len(), 3, "trois valeurs séparées par des virgules : {texte}");
+    [v[0], v[1], v[2]]
 }
 
 fn options() -> Options {
@@ -60,6 +80,12 @@ fn options() -> Options {
         graine: 0,
         iterations: None,
         deformation: true,
+        gnl: None,
+        gnl_sha256: None,
+        gnl_signes: [1.0; 3],
+        gnl_centre: [0.0; 3],
+        gnl_limite_x: None,
+        gnl_sans_lineaire: false,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -69,6 +95,12 @@ fn options() -> Options {
             "--graine" => o.graine = args.next().expect("graine").parse().expect("entier"),
             "--iterations" => o.iterations = Some(args.next().expect("n").parse().expect("entier")),
             "--sans-deformation" => o.deformation = false,
+            "--gnl" => o.gnl = Some(args.next().expect("modèle GNL").into()),
+            "--gnl-sha256" => o.gnl_sha256 = Some(args.next().expect("empreinte")),
+            "--gnl-signes" => o.gnl_signes = trois(&args.next().expect("sx,sy,sz")),
+            "--gnl-centre" => o.gnl_centre = trois(&args.next().expect("x,y,z")),
+            "--gnl-limite-x" => o.gnl_limite_x = Some(args.next().expect("mm").parse().expect("nombre")),
+            "--gnl-sans-lineaire" => o.gnl_sans_lineaire = true,
             _ => panic!("option inconnue : {a}"),
         }
     }
@@ -143,6 +175,15 @@ fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) {
 fn main() {
     let o = options();
     std::fs::create_dir_all(&o.sortie).unwrap();
+    // le modèle GNL est lu avant tout calcul : un fichier absent ou d'une autre empreinte arrête tout de suite
+    let gnl = o.gnl.as_ref().map(|f| {
+        let m = ModeleGnl::lire(f, o.gnl_signes, o.gnl_sha256.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+        if o.gnl_sans_lineaire {
+            m.sans_lineaire()
+        } else {
+            m
+        }
+    });
     let t0 = Instant::now();
     let dossier_etape1 = match &o.etape1 {
         Some(d) => d.clone(),
@@ -206,11 +247,37 @@ fn main() {
         )
     })
     .unwrap_or_else(|e| panic!("{e}"));
+    let mut bilans = Vec::new();
     for (alpha, v) in &r.volumes {
         ecrire_nifti(&o.sortie.join(format!("sr_a{alpha}.nii.gz")), v);
+        if let Some(m) = &gnl {
+            let geo = GeometrieReference {
+                centre_mm: o.gnl_centre,
+                limite_x_mm: o.gnl_limite_x,
+            };
+            let (c, b) = corriger_volume(v, m, &geo);
+            println!(
+                "GNL, α = {alpha} : |d| max {:.2} mm, rms {:.2} mm, det min {:.3}, {} voxels au-delà de la limite",
+                b.deplacement_max_mm, b.deplacement_rms_mm, b.jacobien_min, b.voxels_au_dela
+            );
+            ecrire_nifti(&o.sortie.join(format!("sr_a{alpha}_gnl.nii.gz")), &c);
+            bilans.push((*alpha, b));
+        }
     }
     let mut t = std::fs::File::create(o.sortie.join("sr.tsv")).unwrap();
     writeln!(t, "grandeur\tplan\talpha\tvaleur").unwrap();
+    if let Some(m) = &gnl {
+        writeln!(t, "gnl_sha256\t\t\t{}", m.sha256).unwrap();
+        writeln!(t, "gnl_sans_lineaire\t\t\t{}", o.gnl_sans_lineaire as u8).unwrap();
+    }
+    for (alpha, b) in &bilans {
+        writeln!(
+            t,
+            "gnl_deplacement_max_mm\t\t{alpha}\t{}\ngnl_deplacement_rms_mm\t\t{alpha}\t{}\ngnl_jacobien_min\t\t{alpha}\t{}\ngnl_voxels_au_dela\t\t{alpha}\t{}",
+            b.deplacement_max_mm, b.deplacement_rms_mm, b.jacobien_min, b.voxels_au_dela
+        )
+        .unwrap();
+    }
     for (alpha, plan, e) in &r.ecarts {
         writeln!(t, "ecart_aux_donnees\t{plan}\t{alpha}\t{e}").unwrap();
         println!("écart aux données {plan}, α = {alpha} : {e:.4}");
