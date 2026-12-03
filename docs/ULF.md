@@ -1847,7 +1847,7 @@ l'écart est le plus grand sur subB xy, le plan au plus grand mouvement (≈ 12 
 est du même ordre qu'avec le recalage de fmi, un peu meilleur pour subB. Durées sur la RTX avec le GPU partagé
 (déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) : à reprendre sur une machine libre.
 
-## M1 : profil de bruit en miroir pour inv, conception (2026-12-03, à valider)
+## M1 : profil de bruit en miroir pour inv, conception (validée le 2026-12-03)
 
 fmi a changé l'estimation du profil de bruit le long de la lecture (commit `ae6d2e7`, branche
 `fix/noise-profile-mirror`, pas encore dans `main` de fmi). Le portage suit fmi @ 904827d, qui précède ce changement.
@@ -1912,12 +1912,12 @@ Règle de G6 : max(seuil fixe, 2 × dispersion de fmi entre CPU et CUDA).
      par sujet sur la RTX (≈ 1 h) est retenue.
 6. **Plates-formes** : tests verts sur la CI (Linux x86_64, macOS) ; critères 1 à 3 sur la RTX (CUDA) et sur Metal.
 
-### Décisions à prendre
+### Décisions (validées par François le 2026-12-03)
 
-- **Option ou remplacement.** Proposition : le miroir remplace l'ancienne estimation, sans option, comme dans fmi.
-  Alternative : une option `--profil-commun` pour retrouver les sorties d'avant ; G5.3 et G6.5 resteraient alors
+- **Option ou remplacement.** Retenu : le miroir remplace l'ancienne estimation, sans option, comme dans fmi.
+  Alternative écartée : une option `--profil-commun` pour retrouver les sorties d'avant ; G5.3 et G6.5 resteraient alors
   reproductibles sans revenir à un ancien commit.
-- **Référence de la chaîne (critère 5).** Comparer à fmi corrigé demande d'exécuter fmi, environ 1 h par sujet sur la
-  RTX. Sans cette exécution, seul l'effet du miroir est rapporté (Rust contre Rust).
+- **Référence de la chaîne (critère 5).** Retenu : fmi corrigé est exécuté sur la RTX (≈ 1 h par sujet), en plus de
+  l'effet du miroir (Rust contre Rust).
 - **Moment de la fusion.** S1.1 (`ulf/medx-ulf`, en cours dans une autre session) touche `sr.rs` et `ulf_sr`. M1 sera
   rebasé sur S1.1 si S1.1 est fusionné avant.
