@@ -1897,10 +1897,13 @@ Règle des seuils de G6 : max(seuil fixe, 2 × dispersion), la dispersion étant
 5. **Essai réel** : `medx ulf` de bout en bout (étape 1 calculée, graine 0) sur sub000, PGX, CUDA ; durées par étape
    et écarts à G6.5 rapportés, sans seuil.
 
-### Décision structurante à prendre : feature `ulf` de `medx`
+### Décision structurante : feature `ulf` de `medx`
 
 `medx` dépendrait de `medoxide-ulf`, donc de `hdf5-metno` statique : la compilation de HDF5 demande `cmake`, que la
 RTX n'a pas (`bench/chaine.sh` y compile `medx`). Proposition : feature `ulf` activée par défaut (`medx` complet
 partout où `cmake` existe : Mac, PGX, CI) ; `--no-default-features` donne le `medx` d'avant (sans HDF5) là où `cmake`
 manque. Autres voies : feature désactivée par défaut (aucune machine ne change, mais `medx ulf` absent d'un build
 ordinaire), binaire séparé, ou `cmake` installé sur la RTX (`setup/install.sh`).
+
+**Décision (2026-12-03, François)** : feature `ulf` activée par défaut, et `cmake` installé par `setup/install.sh`
+d'oxide sur les trois architectures (apt sous Linux, Homebrew sous macOS), vérifié par `bin/oxide doctor`.
