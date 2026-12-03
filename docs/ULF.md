@@ -1845,4 +1845,45 @@ Lecture : le recalage de Rust, parti d'une étape 1 différente de celle de la r
 `mo_joint`, décision 4), retombe à quelques dixièmes de millimètre de celui de fmi (pas de la grille BR : 2 mm) ;
 l'écart est le plus grand sur subB xy, le plan au plus grand mouvement (≈ 12 mm de translation). L'écart aux données
 est du même ordre qu'avec le recalage de fmi, un peu meilleur pour subB. Durées sur la RTX avec le GPU partagé
-(déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) : à reprendre sur une machine libre.
+(déformation de fmi sur le CPU, calculs courts de G6.1 sur le GPU) ; reprises sur la RTX libre le 2026-12-03 (section
+suivante).
+
+## G6 : critère 6 et durées sur la RTX libre (2026-12-03)
+
+**Critère 6 : tenu.**
+
+- **Tests synthétiques** (`tests/recalage.rs`) : verts sur Linux x86_64 et macOS arm64. CI de `main` après la fusion de
+  G6, `cargo test --release`.
+- **Critères 1 à 4 sur Metal** (Mac, `--dispositif wgpu`), sur les mêmes cas de fmi que sur la RTX : 75 mesures tenues
+  sur 75, seuils amendés compris.
+  - G6.1 et G6.2 : 27 sur 27 par sujet.
+  - G6.3 : 6 sur 6 par sujet.
+  - G6.4 : 9 sur 9.
+  - Écarts du même ordre que sur CUDA : déplacement induit ≤ 1,1e-4 mm en G6.3 et ≤ 2,1e-3 mm en G6.4 ; gradient au
+    départ ≤ 7,0e-5.
+
+**Durées, GPU seul** : calcul `1203-083342-medoxide-g6-durees` sur la RTX, `main` @ a97c0cd, mêmes cas. Durées
+par plan, sauf G6.2 (par sujet) et G6.5 (total par sujet).
+
+| Étage | RTX (CUDA) | Mac (Metal) | fmi |
+|---|---|---|---|
+| G6.1 rigide | 5,4 – 6,0 s | 6,5 – 6,8 s | 1,6 – 1,7 s (RTX) |
+| G6.2 κ | 34 s | 74 – 78 s | 5,8 – 6,1 s (RTX) |
+| G6.3 recalage fin, 40 pas | 91 – 92 s | 204 – 216 s | 107 – 116 s (RTX) |
+| G6.4 déformation, 60 pas | 140 – 143 s | 319 – 321 s | hors mémoire sur la RTX |
+| G6.5 recalage (`recaler`), sub000 / subB | 2508 s / 5208 s | — | — |
+| G6.5 total (recalage, assemblage, PnP-HQS), sub000 / subB | 4734 s / 7446 s | — | — |
+
+G6.5 seul sur la RTX redonne les mêmes écarts que le 2026-12-02, à l'arrondi près :
+
+- positions à 0,20 mm (sub000) et 0,74 mm (subB) au plus ;
+- SR à 7,5e-3 et 1,5e-2 de G5.3 ;
+- écarts aux données de +0,09 à +0,14 % et de −0,02 à −0,28 %.
+
+Le partage du GPU ne coûtait donc presque rien : de 30 à 290 s sur le total. Dans le recalage, les SR intermédiaires
+(≈ 2280 s chacune, PnP-HQS ; une pour sub000, qui s'arrête au recalage fin, deux pour subB) pèsent bien plus que les
+étages G6.1 à G6.4 réunis (≈ 230 s pour sub000, ≈ 660 s pour subB).
+
+G6.1 et G6.2 restent plus lents que fmi (non analysé : quelques dizaines de secondes par sujet). G6.3 est plus rapide
+que fmi sur CUDA. Sur Metal, les étages sur l'attache aux données prennent environ 2,3 fois la durée sur CUDA.
+
