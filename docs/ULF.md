@@ -2144,3 +2144,20 @@ Pour les séances Spinloop (moment de phase à 0,2 %), les positions nominales s
 pas nécessaire, comme décidé. Pour les données de la TSE de Magripy (sub000, subB, comme dans G0), d est lu à des
 positions de phase fausses de 10,7 %. C'est une erreur de l'ordre du demi-millimètre, que la variante A de G0 avait
 aussi ; le critère 5 la reproduit à l'identique.
+
+**Critère 3, R_p avec GNL : non tenu tel qu'écrit, tenu au seuil amendé de G2.1** (calcul
+`1204-224828-medoxide-g1-c3b`, RTX, CPU ; cas `scripts/cas_gnl_rp.py`, `FoldedResampler(..., gnl=GnlNative(...))` de
+fmi `g0/sr-gnl` en `float32`, recalage de fmi de sub000, grille de référence étendue à 320, l_min = 2, sans x_max ;
+fichier de cas privé) :
+
+| | yz | xy | zx | seuil écrit | seuil amendé de G2.1 |
+|---|---|---|---|---|---|
+| direct (L2 relatif) | 4,6e-6 | 5,7e-6 | 5,6e-6 | 1e-5 | 5e-5 |
+| adjoint | 1,19e-5 | 1,18e-5 | 1,45e-5 | 1e-5 | 5e-5 |
+| produit scalaire, `f64` (modèle synthétique, `rp_gnl_produit_scalaire`) | ≤ 1e-12 | | | 1e-12 | |
+
+Le critère renvoyait au « seuil de G2.1 » en recopiant sa valeur d'origine (1e-5). G2.1 a été amendé à 5e-5 le 30/11
+pour la même cause : fmi calcule les coordonnées de `grid_sample` en `float32`, alors que Rust les calcule en `f64`
+(sans GNL, R_p était à 1,5–2,1e-5 de fmi). Avec la GNL, la position vraie interpolée par `GnlNative` passe aussi par le
+`float32` de PyTorch dans fmi. **Amendement proposé** : seuil du critère 3 = celui de G2.1 amendé (5e-5), produit
+scalaire inchangé. En attente de la décision de François.
