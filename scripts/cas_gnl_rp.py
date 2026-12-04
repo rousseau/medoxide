@@ -18,7 +18,9 @@ x_max = float(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] != "none" else N
 sys.path.insert(0, str(fmi / "src"))
 sys.path.insert(0, str(fmi / "jungle/francois/super_resolution"))
 import mo_gnl  # noqa: E402
-from mo_operators import FOLD_AXIS, FoldedResampler  # noqa: E402
+from mo_operators import FoldedResampler  # noqa: E402
+
+FOLD_AXIS = {"yz": 2, "zx": 1, "xy": None}  # mo_sr1mm.FOLD_AXIS
 
 EXT = 320
 REF = (230, 230, EXT)
