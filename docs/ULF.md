@@ -2068,7 +2068,8 @@ reste borné par |∇d| × (κ − 1) × |r|. Il sera mesuré (critère 2) et no
   `l_min` et `x_max`, jamais les coefficients.
 - **Lecture du JSON.** Le workspace n'a pas de lecteur JSON (`medoxide_core::json` ne fait qu'écrire). Deux voies :
   `serde_json` en dépendance directe (il est déjà dans `Cargo.lock`, tiré par Burn), ou un petit lecteur dans
-  `medoxide_core::json`. C'est une décision structurante (dépendance hors du workspace) : posée à François, voir plus bas.
+  `medoxide_core::json`. **Décision (François, 2026-12-04, 21:34 UTC) : `serde_json`** en dépendance directe de
+  `medoxide-ulf` (déjà dans `Cargo.lock` par Burn).
 
 ### Critères (écrits avant le code)
 
