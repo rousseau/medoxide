@@ -6,7 +6,7 @@ Parties (`--parties`, toutes par défaut), chacune sur les sujets donnés, sorti
 - `svrtk-det` : SVRTK `-debug` deux fois sur tous les stacks (`passe1`, `passe2`) : déterminisme ;
 - `niftymic-replis` : NiftyMIC avec `--write-motion-correction` sur les replis qui n'en ont pas (`sans<i>`) ;
 - `niftymic-det` : NiftyMIC deux fois sur tous les stacks, avec ses transformations (`passe1`, `passe2`) ;
-- `nesvor` : NeSVoR graines 2 et 3 sur tous les stacks et sur chaque repli, et graine 1 sur les replis qui manquent ;
+- `nesvor` : NeSVoR graines 1, 2 et 3 sur tous les stacks et sur chaque repli, toutes sur la machine de la campagne ;
 - `medoxide` : `medx svr recon` aux défauts (`--motion s2s` et `--motion s2v`), graines 1, 2 et 3 (`--s2s-seed`), tous les
   stacks et chaque repli : volume et poses.
 
@@ -100,11 +100,11 @@ def taches(args, sujet):
         niftymic("passe1", tous[1])
         niftymic("passe2", tous[1])
     if "nesvor" in args.parties:
+        # les trois graines sur la même machine (décision du 3 décembre) : la graine 1 des passages antérieurs, faite sur une
+        # autre machine, n'est pas reprise (NeSVoR n'est pas reproductible d'une machine à l'autre à graine égale)
         for nom, indices in [tous] + replis(n):
-            for graine in (2, 3):
+            for graine in (1, 2, 3):
                 nesvor(nom, indices, graine)
-            if nom != "tous" and not os.path.exists(f"{base}/nesvor_{nom}/coupes"):
-                nesvor(nom, indices, 1)
     if "medoxide" in args.parties:
         for nom, indices in [tous] + replis(n):
             for mouvement in ("s2s", "s2v"):
