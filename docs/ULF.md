@@ -1959,9 +1959,12 @@ sans explication pour l'instant.
 0,43 mm (yz / xy / zx), volume à 1,3e-2 / 1,4e-2 (α = 1 / 0,5), écarts aux données à moins de 0,5 % (1,5048 / 1,8061 /
 1,5275 à α = 1). C'est l'ordre déjà vu en G5 (« de bout en bout ») : l'étape 1 fixe la SR à 1 % près.
 
-**Mémoire sur la RTX.** La première exécution de C d'un seul tenant (calcul `1203-173317-medoxide-s11-c`) a fini
-l'étape 1, puis manqué de mémoire GPU (11 Go) dans la première SR intermédiaire du recalage : les pools de mémoire de
-CubeCL gardaient ce que l'étape 1 avait alloué. `ulf_sr` faisait de même (même ordre des étapes) ; G6.5 n'y était pas
-exposé, son étape 1 étant reprise. Correctif (68d4251) : `device.memory_cleanup()` après l'étape 1, sans effet sur les
-résultats. C a été reprise depuis son étape 1 (`--stage1`, calcul `1203-175159-medoxide-s11-c2`), ce que la reprise
-est faite pour permettre.
+**Mémoire sur la RTX (11 Go) : limite connue, non corrigée.** La chaîne d'un seul tenant (étape 1 calculée puis
+recalage dans le même processus) manque de mémoire GPU dans la première SR intermédiaire du recalage : calculs
+`1203-173317-medoxide-s11-c` (154 Mo refusés) et `1204-204303-medoxide-s11-c4` (1,37 Go refusés, étape 1 en
+150 + 145 + 145 s, RTX seule). `ulf_sr` a la même limite (même ordre des étapes) ; G6.5 n'y était pas exposé, son
+étape 1 étant reprise. Essayé sans succès : `device.memory_cleanup()` après l'étape 1 (68d4251, annulé ensuite) ; les
+pools de CubeCL gardent ce que l'étape 1 a alloué. Contournement : deux appels, l'étape 1 puis la reprise
+`--stage1 <sortie>/etape1` dans un nouveau processus (C : calculs `1203-173317-medoxide-s11-c` puis
+`1203-175159-medoxide-s11-c2`). Sur la PGX (128 Go) et sur Metal, la question ne se pose pas. Suite possible :
+`medx ulf` qui lance l'étape 1 dans un processus fils.
