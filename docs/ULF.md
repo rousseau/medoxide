@@ -2104,6 +2104,11 @@ plans) ne tournent sur ces séances. Plus tard, le 27/11 (séances `T0715`, `T07
 des paires 3D reg/inv 230 × 115 × 45 (lecture suréchantillonnée ×2), dans le seul plan `yzx`. Elles permettraient une
 validation par plan (étape 1, contrôle « two-step », erreur aux patchs du CT), pas la SR. Le choix est posé à François.
 
+**Décision (François, 2026-12-04, 21:34 UTC) : (a) + (b).** Tout de suite, validation plan par plan sur les paires 3D
+reg/inv `yzx` du 27/11 : étape 1, contrôle « two-step », erreur aux patchs du CT. La validation de la SR avec GNL se
+fera sur une séance fantôme Spinloop dédiée, trois plans en reg/inv : celle du jalon S1, à préparer côté Spinloop.
+Le critère 6 se lit donc par plan pour l'instant.
+
 ## G1 : résultats (2026-12-04, en cours)
 
 **Critère 1, harmoniques : tenu** (`tests/gnl.rs`, cas `tests/donnees/gnl_harmoniques.h5` écrit par
