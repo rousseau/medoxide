@@ -71,3 +71,109 @@ pub fn harmoniques_solides(r: [f64; 3], lm: &[(usize, i64)], r0: f64) -> Vec<f64
         })
         .collect()
 }
+
+/// Pas (mm) des différences centrées du jacobien (`mo_gnl.H_JAC`).
+pub const H_JACOBIEN: f64 = 0.5;
+/// Itérations et tolérance (mm) de l'inversion de G par Newton (`mo_gnl.NEWTON_ITER`, `NEWTON_TOL`).
+pub const NEWTON_ITER: usize = 30;
+pub const NEWTON_TOL: f64 = 1e-6;
+/// Pas maximal d'une itération de Newton, par composante (mm) : amortissement de `mo_gnl.invert`.
+pub const PAS_MAX: f64 = 10.0;
+
+/// Modèle de GNL : d_k(r) = Σ c[k][lm] S_lm(r), en mm, à la position vraie r ; la position encodée est q = r + d(r).
+/// Seuls les termes de degré l ≥ `l_min` sont appliqués (G1 : `l_min` = 2, κ du recalage absorbe l = 1).
+#[derive(Clone, Debug)]
+pub struct ModeleGnl {
+    /// Rayon de référence (mm).
+    pub r0: f64,
+    /// Couples (l, m) des colonnes des coefficients.
+    pub lm: Vec<(usize, i64)>,
+    /// Coefficients (mm) des axes x, y, z du repère des gradients.
+    pub coefficients: [Vec<f64>; 3],
+    /// Plus petit degré appliqué.
+    pub l_min: usize,
+}
+
+/// Point inversé : position vraie r telle que G(r) = q, det ∇G(r), résidu |G(r) − q| (mm).
+#[derive(Clone, Copy, Debug)]
+pub struct Antecedent {
+    pub r: [f64; 3],
+    pub det: f64,
+    pub residu: f64,
+}
+
+fn det3(a: &[[f64; 3]; 3]) -> f64 {
+    a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+}
+
+/// Résout a x = b (règle de Cramer ; a de taille 3, déterminant non nul).
+fn resoudre3(a: &[[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
+    let d = det3(a);
+    std::array::from_fn(|k| {
+        let mut ak = *a;
+        for (i, ligne) in ak.iter_mut().enumerate() {
+            ligne[k] = b[i];
+        }
+        det3(&ak) / d
+    })
+}
+
+impl ModeleGnl {
+    /// Déplacement d(r) (mm), termes de degré ≥ `l_min`.
+    pub fn deplacement(&self, r: [f64; 3]) -> [f64; 3] {
+        let s = harmoniques_solides(r, &self.lm, self.r0);
+        std::array::from_fn(|k| {
+            self.lm
+                .iter()
+                .zip(&s)
+                .zip(&self.coefficients[k])
+                .filter(|((lm, _), _)| lm.0 >= self.l_min)
+                .map(|((_, s), c)| s * c)
+                .sum()
+        })
+    }
+
+    /// Jacobien ∇G = I + ∇d au point r, par différences centrées de pas [`H_JACOBIEN`] (comme `mo_gnl._jacobian`).
+    pub fn jacobien(&self, r: [f64; 3]) -> [[f64; 3]; 3] {
+        let mut j = [[0.0; 3]; 3];
+        for k in 0..3 {
+            let (mut p, mut q) = (r, r);
+            p[k] += H_JACOBIEN;
+            q[k] -= H_JACOBIEN;
+            let (dp, dq) = (self.deplacement(p), self.deplacement(q));
+            for i in 0..3 {
+                j[i][k] = (dp[i] - dq[i]) / (2.0 * H_JACOBIEN) + if i == k { 1.0 } else { 0.0 };
+            }
+        }
+        j
+    }
+
+    /// Antécédent de la position encodée q par G(r) = r + d(r) : départ r = q − d(q), puis Newton amorti (pas borné à
+    /// [`PAS_MAX`] par composante), arrêt sous [`NEWTON_TOL`] mm ou après [`NEWTON_ITER`] itérations (`mo_gnl.invert`).
+    pub fn antecedent(&self, q: [f64; 3]) -> Antecedent {
+        let d = self.deplacement(q);
+        let mut r: [f64; 3] = std::array::from_fn(|k| q[k] - d[k]);
+        for _ in 0..NEWTON_ITER {
+            let d = self.deplacement(r);
+            let res: [f64; 3] = std::array::from_fn(|k| r[k] + d[k] - q[k]);
+            if res.iter().map(|v| v * v).sum::<f64>().sqrt() < NEWTON_TOL {
+                break;
+            }
+            let j = self.jacobien(r);
+            if det3(&j).abs() <= 1e-6 {
+                break;
+            }
+            let pas = resoudre3(&j, res);
+            for k in 0..3 {
+                r[k] -= pas[k].clamp(-PAS_MAX, PAS_MAX);
+            }
+        }
+        let d = self.deplacement(r);
+        Antecedent {
+            r,
+            det: det3(&self.jacobien(r)),
+            residu: (0..3).map(|k| (r[k] + d[k] - q[k]).powi(2)).sum::<f64>().sqrt(),
+        }
+    }
+}

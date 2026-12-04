@@ -92,3 +92,58 @@ fn comme_fmi_a_1e_12() {
     println!("harmoniques solides, écart relatif L2 à fmi : {ecart:.2e}");
     assert!(ecart <= 1e-12, "{ecart:e}");
 }
+
+/// Modèle synthétique (pas le modèle privé) : quelques coefficients de l = 1 à 4, déplacements de quelques mm.
+fn modele_synthetique(l_min: usize) -> medoxide_ulf::gnl::ModeleGnl {
+    let lm = indices_lm(1, 4);
+    let c = |graine: f64| -> Vec<f64> {
+        lm.iter()
+            .enumerate()
+            .map(|(i, (l, _))| 3.0 * ((i as f64 + graine) * 1.7).sin() / *l as f64)
+            .collect()
+    };
+    medoxide_ulf::gnl::ModeleGnl {
+        r0: R0,
+        lm: lm.clone(),
+        coefficients: [c(0.3), c(1.1), c(2.9)],
+        l_min,
+    }
+}
+
+#[test]
+fn l_min_retire_les_termes_lineaires() {
+    let (m1, m2) = (modele_synthetique(1), modele_synthetique(2));
+    let lineaire = |r: [f64; 3]| -> [f64; 3] {
+        let (a, b) = (m1.deplacement(r), m2.deplacement(r));
+        std::array::from_fn(|k| a[k] - b[k])
+    };
+    // la différence est linéaire en r : d(2r) = 2 d(r)
+    let r = [20.0, -35.0, 50.0];
+    let (a, b) = (lineaire(r), lineaire(r.map(|c| 2.0 * c)));
+    for k in 0..3 {
+        assert!((b[k] - 2.0 * a[k]).abs() < 1e-12, "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn antecedent_inverse_g() {
+    let m = modele_synthetique(2);
+    for r in [
+        [0.0, 0.0, 0.0],
+        [60.0, -40.0, 25.0],
+        [-90.0, 70.0, -55.0],
+        [100.0, 10.0, 80.0],
+    ] {
+        let d = m.deplacement(r);
+        let q: [f64; 3] = std::array::from_fn(|k| r[k] + d[k]);
+        let a = m.antecedent(q);
+        let ecart = (0..3).map(|k| (a.r[k] - r[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(
+            a.residu < 1e-6 && ecart < 1e-5,
+            "r {r:?} : retrouvé {:?} (résidu {})",
+            a.r,
+            a.residu
+        );
+        assert!(a.det > 0.0);
+    }
+}
