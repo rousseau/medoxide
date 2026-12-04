@@ -1629,6 +1629,37 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 - **Quoi (méthode, tests)** : deux préconditions de mes propres tests étaient fausses (une rampe de contraste ×8 ne donne qu'un rapport ≈ 2,7 entre les bandes mesurées ; une transformation `3v + 40` qui laisse les zéros à zéro n'est pas affine). Écrire dans le test la précondition (`assert!(avant > 3.0)`) a révélé la première tout de suite. Les mutants (variance non lissée, moyenne sans masque) sont tués ; le premier a demandé d'ajouter un critère (l'écart type de `|valeur|`).
 - **Où** : `crates/medoxide-svr/src/s2s.rs` (`normalisation_locale_coupe`), `crates/medoxide-svr/src/lib.rs` (`Volume::locally_normalised`, `Stack::locally_normalised`), `crates/medoxide-svr/src/recon.rs` (`the_local_normalisation_removes_gain_and_offset_and_respects_the_mask`).
 
+## 2026-11-07 — Remonter du code de test vers un module de production : `pub(crate)` et `cfg_attr`
+
+- **Quoi (concept)** : un élément Rust est privé par défaut ; `pub(crate)` le rend visible dans toute la crate mais pas pour les autres crates (ici, `medx` ne le voit pas), ce qui évite d'élargir l'API publique. Un module `#[cfg(test)]` n'existe que pour `cargo test` : ce qui s'y trouve est invisible du code de production. Pour réutiliser un helper de test dans un programme, on le déplace dans un module ordinaire, et les tests l'importent par `use crate::module::{…}`. Tant qu'aucun code de production ne l'appelle, le compilateur signale du code mort ; `#[cfg_attr(not(test), allow(dead_code))]` n'applique `allow(dead_code)` que hors tests, et se retire dès que le simulateur utilise le module.
+- **Quoi (méthode)** : avant de déplacer les générateurs de mouvement vrai d'E2, un test d'empreinte (repliement XOR des bits de toutes les poses de quatre modèles, graine fixée) est écrit sur l'ancien code, ses valeurs sont figées, puis il est relancé après le déplacement : le texte des fonctions est extrait par script, pas retapé, et l'identité est vérifiée bit à bit.
+- **Où** : `crates/medoxide-svr/src/mouvement.rs`, `crates/medoxide-svr/src/lib.rs` (déclaration du module), `crates/medoxide-svr/src/recon.rs` (`the_true_motion_models_keep_their_recorded_fingerprints`).
+
+## 2026-11-07 — Simulateur indépendant : B-spline cubique, sinc fenêtré, bruit de Rice, et une fenêtre qui ne s'annule pas
+
+- **Quoi (concept)** : une B-spline cubique interpole une image par des polynômes de degré 3 par morceaux. Pour qu'elle passe exactement par les échantillons, on calcule d'abord des coefficients par un préfiltre récursif de pôle `z = √3 − 2` (un passage causal, un anticausal), puis on combine 4 coefficients par axe avec les poids `(1−t)³/6, (3t³−6t²+4)/6, …` ; ces poids sont positifs et de somme 1. Un noyau « sinc fenêtré » est un sinc (passe-bas idéal) multiplié par une fenêtre pour borner son support ; le bruit de Rice est le module d'un signal complexe à bruit gaussien : `√((s + σn₁)² + (σn₂)²)`, avec `E[R²] = s² + 2σ²`.
+- **Quoi (méthode)** : chaque brique est testée contre une référence écrite à part (nœuds exacts, polynôme cubique, réponse en fréquence par une DFT directe, moments de Rice calculés à la main) puis soumise à des mutations (poids, pôle, gain, forme du profil, partie imaginaire, normalisation) qui doivent faire échouer au moins un test. Premier essai : une fenêtre de Hamming ne retombe qu'à 0,08 au bord du support, la coupure brutale rendait la variance du profil discret très sensible au pas (écart de 79 % à T/4) ; avec la fenêtre de Hann, qui s'annule, l'écart est de 0,3 %.
+- **Où** : `crates/medoxide-svr/src/simulation.rs` (`BSpline3`, `profil_de_coupe`, `noyau_dans_le_plan`, `bruit_de_rice`).
+
+## 2026-11-07 — Aléa reproductible en parallèle : une graine par (pile, coupe), jamais un générateur partagé
+
+- **Quoi (concept)** : avec `rayon`, l'ordre dans lequel les fils traitent les coupes change d'une exécution à l'autre ; un générateur aléatoire unique, consommé au fil de l'eau, donnerait un bruit différent à chaque fois. On donne donc à chaque coupe son propre générateur, initialisé par une graine dérivée de (graine du banc, étiquette, pile, coupe) par un mélange de bits (SplitMix64) : le bruit d'une coupe ne dépend plus de ce que font les autres.
+- **Quoi (méthode)** : un oracle linéaire valide l'assemblage entier : une source en rampe doit donner, à chaque pixel simulé, la rampe au centre du pixel (la B-spline reproduit les fonctions linéaires, les noyaux symétriques de somme 1 les laissent inchangées) ; avec un mouvement par coupe, le modèle direct de la reconstruction doit donner la même valeur, ce qui contrôle que les deux modèles partagent la convention de pose. Quatre mutations (mouvement ignoré, décimation décalée d'un sous-pixel, bruit doublé, échelles non appliquées) font échouer au moins un test chacune.
+- **Où** : `crates/medoxide-svr/src/simulation.rs` (`simuler_pile`, `ChampDeBiais`, `echelles_par_coupe`, `graine_de`, `ecrire_pile`).
+
+## 2026-11-07 — Flou gaussien dans le plan : convoluer deux noyaux ajoute leurs variances
+
+- **Quoi (concept)** : convoluer deux noyaux revient à enchaîner leurs deux flous, et les **variances s'additionnent** (σ² total = σ₁² + σ₂²), pas les écarts types. Un noyau de résolution (sinc fenêtré) convolué par une gaussienne d'écart type σ donne donc un noyau de variance « celle du sinc + σ² ». Pour la largeur de bord 10–90 % d'une marche, la gaussienne seule donne 2,563 σ ; avec un autre flou de largeur `l₀` on obtient `√(l₀² + (2,563 σ)²)` (somme en quadrature).
+- **Quoi (méthode)** : le noyau s'allonge avec σ (± 3σ en plus), donc la grille fine intermédiaire de `coupe_propre` ne peut plus avoir une marge fixe de 3 pixels : sa marge se déduit de la longueur du noyau. Deux oracles analytiques (variance du noyau, largeur de bord d'une marche) et une mutation sur chaque maillon de la chaîne (noyau, transmission du réglage, option de la CLI) font échouer au moins un test.
+- **Où** : `crates/medoxide-svr/src/simulation.rs` (`noyau_dans_le_plan`, `coupe_propre`) ; option `--inplane-blur-mm` de `medx svr simulate` (`crates/medx/src/main.rs`).
+
+## 2026-11-19 — Médiane sur les rotations, et des fils qui empruntent sans copier
+
+- **Quoi (concept, géométrie)** : une moyenne arithmétique de matrices de rotation n'est pas une rotation, et une moyenne suit un lancement aberrant. La **médiane de Fréchet** minimise la somme des distances géodésiques (l'angle de la rotation relative). On la calcule par **Weiszfeld dans l'espace tangent** : depuis l'estimation `M`, chaque rotation devient un vecteur « axe × angle », `log(Mᵀ R_j)` (`Rotation3::scaled_axis`) ; on fait le pas de la médiane géométrique (moyenne pondérée par 1/distance) et on revient sur SO(3) par l'exponentielle (`Rotation3::from_scaled_axis`). Quand l'estimation tombe sur une donnée (distance nulle, poids infini), la **correction de Vardi et Zhang** décide : si la résultante des directions vers les autres données est de norme ≤ la multiplicité de ce point, c'est la médiane. D'où le comportement voulu : à K = 3, deux lancements d'accord donnent exactement leur pose, quelle que soit la troisième. La translation se médianise par la **position monde du centre de la coupe** (médiane géométrique de R³), jamais coordonnée par coordonnée (le résultat dépendrait des axes).
+- **Quoi (concept, Rust)** : `std::thread::scope` lance des fils qui peuvent **emprunter** des données de la fonction appelante (`&[Stack]`, `&Device`) sans `Arc` ni copie : le compilateur sait que tous les fils sont joints à la sortie du bloc. Chaque fil exécute son lancement dans son propre pool rayon (`ThreadPoolBuilder::num_threads(N / K)`, `pool.install`), pour que K lancements ne se disputent pas le pool global. Une panique d'un fil est relancée telle quelle (`resume_unwind`). Le résultat ne dépend ni de l'ordonnancement ni de la taille des pools, parce que les boucles parallèles du coupe-coupe rendent leurs résultats dans l'ordre (`par_iter().collect()`) : testé en comparant au bit près le consensus à trois lancements faits chacun sur un seul fil.
+- **Quoi (méthode)** : le test « défaut identique au bit près » (empreinte SHA-256 des poses et du volume) est écrit et commité **avant** le code, sur `main` ; la factorisation du coupe-coupe en `s2s_chain` doit le laisser passer tel quel. Limite écrite : la pose consensus est exactement équivariante à un mouvement rigide du lancement de référence, mais changer de lancement de référence ne la laisse pas exactement identique (deux ajustements de Kabsch par moindres carrés ne se composent pas exactement) ; cet écart n'est pas mesuré.
+- **Où** : `crates/medoxide-svr/src/consensus.rs`, `crates/medoxide-svr/src/pipeline.rs` (`s2s_chain`, `s2s_motion`, `check_consensus`), `crates/medoxide-svr/src/recon.rs` (`the_default_slice_to_slice_output_is_bit_identical`, `the_seed_consensus_is_exact_aligned_and_equivariant`, `the_pipeline_runs_and_fuses_the_seed_consensus`).
+
 ## 2026-11-20 — Lire du HDF5 et du XML : types composés par nom, arbre emprunté, égalité au bit près
 
 - **Quoi (concept)** : `roxmltree::Document<'a>` est un arbre XML **emprunté** au texte : ses nœuds pointent dans la
@@ -1744,3 +1775,17 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
   bras du `match` : sans la feature, la sous-commande n'existe pas du tout (pas d'aide, pas d'erreur à l'exécution).
   `cfg!(feature = "ulf")` (une expression booléenne, pas un attribut) sert là où le code doit compiler dans les deux cas
   (`describe.rs`, qui saute la commande absente).
+
+## 2026-12-03 — Lire un format binaire : `from_be_bytes` et `TryInto` d'une tranche vers un tableau
+
+- **Quoi.** Un `.dof` de MIRTK est une suite d'octets gros-boutistes (octet de poids fort d'abord) : trois `u32`, puis six
+  `f64`. `f64::from_be_bytes` et `u32::from_be_bytes` prennent un **tableau de taille fixe** (`[u8; 8]`, `[u8; 4]`), pas une
+  tranche : `octets.get(a..b)` rend une `Option<&[u8]>` (pas de panique si le fichier est trop court), puis `.try_into()`
+  convertit `&[u8]` en `[u8; 8]` et échoue si la longueur n'est pas la bonne. Les deux échecs deviennent un message d'erreur
+  avec `ok_or_else`.
+- **Pourquoi.** Lire les poses de SVRTK sans MIRTK ni Docker (le lecteur Python passait par `mirtk convert-dof` dans un
+  conteneur) ; l'écrivain inverse utilise `to_be_bytes` et `extend_from_slice`.
+- **Kabsch avec nalgebra.** `Matrix3::svd(true, true)` rend `U` et `Vᵀ` dans des `Option` (on peut ne pas les demander) ; la
+  rotation optimale est `V · diag(1, 1, d) · Uᵀ` avec `d` le signe de `det(V Uᵀ)`, qui écarte une réflexion (elle superpose
+  aussi bien des points coplanaires, cas réel d'une seule coupe présente).
+- **Où.** `crates/medoxide-svr/src/poses_externes.rs` (`decode_dof`, `encode_dof`, `PosesExternes::calage_sur_en_tete`).

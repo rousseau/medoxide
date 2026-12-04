@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use medoxide_svr::pipeline::{DeviceKind, Motion, ReconstructionConfig};
+use medoxide_svr::poses_externes::{self, FormatPoses};
 
 #[derive(Parser)]
 #[command(
@@ -48,6 +49,30 @@ impl From<MotionArg> for Motion {
     }
 }
 
+/// Format des poses d'un autre outil (`--format` de `medx svr recon --poses-externes` et de `medx svr export-poses`).
+#[derive(Clone, Copy, ValueEnum)]
+enum FormatPosesArg {
+    /// SVRTK : dossier de sortie de `mirtk reconstruct … -debug` (`transformationN.dof`, `sliceN.nii.gz`)
+    Svrtk,
+    /// NiftyMIC : dossier `motion_correction` (`<stack>.tfm`, `<stack>_slice<k>.tfm`)
+    Niftymic,
+    /// NeSVoR : dossier des coupes de sortie (`--output-slices`)
+    Nesvor,
+    /// medoxide : fichier de `medx svr recon --poses` (pile par son nom, ou par son rang dans `--input`)
+    Tsv,
+}
+
+impl From<FormatPosesArg> for FormatPoses {
+    fn from(f: FormatPosesArg) -> FormatPoses {
+        match f {
+            FormatPosesArg::Svrtk => FormatPoses::Svrtk,
+            FormatPosesArg::Niftymic => FormatPoses::Niftymic,
+            FormatPosesArg::Nesvor => FormatPoses::Nesvor,
+            FormatPosesArg::Tsv => FormatPoses::Tsv,
+        }
+    }
+}
+
 /// Mise à jour des poses pendant un balayage coupe-coupe, telle qu'écrite sur la ligne de commande (`--s2s-update`).
 #[derive(Clone, Copy, ValueEnum)]
 enum UpdateArg {
@@ -62,6 +87,27 @@ impl From<UpdateArg> for medoxide_svr::s2s::S2sUpdate {
         match u {
             UpdateArg::GaussSeidel => Self::GaussSeidel,
             UpdateArg::Jacobi => Self::Jacobi,
+        }
+    }
+}
+
+/// Consensus de graines du coupe-coupe, tel qu'écrit sur la ligne de commande (`--s2s-consensus`).
+#[derive(Clone, Copy, ValueEnum)]
+enum ConsensusArg {
+    /// Un seul lancement
+    None,
+    /// Médiane, coupe par coupe, des poses de plusieurs lancements à graines différentes
+    Median,
+    /// Poses du lancement le plus central, sans fusion (témoin)
+    Best,
+}
+
+impl From<ConsensusArg> for medoxide_svr::consensus::S2sConsensus {
+    fn from(c: ConsensusArg) -> Self {
+        match c {
+            ConsensusArg::None => Self::None,
+            ConsensusArg::Median => Self::Median,
+            ConsensusArg::Best => Self::Best,
         }
     }
 }
@@ -133,6 +179,71 @@ enum SliceTimingArg {
     Auto,
 }
 
+/// Modèle de mouvement vrai de `medx svr simulate` (`--motion`).
+#[derive(Clone, Copy, ValueEnum)]
+enum MouvementSimule {
+    /// Aucun mouvement : les piles sont à leur pose d'en-tête
+    None,
+    /// Une pose tirée au hasard, indépendamment, pour chaque coupe
+    Independent,
+    /// Marche autorégressive le long de chaque pile (coupes voisines dans le temps : poses proches)
+    Smooth,
+    /// Marche lisse avec des sauts (probabilité 0,08 par coupe)
+    Jumps,
+    /// Un seul décalage rigide par pile
+    PerStack,
+}
+
+/// Moteur des valeurs sans bruit de `medx svr simulate` (`--forward-model`).
+#[derive(Clone, Copy, ValueEnum)]
+enum MoteurSimule {
+    /// B-spline cubique, profil de coupe et noyau dans le plan en sinc fenêtré : indépendant de la reconstruction
+    Independent,
+    /// Modèle direct de la reconstruction (PSF gaussienne, trilinéaire) : pour mesurer le « crime inverse »
+    Reconstruction,
+}
+
+/// Réglages du simulateur d'après les arguments de `medx svr simulate`.
+#[allow(clippy::too_many_arguments)]
+fn config_simulation(
+    motion: MouvementSimule,
+    amplitude: f64,
+    interleaved: bool,
+    noise_pct: f64,
+    bias_pct: f64,
+    slice_scale_pct: f64,
+    seed: u64,
+    forward_model: MoteurSimule,
+    slice_profile_factor: f64,
+    inplane_blur_mm: f64,
+    no_recenter: bool,
+) -> medoxide_svr::simulation::ConfigSimulation {
+    use medoxide_svr::simulation::{ConfigSimulation, Moteur};
+    ConfigSimulation {
+        mouvement: match motion {
+            MouvementSimule::None => "aucun",
+            MouvementSimule::Independent => "independante",
+            MouvementSimule::Smooth => "lisse",
+            MouvementSimule::Jumps => "sauts",
+            MouvementSimule::PerStack => "stack",
+        }
+        .into(),
+        amplitude,
+        entrelace: interleaved,
+        bruit_pct: noise_pct,
+        biais_pct: bias_pct,
+        echelle_coupe_pct: slice_scale_pct,
+        graine: seed,
+        moteur: match forward_model {
+            MoteurSimule::Independent => Moteur::Independant,
+            MoteurSimule::Reconstruction => Moteur::ModeleDirect,
+        },
+        facteur_profil: slice_profile_factor,
+        flou_plan_mm: inplane_blur_mm,
+        recentrer: !no_recenter,
+    }
+}
+
 /// Où se font les calculs, tel qu'écrit sur la ligne de commande (`--device`).
 #[derive(Clone, Copy, ValueEnum)]
 enum DeviceArg {
@@ -198,6 +309,15 @@ enum SvrAction {
         /// Écrit aussi le mouvement estimé de chaque coupe (texte : stack, coupe, matrice 4 x 4 en ordre colonne). Hors BIDS
         #[arg(long, conflicts_with = "bids")]
         poses: Option<PathBuf>,
+        /// Poses par coupe d'un autre outil (SVRTK, NiftyMIC, NeSVoR) ou d'un fichier `--poses`, **figées** : aucune
+        /// estimation du mouvement ; poses recalées rigidement sur l'en-tête (Kabsch), coupes absentes exclues, puis
+        /// champ de biais, reconstruction et échelle par coupe aux réglages donnés. Avec `--poses`, écrit les poses
+        /// calées des coupes présentes. Hors BIDS ; demande `--format`
+        #[arg(long, requires = "format", conflicts_with_all = ["bids", "quality", "motion"])]
+        poses_externes: Option<PathBuf>,
+        /// Format de `--poses-externes`
+        #[arg(long, value_enum, requires = "poses_externes")]
+        format: Option<FormatPosesArg>,
         /// Racine d'un jeu de données BIDS : lit les stacks de `sub-X/ses-Y/anat/` et leurs masques dans
         /// `<étude>/derivatives/medx-fetalbet/`, écrit dans `<étude>/derivatives/medx-svr/sub-X/ses-Y/anat/` (volume
         /// `_desc-svr_T2w.nii.gz` et son `.json`, `_desc-svr_motion.tsv`, `_desc-svr_slicequality.tsv`) ; `<étude>` est le
@@ -241,6 +361,12 @@ enum SvrAction {
         /// Avec `--motion s2s` : graine de l'ordre aléatoire des coupes (sans effet avec `--s2s-update jacobi`)
         #[arg(long, default_value_t = ReconstructionConfig::default().s2s_seed)]
         s2s_seed: u64,
+        /// Avec `--motion s2s` : consensus de graines (expérimental) : plusieurs lancements du coupe-coupe à graines `--s2s-seed`, `--s2s-seed` + 1…, en parallèle, fusionnés coupe par coupe
+        #[arg(long, value_enum, default_value_t = ConsensusArg::None)]
+        s2s_consensus: ConsensusArg,
+        /// Avec `--s2s-consensus` : nombre de lancements (défaut 3 ; au moins 2, au moins 3 pour `median`)
+        #[arg(long)]
+        s2s_consensus_runs: Option<usize>,
         /// Avec `--motion s2s` : alignement par blocs, gradient calculé coupe par coupe en parallèle (expérimental)
         #[arg(long)]
         s2s_block_parallel_gradient: bool,
@@ -357,6 +483,81 @@ enum SvrAction {
         /// Écart maximal entre barycentres de masques, en mm, pour que deux stacks soient dans le même groupe
         #[arg(long, default_value_t = medoxide_svr::DEFAULT_GROUP_GAP_MM)]
         group_gap_mm: f64,
+    },
+    /// Écrit des poses (fichier de `medx svr recon --poses`) au format d'entrée d'un autre outil, pour qu'il reconstruise à
+    /// ces poses figées (matrice croisée de F5.2.1) : SVRTK (`-transformations`), NiftyMIC (`--dir-input-mc`), NeSVoR
+    /// (`--input-slices`)
+    ExportPoses {
+        /// Les stacks des poses, dans le même ordre (deux au moins)
+        #[arg(long, num_args = 2.., required = true)]
+        input: Vec<PathBuf>,
+        /// Masques cérébraux, un par stack et dans le même ordre
+        #[arg(long, num_args = 2.., required = true)]
+        mask: Vec<PathBuf>,
+        /// Poses au format de `medx svr recon --poses`
+        #[arg(long)]
+        poses: PathBuf,
+        /// Format de sortie (svrtk, niftymic ou nesvor)
+        #[arg(long, value_enum)]
+        format: FormatPosesArg,
+        /// Dossier de sortie (créé s'il manque)
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Avec `--format svrtk` : dossier `-debug` d'un passage de SVRTK sur les mêmes stacks et le même masque, qui fixe
+        /// la numérotation des coupes de SVRTK
+        #[arg(long)]
+        svrtk_reference: Option<PathBuf>,
+    },
+    /// Simule des piles 2D depuis un volume source (banc de vérité terrain) : mouvement vrai, biais, échelle de coupe et bruit de Rice connus ; écrit les piles, leurs masques et les poses vraies
+    Simulate {
+        /// Volume source NIfTI (reconstruction de haute qualité), dont le contenu est la vérité
+        #[arg(long)]
+        source: PathBuf,
+        /// Masque du cerveau de la source : sert à centrer les piles et à vérifier qu'elles le couvrent (sinon, voxels de plus de 3 % du maximum)
+        #[arg(long)]
+        source_mask: Option<PathBuf>,
+        /// Piles gabarits (NIfTI, par exemple trois piles réelles) : seuls leur en-tête et leurs dimensions servent (orientation, pas, épaisseur, nombre de coupes)
+        #[arg(long, num_args = 1.., required = true)]
+        template: Vec<PathBuf>,
+        /// Dossier de sortie (créé si besoin)
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Préfixe des fichiers écrits
+        #[arg(long, default_value = "sim")]
+        name: String,
+        /// Modèle de mouvement vrai
+        #[arg(long, value_enum, default_value = "none")]
+        motion: MouvementSimule,
+        /// Amplitude du mouvement, en degrés et en mm (tirages bornés par ± amplitude)
+        #[arg(long, default_value_t = 3.0)]
+        amplitude: f64,
+        /// Acquisition entrelacée (coupes paires puis impaires) ; écrit aussi un `SliceTiming` par pile
+        #[arg(long)]
+        interleaved: bool,
+        /// Écart type du bruit de Rice, en % de l'intensité moyenne du tissu
+        #[arg(long, default_value_t = 0.0)]
+        noise_pct: f64,
+        /// Amplitude du biais multiplicatif lisse, en %
+        #[arg(long, default_value_t = 0.0)]
+        bias_pct: f64,
+        /// Écart type, en %, du logarithme du facteur d'échelle de chaque coupe
+        #[arg(long, default_value_t = 0.0)]
+        slice_scale_pct: f64,
+        /// Graine de tout le tirage (poses, bruit, biais, échelles)
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Moteur des valeurs sans bruit
+        #[arg(long, value_enum, default_value = "independent")]
+        forward_model: MoteurSimule,
+        /// Facteur appliqué à la largeur à mi-hauteur du profil de coupe (1 : l'épaisseur nominale ; calibrage sur des piles réelles)
+        #[arg(long, default_value_t = 1.0)]
+        slice_profile_factor: f64,
+        /// Écart type, en mm, d'un flou gaussien isotrope ajouté dans le plan de la coupe (0 : aucun ; compensation calibrée sur des piles réelles ; moteur independent seulement)
+        #[arg(long, default_value_t = 0.0)]
+        inplane_blur_mm: f64,
+        /// Garde les piles gabarits à leur position au lieu de les recentrer sur le cerveau de la source (comparaison à des piles réelles au même emplacement)
+        #[arg(long)]
+        no_recenter: bool,
     },
 }
 
@@ -574,6 +775,7 @@ fn svr_recon(
     device: Option<DeviceArg>,
     config: &ReconstructionConfig,
     slice_timing: SliceTimingArg,
+    externes: Option<&(PathBuf, FormatPoses)>,
 ) -> ExitCode {
     if let Some(Err(e)) = device.map(DeviceArg::verifie) {
         eprintln!("medx svr recon : {e}");
@@ -617,15 +819,22 @@ fn svr_recon(
             ..config.clone()
         };
         eprintln!(
-            "{} stacks, {n_coupes} coupes ; mouvement {:?}, calculs {}",
+            "{} stacks, {n_coupes} coupes ; mouvement {}, calculs {}",
             stacks.len(),
-            config.motion,
+            if externes.is_some() {
+                "figé (poses externes)".to_string()
+            } else {
+                format!("{:?}", config.motion)
+            },
             match kind {
                 DeviceKind::Wgpu => "GPU (wgpu)",
                 DeviceKind::Cpu => "CPU (flex)",
                 DeviceKind::Cuda => "GPU (CUDA)",
             }
         );
+        if let Some((chemin, format)) = externes {
+            return recon_aux_poses_externes(&stacks, masques, chemin, *format, destination, config);
+        }
         let sortie_reconstruction =
             medoxide_svr::pipeline::reconstruct(&stacks, config, &medoxide_svr::pipeline::autodiff_device(kind))?;
         match destination {
@@ -661,6 +870,101 @@ fn svr_recon(
             ExitCode::FAILURE
         }
     }
+}
+
+/// `medx svr export-poses` : lit les stacks, leurs masques et les poses (TSV), écrit les poses au format d'entrée de
+/// l'outil (voir [`poses_externes::write_svrtk`], [`poses_externes::write_niftymic`], [`poses_externes::write_nesvor`]).
+fn svr_export_poses(
+    entrees: &[PathBuf],
+    masques: &[PathBuf],
+    poses: &std::path::Path,
+    format: FormatPoses,
+    dossier: &std::path::Path,
+    reference: Option<&std::path::Path>,
+) -> ExitCode {
+    if masques.len() != entrees.len() {
+        eprintln!(
+            "medx svr export-poses : {} masque(s) pour {} stack(s)",
+            masques.len(),
+            entrees.len()
+        );
+        return ExitCode::FAILURE;
+    }
+    let resultat = (|| -> Result<usize, medoxide_svr::SvrError> {
+        let mut stacks = medoxide_svr::read_stacks(entrees)?;
+        for (s, m) in stacks.iter_mut().zip(masques) {
+            s.set_brain_mask(m)?;
+        }
+        let lues = poses_externes::lire_tsv(poses, &stacks)?;
+        match format {
+            FormatPoses::Svrtk => {
+                let Some(reference) = reference else {
+                    return Err(medoxide_svr::SvrError::ExternalPoses {
+                        path: dossier.to_path_buf(),
+                        detail: "--format svrtk demande --svrtk-reference (numérotation des coupes de SVRTK)"
+                            .to_string(),
+                    });
+                };
+                poses_externes::write_svrtk(reference, dossier, &stacks, &lues)?
+            }
+            FormatPoses::Niftymic => poses_externes::write_niftymic(dossier, &stacks, &lues)?,
+            FormatPoses::Nesvor => poses_externes::write_nesvor(dossier, &stacks, &lues)?,
+            FormatPoses::Tsv => lues.write_tsv(&stacks, &dossier.join("poses.tsv"))?,
+        }
+        Ok(lues.nombre())
+    })();
+    match resultat {
+        Ok(n) => {
+            println!(
+                "{n} poses écrites dans {dossier:?} ({})",
+                poses_externes::description(format)
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("medx svr export-poses : {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `medx svr recon --poses-externes` : lit les poses de l'autre outil, rapporte leur couverture et leur calage sur
+/// l'en-tête, reconstruit aux poses figées ([`medoxide_svr::pipeline::reconstruct_with_external_poses`]) et écrit le
+/// volume, et les poses calées des coupes présentes si `--poses` est donné. Rend le chemin du volume.
+fn recon_aux_poses_externes(
+    stacks: &[medoxide_svr::Stack],
+    masques: &[PathBuf],
+    chemin: &std::path::Path,
+    format: FormatPoses,
+    destination: &DestinationSvr,
+    config: &ReconstructionConfig,
+) -> Result<PathBuf, medoxide_svr::SvrError> {
+    let DestinationSvr::Libre { volume, poses, .. } = destination else {
+        unreachable!("--poses-externes est exclusif de --bids (clap)")
+    };
+    let externes = poses_externes::lire(format, chemin, stacks, masques)?;
+    let c = externes.couverture(stacks)?;
+    let (calees, g) = externes.calees_sur_en_tete(stacks)?;
+    let angle = ((g.fixed_view::<3, 3>(0, 0).trace() - 1.0) / 2.0)
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    eprintln!(
+        "poses externes ({}) : {} coupes, {} des {} coupes à masque, {} stack(s) ; case {} ; calage sur l'en-tête : {angle:.2}°, {:.2} mm",
+        poses_externes::description(format),
+        externes.nombre(),
+        c.coupes_presentes,
+        c.coupes_a_masque,
+        c.piles,
+        if c.evaluable() { "évaluable" } else { "non évaluable (moins de 50 % des coupes ou d'un stack)" },
+        g.fixed_view::<3, 1>(0, 3).norm()
+    );
+    let sortie = medoxide_svr::pipeline::reconstruct_with_external_poses(stacks, &externes, config)?;
+    sortie.write_volume(volume)?;
+    if let Some(p) = poses {
+        calees.write_tsv(stacks, p)?;
+    }
+    Ok(volume.clone())
 }
 
 /// Masque de chaque pile de `medx svr recon --bids`, les mêmes règles que `medx fetalbet --bids` : les piles de la session (ou celles de `--input`) et leurs masques.
@@ -721,6 +1025,36 @@ fn svr_qc(
 
 /// Affiche la géométrie de chaque stack, puis la boîte de l'ensemble (repère monde RAS+, mm).
 /// Avec des masques cérébraux, repère aussi les groupes de stacks qui partagent un repère.
+/// `medx svr simulate` : simule les piles, écrit les fichiers et rapporte la couverture du cerveau de chacune.
+fn svr_simulate(
+    source: &std::path::Path,
+    masque_source: Option<&std::path::Path>,
+    gabarits: &[PathBuf],
+    dossier: &std::path::Path,
+    nom: &str,
+    config: &medoxide_svr::simulation::ConfigSimulation,
+) -> ExitCode {
+    match medoxide_svr::simulation::simuler(source, masque_source, gabarits, dossier, nom, config) {
+        Ok(rapport) => {
+            for (pile, couverture) in rapport.piles.iter().zip(&rapport.couverture_du_cerveau) {
+                println!("{} : {:.1} % du cerveau couvert", pile.display(), 100.0 * couverture);
+                if *couverture < 0.99 {
+                    eprintln!(
+                        "medx svr simulate : attention, {} ne couvre pas tout le cerveau de la source",
+                        pile.display()
+                    );
+                }
+            }
+            println!("poses vraies : {}", rapport.poses_vraies.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("medx svr simulate : {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn svr_info(chemins: &[PathBuf], masques: &[PathBuf], ecart_mm: f64) -> ExitCode {
     if !masques.is_empty() && masques.len() != chemins.len() {
         eprintln!(
@@ -1080,12 +1414,68 @@ fn main() -> ExitCode {
         } => svr_info(&input, &mask, group_gap_mm),
         Command::Svr {
             action:
+                SvrAction::ExportPoses {
+                    input,
+                    mask,
+                    poses,
+                    format,
+                    output_dir,
+                    svrtk_reference,
+                },
+        } => svr_export_poses(
+            &input,
+            &mask,
+            &poses,
+            format.into(),
+            &output_dir,
+            svrtk_reference.as_deref(),
+        ),
+        Command::Svr {
+            action:
+                SvrAction::Simulate {
+                    source,
+                    source_mask,
+                    template,
+                    output_dir,
+                    name,
+                    motion,
+                    amplitude,
+                    interleaved,
+                    noise_pct,
+                    bias_pct,
+                    slice_scale_pct,
+                    seed,
+                    forward_model,
+                    slice_profile_factor,
+                    inplane_blur_mm,
+                    no_recenter,
+                },
+        } => {
+            let config = config_simulation(
+                motion,
+                amplitude,
+                interleaved,
+                noise_pct,
+                bias_pct,
+                slice_scale_pct,
+                seed,
+                forward_model,
+                slice_profile_factor,
+                inplane_blur_mm,
+                no_recenter,
+            );
+            svr_simulate(&source, source_mask.as_deref(), &template, &output_dir, &name, &config)
+        }
+        Command::Svr {
+            action:
                 SvrAction::Recon {
                     input,
                     mask,
                     output,
                     quality,
                     poses,
+                    poses_externes,
+                    format,
                     bids,
                     participant,
                     session,
@@ -1099,6 +1489,8 @@ fn main() -> ExitCode {
                     s2s_sweeps,
                     s2s_update,
                     s2s_seed,
+                    s2s_consensus,
+                    s2s_consensus_runs,
                     s2s_block_parallel_gradient,
                     s2s_coarse_sigma,
                     s2s_coarse_sweeps,
@@ -1136,6 +1528,8 @@ fn main() -> ExitCode {
                 s2s_sweeps,
                 s2s_update: s2s_update.into(),
                 s2s_seed,
+                s2s_consensus: s2s_consensus.into(),
+                s2s_consensus_runs: s2s_consensus_runs.unwrap_or(ReconstructionConfig::default().s2s_consensus_runs),
                 s2s_block_parallel_gradient,
                 s2s_coarse_sigma_pixels: s2s_coarse_sigma,
                 s2s_coarse_sweeps,
@@ -1163,6 +1557,15 @@ fn main() -> ExitCode {
                 s2v_cycles,
                 ..Default::default()
             };
+            // refus avant toute lecture : nombre de lancements sans consensus actif, puis réglages incohérents
+            if s2s_consensus_runs.is_some() && matches!(s2s_consensus, ConsensusArg::None) {
+                eprintln!("medx svr recon : --s2s-consensus-runs demande --s2s-consensus median ou best");
+                return ExitCode::FAILURE;
+            }
+            if let Err(e) = medoxide_svr::pipeline::check_consensus(&config) {
+                eprintln!("medx svr recon : {e}");
+                return ExitCode::FAILURE;
+            }
             let (entrees, masques, destination) = match (&bids, output) {
                 (Some(racine), _) => {
                     match svr_recon_bids(
@@ -1194,7 +1597,16 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            svr_recon(&entrees, &masques, &destination, device, &config, slice_timing)
+            let externes = poses_externes.zip(format).map(|(p, f)| (p, FormatPoses::from(f)));
+            svr_recon(
+                &entrees,
+                &masques,
+                &destination,
+                device,
+                &config,
+                slice_timing,
+                externes.as_ref(),
+            )
         }
         Command::Fetalbet {
             input,
@@ -1277,6 +1689,117 @@ mod tests {
     use clap::{CommandFactory, Parser};
 
     use super::{calcul_des_reseaux, Cli, DeviceArg};
+
+    /// `medx svr simulate` : les options de la ligne de commande arrivent, telles quelles, dans `ConfigSimulation` (câblage), et les défauts sont ceux d'un
+    /// simulateur sans mouvement ni bruit.
+    #[test]
+    fn the_simulate_options_reach_the_simulation_config() {
+        use medoxide_svr::simulation::Moteur;
+        let analyse = |args: &[&str]| {
+            let cli = Cli::try_parse_from(std::iter::once("medx").chain(args.iter().copied())).unwrap();
+            match cli.command {
+                Some(super::Command::Svr {
+                    action:
+                        super::SvrAction::Simulate {
+                            motion,
+                            amplitude,
+                            interleaved,
+                            noise_pct,
+                            bias_pct,
+                            slice_scale_pct,
+                            seed,
+                            forward_model,
+                            slice_profile_factor,
+                            inplane_blur_mm,
+                            no_recenter,
+                            ..
+                        },
+                }) => super::config_simulation(
+                    motion,
+                    amplitude,
+                    interleaved,
+                    noise_pct,
+                    bias_pct,
+                    slice_scale_pct,
+                    seed,
+                    forward_model,
+                    slice_profile_factor,
+                    inplane_blur_mm,
+                    no_recenter,
+                ),
+                _ => panic!("pas une simulation"),
+            }
+        };
+        let base = [
+            "svr",
+            "simulate",
+            "--source",
+            "s",
+            "--template",
+            "a",
+            "b",
+            "c",
+            "--output-dir",
+            "o",
+        ];
+        let defaut = analyse(&base);
+        assert_eq!(defaut.mouvement, "aucun");
+        assert!(
+            !defaut.entrelace && defaut.bruit_pct == 0.0 && defaut.biais_pct == 0.0 && defaut.echelle_coupe_pct == 0.0
+        );
+        assert_eq!((defaut.graine, defaut.moteur), (1, Moteur::Independant));
+        assert_eq!(
+            (defaut.facteur_profil, defaut.flou_plan_mm, defaut.recentrer),
+            (1.0, 0.0, true)
+        );
+        let tout: Vec<&str> = base
+            .iter()
+            .copied()
+            .chain([
+                "--motion",
+                "jumps",
+                "--amplitude",
+                "6.5",
+                "--interleaved",
+                "--noise-pct",
+                "5",
+                "--bias-pct",
+                "10",
+                "--slice-scale-pct",
+                "2",
+                "--seed",
+                "42",
+                "--forward-model",
+                "reconstruction",
+                "--slice-profile-factor",
+                "0.7",
+                "--inplane-blur-mm",
+                "1.4",
+                "--no-recenter",
+            ])
+            .collect();
+        let c = analyse(&tout);
+        assert_eq!(c.mouvement, "sauts");
+        assert_eq!(
+            (c.amplitude, c.entrelace, c.bruit_pct, c.biais_pct, c.echelle_coupe_pct),
+            (6.5, true, 5.0, 10.0, 2.0)
+        );
+        assert_eq!((c.graine, c.moteur), (42, Moteur::ModeleDirect));
+        assert_eq!((c.facteur_profil, c.flou_plan_mm, c.recentrer), (0.7, 1.4, false));
+        for (arg, attendu) in [
+            ("none", "aucun"),
+            ("independent", "independante"),
+            ("smooth", "lisse"),
+            ("per-stack", "stack"),
+        ] {
+            let a: Vec<&str> = base.iter().copied().chain(["--motion", arg]).collect();
+            assert_eq!(analyse(&a).mouvement, attendu, "{arg}");
+        }
+        assert!(
+            Cli::try_parse_from(["medx", "svr", "simulate", "--source", "s", "--output-dir", "o"]).is_err(),
+            "--template requis"
+        );
+    }
 
     /// Les définitions d'arguments sont cohérentes (pas de doublon, valeurs par défaut valides) : clap le vérifie pour toutes les sous-commandes.
     #[test]
@@ -1536,6 +2059,66 @@ mod tests {
             ]),
             "--participant sans --bids"
         );
+    }
+
+    /// Arguments de `medx svr recon --poses-externes` : `--format` est requis avec lui et seulement avec lui ; il exclut `--bids`, `--quality` et
+    /// `--motion` (aucune estimation du mouvement) ; `--poses` reste permis (poses calées écrites).
+    #[test]
+    fn the_external_poses_arguments_are_exclusive_or_required_as_documented() {
+        let essai = |args: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "medx", "svr", "recon", "--input", "a", "b", "--mask", "m", "n", "--output", "v",
+                ]
+                .into_iter()
+                .chain(args.iter().copied()),
+            )
+            .is_ok()
+        };
+        assert!(essai(&["--poses-externes", "d", "--format", "svrtk"]));
+        assert!(essai(&["--poses-externes", "d", "--format", "tsv", "--poses", "p"]));
+        assert!(!essai(&["--poses-externes", "d"]), "sans --format");
+        assert!(!essai(&["--format", "nesvor"]), "--format sans --poses-externes");
+        assert!(
+            !essai(&["--poses-externes", "d", "--format", "autre"]),
+            "format inconnu"
+        );
+        assert!(!essai(&[
+            "--poses-externes",
+            "d",
+            "--format",
+            "niftymic",
+            "--quality",
+            "q"
+        ]));
+        assert!(!essai(&[
+            "--poses-externes",
+            "d",
+            "--format",
+            "niftymic",
+            "--motion",
+            "s2v"
+        ]));
+        let export = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["medx", "svr", "export-poses", "--input", "a", "b", "--mask", "m", "n"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .is_ok()
+        };
+        assert!(export(&["--poses", "p", "--format", "nesvor", "--output-dir", "o"]));
+        assert!(export(&[
+            "--poses",
+            "p",
+            "--format",
+            "svrtk",
+            "--output-dir",
+            "o",
+            "--svrtk-reference",
+            "r"
+        ]));
+        assert!(!export(&["--format", "nesvor", "--output-dir", "o"]), "sans --poses");
     }
 
     /// Arguments de `medx svr qc` : hors BIDS `--input`, `--mask` et `--output` sont requis ; en BIDS seul `--participant` l'est ; `--mask` et `--output` sont exclusifs de `--bids` ; `--participant` demande `--bids`.

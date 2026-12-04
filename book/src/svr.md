@@ -53,6 +53,8 @@ le device de calcul, puis `Volume écrit dans "…" en N s`.
 | `--s2s-temporal-info-exponent` | Pondère le poids temporel de chaque coupe par son information : `λ_k = λ · clamp((N_médian / N_k)^γ, ¼, 4)`, `N_k` étant son nombre de points d'intersection valides (une coupe de bord, peu contrainte, serait tirée plus fort vers ses voisines). Désactivé par défaut (0) : sur le banc semi-synthétique, γ = 0,5 et γ = 1 ne gagnent rien en lisse ±6 mm (31 et 26 % contre 29 %) et perdent jusqu'à 9 points en sauts. Voir [Validation](validation.md#régularisation-temporelle). | 0 |
 | `--s2v-refine-cycles`, `--s2v-refine-resolution-mm` | Raffinement coupe-volume après le coupe-coupe : `N` cycles de la boucle coupe-volume partant des poses du coupe-coupe, sur les stacks corrigés du biais, avec une reconstruction à la résolution indiquée (2 mm, pour borner le coût) ; la reconstruction finale se fait ensuite à la résolution demandée. **Désactivé par défaut (0)** : sur le banc semi-synthétique il gagne +27 à +48 points (mouvements difficiles) sans dégrader la médiane, mais sur six sujets réels l'accord des poses avec SVRTK, NeSVoR et NiftyMIC baisse légèrement (part de coupes à plus de 3 mm de 20,6 à 24,2 % en moyenne) et la concordance de 0,813 à 0,773. Voir [Validation](validation.md#régularisation-temporelle). | 0, 2 |
 | `--s2s-exclude-fraction` | Écarte de la RECONSTRUCTION la fraction indiquée (0 à 1) des coupes recalées de plus faible concordance finale (masque de coupe vidé ; les poses ne changent pas). **Désactivé par défaut (0)** : la concordance finale prédit modérément l'échec de pose (AUC 0,72 à 0,86 sur le banc semi-synthétique), mais exclure 15 % des coupes dégrade la netteté de 2 à 4 % et le juge hors échantillon sur trois sujets. Voir [Validation](validation.md#régularisation-temporelle). | 0 |
+| `--s2s-consensus` | Consensus de graines (F4.1.3, **désactivé par défaut : gain non établi**) : `median` fait K lancements complets du coupe-coupe (graines `--s2s-seed`, `--s2s-seed` + 1…, en parallèle, chacun avec ⌊N/K⌋ fils), les met dans un même repère (Kabsch sur les pixels de masque) puis prend, coupe par coupe, la médiane des poses (rotation : médiane de Fréchet sur SO(3) ; translation : médiane géométrique du centre de la coupe) ; `best` garde le lancement le plus central, sans fusion (témoin). Le reste de la chaîne est fait une fois. Mémoire du coupe-coupe multipliée par K. Sur trois sujets agités, il rend les exécutions un peu plus reproductibles sans rien coûter en concordance ni en netteté, mais pas assez pour le critère fixé avant la mesure ; voir [Validation](validation.md#consensus-de-graines--gain-non-établi-f413). | `none` |
+| `--s2s-consensus-runs` | Avec `--s2s-consensus` : nombre de lancements K (au moins 2 ; au moins 3 pour `median`, la médiane de deux poses n'étant pas unique). | 3 |
 | `--s2s-sweeps` | Avec `s2s` : nombre de balayages de toutes les coupes. | 3 |
 | `--s2s-update` | Avec `s2s` : mise à jour des poses pendant un balayage. `gauss-seidel` : les coupes sont recalées l'une après l'autre, chacune voit les poses déjà mises à jour (séquentiel). `jacobi` : toutes les coupes d'un balayage sont recalées en parallèle contre les poses du balayage précédent. Voir [ci-dessous](#gauss-seidel-ou-jacobi). | `gauss-seidel` |
 | `--s2s-block-parallel-gradient` | **Expérimental.** Avec `s2s` : dans l'alignement par blocs, calcule le gradient du coût d'un bloc coupe par coupe en parallèle (un graphe d'autodiff par coupe, libéré aussitôt), puis le somme dans l'ordre des coupes. Le résultat ne dépend pas du nombre de threads, mais l'ordre des sommes flottantes change : les poses diffèrent légèrement de celles du graphe unique. Voir [ci-dessous](#gradient-parallèle-des-blocs). | désactivé |
@@ -207,6 +209,43 @@ m = np.array([float(v) for v in champs[2:]]).reshape(4, 4, order="F")
 
 Les nombres sont écrits avec assez de chiffres pour être relus exactement. Avant cette version, le fichier n'avait pas d'en-tête et `stack` était la position du stack dans `--input` ; les scripts de `scripts/` lisent les deux formes.
 
+## Reconstruire aux poses d'un autre outil : `--poses-externes`
+
+Pour séparer la part « estimation du mouvement » de la part « reconstruction » d'un écart entre deux méthodes, `medx svr recon`
+peut reconstruire un volume aux poses par coupe **calculées par un autre outil**, figées : aucune estimation du mouvement.
+
+```bash
+./target/release/medx svr recon --input ax.nii.gz cor.nii.gz sag.nii.gz --mask max.nii.gz mcor.nii.gz msag.nii.gz \
+    --output svrtk_recon_medx.nii.gz --poses poses_calees.tsv \
+    --poses-externes sortie_svrtk_debug/ --format svrtk
+```
+
+| `--format` | `--poses-externes` | Ce qui est lu |
+|---|---|---|
+| `svrtk` | dossier de `mirtk reconstruct … -debug` | `transformationN.dof` (binaire MIRTK, rigide, décodé sans MIRTK) ; la coupe `N` est rattachée à (stack, coupe) par `sliceN.nii.gz` |
+| `niftymic` | dossier `motion_correction` (`--write-motion-correction 1`) | `<stack>_slice<k>.tfm` (ITK, LPS, converti en RAS) ; le stack est cherché par son nom de fichier, sinon `stack0`, `stack1`… |
+| `nesvor` | dossier de `--output-slices` | l'affine de chaque coupe `N.nii.gz` (axe x de NeSVoR inversé) ; la numérotation suit les coupes non vides des masques **tels que NeSVoR les a reçus** |
+| `tsv` | fichier de `--poses` | le format de la section précédente, pile désignée par son nom ou par son rang dans `--input` |
+
+Les stacks et les masques doivent être ceux que l'outil a reçus, dans le même ordre. Ensuite :
+
+1. **calage sur l'en-tête** : chaque outil rend ses poses dans son propre repère (pile modèle de SVRTK, volume de NiftyMIC ou de
+   NeSVoR), décalé de celui de medoxide d'un déplacement rigide global. Les poses sont composées à gauche par la transformation
+   rigide `G` qui ramène au mieux (Kabsch, moindres carrés sur les centres des pixels de masque) les coupes posées sur leur place à
+   l'en-tête ; la grille de reconstruction (boîte des masques à l'en-tête, plus 10 mm) contient alors le cerveau. `G` ne change
+   ni la concordance aux intersections, ni la netteté ;
+2. **coupes absentes exclues** : une coupe sans pose dans le fichier (rejetée par NiftyMIC, hors du masque de NeSVoR…) est retirée
+   du masque, jamais placée à l'identité ;
+3. la fin de la chaîne coupe-coupe aux réglages donnés : champ de biais estimé aux poses, reconstruction, échelle par coupe.
+
+La commande imprime la couverture (coupes à masque qui ont une pose, stacks touchés) et le calage `G` (angle, translation). Une case
+de la matrice croisée n'est évaluée que si les poses couvrent au moins 50 % des coupes à masque et au moins deux stacks (« non
+évaluable » sinon). Avec `--poses`, ce sont les poses **calées** des coupes présentes qui sont écrites.
+
+Dans l'autre sens, `medx svr export-poses` écrit des poses (TSV) au format d'entrée de l'outil, pour qu'il reconstruise à nos poses :
+`--format svrtk` (des `transformationN.dof` pour `-transformations`, numérotés d'après un passage `-debug` de référence,
+`--svrtk-reference`), `niftymic` (des `.tfm` pour `--dir-input-mc`), `nesvor` (des coupes pour `--input-slices`).
+
 ## Fichier de qualité
 
 Avec `--quality` (ou `_desc-svr_slicequality.tsv` en BIDS), un fichier TSV est écrit : une ligne d'en-tête, puis **une ligne par coupe**, terminé par un saut de ligne. En-tête : `stack slice registered score_before score_after n_registrations correction_rms_mm excluded reason`.
@@ -259,6 +298,34 @@ ne partagent pas un repère (écart de plus de 18 mm entre barycentres de masque
 ```bash
 ./target/release/medx svr info --input stack_ax.nii.gz stack_cor.nii.gz --mask masque_ax.nii.gz masque_cor.nii.gz
 ```
+
+## Simuler des piles avec une vérité connue : `medx svr simulate`
+
+Pour juger une reconstruction contre une vérité, il faut des piles dont on connaît le contenu et le mouvement. `medx svr simulate` en fabrique à partir d'un volume source (une reconstruction de haute qualité) :
+
+```
+medx svr simulate --source V.nii.gz --source-mask M.nii.gz \
+    --template pile1.nii.gz pile2.nii.gz pile3.nii.gz --output-dir sortie/ \
+    --motion smooth --amplitude 6 --interleaved --noise-pct 5 --bias-pct 5 --seed 7
+```
+
+Les piles gabarits ne donnent que leur géométrie (orientation, pas, épaisseur, nombre de coupes) ; elles sont translatées pour que leur centre moyen tombe sur le centre du cerveau de la source, et la commande rapporte la part du cerveau que chacune couvre (alerte sous 99 %). Sont écrits dans `--output-dir` : `<nom>_acq-<n>_T2w.nii.gz` et son masque `<nom>_acq-<n>_mask.nii.gz`, `<nom>_acq-<n>_T2w.json` (`SliceTiming`) avec `--interleaved`, et `<nom>_poses_vraies.tsv`, au même format que `medx svr recon --poses` (le mouvement est composé après l'affine d'en-tête), donc comparable aux poses estimées.
+
+| Option | Rôle |
+|---|---|
+| `--motion` | `none` (défaut), `independent`, `smooth` (marche autorégressive, ρ = 0,9), `jumps` (lisse avec sauts de probabilité 0,08) ou `per-stack` |
+| `--amplitude` | borne des tirages, en degrés et en mm (défaut 3) |
+| `--interleaved` | coupes paires puis impaires : le mouvement lisse l'est dans le temps d'acquisition |
+| `--noise-pct` | écart type du bruit de Rice, en % de l'intensité moyenne du tissu (défaut 0) |
+| `--bias-pct` | amplitude du biais multiplicatif lisse (défaut 0) |
+| `--slice-scale-pct` | écart type, en %, du logarithme du facteur d'échelle de chaque coupe (défaut 0) |
+| `--seed` | graine de tout le tirage ; même graine, mêmes fichiers (défaut 1) |
+| `--slice-profile-factor` | facteur appliqué à la largeur à mi-hauteur du profil de coupe (1 : l'épaisseur nominale ; défaut 1) : calibrage sur des piles réelles |
+| `--inplane-blur-mm` | écart type, en mm, d'un flou gaussien isotrope ajouté dans le plan de la coupe (défaut 0 : aucun, résultat identique bit à bit) ; refusé avec `--forward-model reconstruction`. Les piles réelles sont plus floues que le noyau nominal : ce flou est une **compensation calibrée** (F4.0.1, amendement 2), non un modèle de l'acquisition, dont la cause reste inconnue |
+| `--no-recenter` | garde les gabarits à leur position au lieu de les recentrer sur le cerveau de la source (comparaison à de vraies piles au même emplacement) ; un gabarit qui ne recoupe pas la source donne l'erreur `EmptyMask` |
+| `--forward-model` | `independent` (défaut) : B-spline cubique, profil de coupe et noyau dans le plan en sinc fenêtré de Hann, indépendants du modèle direct de la reconstruction ; `reconstruction` : le modèle direct de la reconstruction lui-même (PSF gaussienne, interpolation trilinéaire), pour mesurer ce que le « crime inverse » lui fait gagner |
+
+Rien n'est modifié par défaut : sans option, les piles sont à leur pose d'en-tête, sans bruit ni biais.
 
 ## Limites
 

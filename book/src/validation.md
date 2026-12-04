@@ -43,6 +43,14 @@ assemblée.
 
 Les écarts d'intensité sont relatifs au maximum de la valeur de référence.
 
+## Juge hors échantillon contre la vérité du banc interne (F4.0.2)
+
+**Question.** Le juge hors échantillon (reconstruire avec deux stacks, prédire le troisième) classe-t-il des variantes comme le fait la vérité d'un banc simulé ? **Mesure.** Six sujets simulés avec les réglages figés du banc interne, mouvement lisse ±6, trois replis par sujet (un stack mis de côté), cinq variantes : en-tête seul et alignement coupe-volume avec α = 0,03 / 0,05 / 0,1 / 0,3. Corrélation de rang de Spearman, par repli, entre le juge et le PSNR à la vérité, moyennée sur les replis puis sur les sujets (le sujet est l'unité statistique). **Critère fixé avant la mesure** : ρ̄ ≥ 0,8 le juge garde son rôle ; entre 0,5 et 0,8 il ne décide pas seul ; sous 0,5 il sort de la règle de décision.
+
+**Résultat : ρ̄ = +0,42** (de +0,23 à +0,60 selon le sujet), donc le juge sort de la règle de décision. Sur les seules variantes α, ρ̄ = −0,06 : le juge croît avec α dans les 18 replis (il désigne α = 0,3 partout) alors que le PSNR à la vérité est maximal à α = 0,1 et baisse à α = 0,3. Il voit en revanche l'écart grossier (l'en-tête seul est moins bon que α = 0,05 au juge comme au PSNR dans 17 replis sur 18). Hypothèse non vérifiée : le juge récompense le lissage, qui prédit mieux une pile mise de côté bruitée.
+
+**Limite.** Le banc interne n'est pas plausible en absolu (réglages non physiques) et n'est valable que pour des comparaisons relatives : ce résultat dit que le juge ne suit pas la vérité du banc, pas qu'il échouerait sur des données réelles.
+
 ## Bruit de graine : de combien deux exécutions peuvent différer (F4.0.3)
 
 Quand on compare deux variantes de la reconstruction, un écart de score ne veut rien dire s'il est plus petit que ce qu'on obtient en relançant la **même** méthode avec une autre graine. Cette section mesure cette variabilité, pour pouvoir la citer ensuite : *un écart plus petit que l'étendue entre graines n'est pas un gain*.
@@ -60,6 +68,32 @@ Quand on compare deux variantes de la reconstruction, un écart de score ne veut
 | Dice BOUNTI entre graines au même repli (une valeur par sujet, pas une étendue) | moyenne 0,925 | minimum 0,800 |
 
 **Lecture.** Pour `s2s`, un écart entre deux variantes plus petit que ces étendues moyennes n'est pas un gain ; plus petit que l'étendue maximale, ce n'est pas un gain pour le sujet le plus variable. Les trois sujets calmes varient peu (juge ≤ 0,0015, concordance ≤ 0,0016, Dice ≥ 0,976) ; la variabilité vient des sujets agités, et c'est l'étendue maximale qu'il faut citer pour eux. L'étendue de chaque sujet ne vient que de trois graines : c'est une étendue observée, pas un intervalle de confiance. La base ne vaut que pour ce binaire et ces défauts ; elle est à refaire si un défaut change.
+
+## Consensus de graines : gain non établi (F4.1.3)
+
+**Question.** Puisque `s2s` dépend de la graine, fusionner plusieurs lancements retire-t-il ce bruit ? L'option `--s2s-consensus median` (voir [Reconstruction SVR](svr.md)) fait K = 3 lancements complets du coupe-coupe, les met dans un même repère, puis prend coupe par coupe la médiane des poses. Elle ne peut retirer que la part de l'erreur qui change d'une graine à l'autre, pas une erreur commune à toutes les graines.
+
+**Protocole, fixé avant la mesure.** Les trois sujets agités de la section précédente, tous les stacks, défauts. Trois consensus à graines disjointes par sujet (A : graines 1, 2, 3 ; B : 4, 5, 6 ; C : 7, 8, 9), chacun avec un volume complet et un repliement par stack mis de côté. La référence est le lancement simple des graines 1, 2 et 3 de la section précédente (même binaire en mode `none`, vérifié identique au bit près). Le sujet est l'unité statistique. Critères :
+
+- **G1**, reproductibilité : Dice BOUNTI entre consensus à graines disjointes, au même repli, d'au moins 0,95 sur les trois agités ;
+- **G2**, qualité entre replis : Dice moyen entre les segmentations de deux replis, plus haut d'au moins 0,01 que celui du lancement simple, sur au moins deux agités sur trois ;
+- **R1**, garde-fous : la concordance aux intersections (toutes paires et sans le stack 0) et le Dice entre replis ne perdent pas plus que la tolérance du sujet (0,01, élargie à son étendue entre graines) ; netteté `S` à ±3 % ; aucun échec.
+
+Lecture écrite avant la mesure : **retenu** si R1, G1 et G2 tiennent ; **gain non établi** si R1 tient mais que G1 ou G2 échoue ; **rejeté** si R1 échoue sur deux sujets ou plus.
+
+| | agité 1 | agité 2 | agité 3 | |
+|---|---|---|---|---|
+| G1 : Dice entre consensus (lancement simple) | 0,960 (0,961) | 0,891 (0,859) | 0,823 (0,800) | **non tenu** |
+| G2 : Dice entre replis, consensus − simple | −0,004 | +0,037 | +0,034 | tenu |
+| R1 : concordance, toutes paires, consensus − simple (tolérance) | −0,001 (0,019) | −0,019 (0,025) | −0,006 (0,053) | tenu |
+| R1 : concordance sans le stack 0 | −0,002 | −0,014 | −0,013 | tenu |
+| R1 : netteté `S` | +0,15 % | −0,04 % | +0,14 % | tenu |
+
+**Verdict : gain non établi.** Le consensus rend les deux sujets les plus agités un peu plus reproductibles (Dice entre exécutions 0,86 → 0,89 et 0,80 → 0,82 ; entre replis +0,03), sans rien coûter en concordance ni en netteté, mais il reste loin de 0,95. Le bruit de graine n'est donc qu'une partie de l'écart entre exécutions sur ces sujets ; le reste vient d'une erreur commune aux graines. L'option reste disponible, **désactivée par défaut**. Le temps de calcul n'a pas été mesuré sur une machine au repos : cette mesure ne servait qu'à une recommandation d'usage, sans objet ici (à titre indicatif, un repliement en consensus coûte environ trois fois le temps CPU d'un repliement simple).
+
+**Mesurer sur les mêmes coupes.** La concordance aux intersections ne compte que les coupes gardées par toutes les méthodes comparées ; mesurés séparément, le lancement simple et le consensus de l'agité 3 portaient sur 64 et 67 coupes. Elle a donc été recalculée en mettant les dix variantes (trois lancements simples, trois consensus `median`, trois `best`) dans un seul calcul, sur 64 coupes communes : l'écart passe de +0,000 à −0,006, et le verdict ne change pas.
+
+**Rapportés, sans valeur de décision.** Juge hors échantillon, consensus − simple : +0,001, +0,006 et +0,002. Le témoin `best` (garder le lancement le plus central, sans fusion) a une meilleure concordance que la médiane sur les trois sujets (toutes paires, écart au lancement simple : +0,001, −0,005 et +0,010) ; il n'a pas de mesure de Dice, et cet écart, vu après la mesure, n'est pas une conclusion.
 
 **(iv) Accord avec une notation humaine en aveugle.** Un seul noteur (la personne qui développe l'outil, qui connaît les méthodes : l'aveugle est imparfait) a noté la qualité globale de 1 à 4 de 29 volumes (cinq méthodes par sujet, quatre pour un sujet sans volume complet de NiftyMIC), présentés dans un ordre mélangé, sans nom de méthode ni de sujet. Corrélation de Spearman entre score et note, par sujet (`scripts/accord_notation.py`), puis moyenne des six sujets : **0,54**. Entre les deux seuils écrits avant la mesure (0,5 et 0,8) : le score **ne déciderait pas seul**. Les corrélations par sujet vont de −0,56 à 0,89, sur quatre ou cinq points aux notes très groupées (beaucoup d'égalités). Cette mesure ne rétablit pas le score : (ii) reste non tenu. Une image de la grille commune est restée noire pour une méthode sur un sujet, parce que son volume est placé loin des autres dans l'espace de l'image (vérifié sur les coordonnées) : la note de ce couple ne juge pas la reconstruction ; l'écarter donne 0,55.
 
@@ -443,6 +477,38 @@ NiftyMIC ([Ebner et al., 2020](algorithmes.md#références)) fait un recalage vo
 
 Ce que cela apporte à la question « pourquoi n'arrive-t-on pas à estimer le mouvement de certaines coupes ? » : **la méthode la plus complète du lot échoue aussi** sur les deux sujets très agités et sur un sujet calme (stack sagittal rejeté en entier), et de façon explicite (il rejette les coupes ou des stacks entiers au lieu d'en proposer une pose). Sur l'agité 1, où le mouvement est à la limite de la portée, les méthodes qui font un alignement de stack (NiftyMIC, SVRTK, `s2v` avec son initialisation) s'accordent, et `s2s` s'en rapproche quand on lui ajoute l'alignement par stack. Sur l'agité 3, deux familles de solutions coexistent (décalages de stack de 4-5 mm ou de 18-22 mm). Réserve : une seule exécution par sujet, réglages par défaut ; une correction d'intensité de NiftyMIC a échoué sur un stack de l'agité 2 (bibliothèque absente de l'image Docker), le traitement a continué.
 
+## Lire les poses des autres outils (matrice croisée, F5.2.1)
+
+Les lecteurs Rust de `--poses-externes` (voir [svr.md](svr.md)) remplacent les lecteurs Python qui avaient établi chaque
+convention par mesure. Quatre contrôles, sur les 13 sujets (6 de développement, 7 de réplication) dont les sorties des outils
+sont gardées :
+
+- **Décodage des `.dof` de MIRTK** : sur les 13 passages de SVRTK, chaque `transformationN.dof` décodé redonne la matrice écrite
+  par `mirtk convert-dof -output-format aladin` à 5e-7 près (les 6 décimales du fichier texte). Le format : nombre magique, type
+  « rigide », 6 paramètres gros-boutistes ; `M = [Rx · Ry · Rz | t]` avec les rotations de MIRTK (sinus de l'autre signe que
+  la convention usuelle), sans centre.
+- **Non-régression** : le lecteur Rust redonne chaque fichier Python à 1e-6 près, sur chacune de ses coupes : SVRTK 12 sujets
+  (5e-7), NiftyMIC 7 sujets (à l'identique), NeSVoR 13 sujets (3e-14). Pour NiftyMIC, la composition que le lecteur Python
+  choisissait parmi huit par la corrélation sans l'écrire est la transformation **de la coupe seule** : elle redonne le fichier
+  Python à l'identique sur les 7 sujets. Le lecteur Rust garde une coupe de plus sur 2 sujets (moins de 100 pixels de masque,
+  que le lecteur Python écartait). Pour NeSVoR, la numérotation suit les masques bruts reçus par l'outil : la plus grande
+  composante connexe que garde medoxide compte 1 à 14 coupes de moins sur 9 sujets.
+- **Le sujet sans poses SVRTK** : son lecteur Python choisissait la convention par la corrélation moyenne, et l'identité
+  l'emportait d'un rien (0,828 contre 0,821 pour `M`, la médiane donnant `M`, 0,906 contre 0,868) : il n'écrivait alors rien.
+  Le lecteur Rust fixe la convention ; ses 69 poses sont lues.
+- **Sens, par la corrélation coupe-volume** (critère écrit avant : la convention retenue meilleure que l'identité et que `M⁻¹`
+  sur au moins 90 % des coupes) : tenu pour NiftyMIC (7 sujets sur 7, 95 à 100 %) ; pour NeSVoR sur 12 sujets sur 13
+  (92 à 100 % ; un sujet agité à 82 %) ; **pour SVRTK sur 5 sujets sur 13 seulement** (70 à 89 % sur les huit autres). `M`
+  reste majoritaire partout. Les coupes où `M` perd sont surtout celles que SVRTK sous-pondère (poids de son rejet robuste) :
+  sur trois sujets, `M` gagne sur 86 à 94 % des coupes de poids supérieur à la médiane, contre 59 à 77 % au-dessous.
+
+Les tests unitaires couvrent en plus, sans les outils : un cas connu par format (poses non symétriques écrites puis relues,
+coupes absentes comprises ; une coupe NeSVoR écrite à la main sans recalage, grille élargie, lue comme l'identité), le calage
+de Kabsch (déplacement global retiré, jamais de réflexion), et la reconstruction aux poses externes (même volume après un
+déplacement global de 25°, coupe absente exclue et non placée à l'identité). Huit mutations du code (signe et ordre des angles
+de MIRTK, conversion LPS, symétrie de NeSVoR, ordre des colonnes du TSV, transposée et réflexion de Kabsch, coupes absentes
+gardées) font chacune échouer au moins un test.
+
 ## Zones vues par un seul stack
 
 Sur les sujets très agités, les volumes montraient des « languettes » rectangulaires qui dépassent du cerveau et un liseré extérieur : ce sont des zones **vues par un seul stack** (environ 15 % du domaine pour le sujet agité examiné), alors qu'un voxel réellement dans le cerveau est atteint par chaque plan. Une première hypothèse (des coupes non recalées de bord) a été **infirmée** : elles ne représentent que 0,4 % des pixels de masque, et aucune des 59 coupes recalées n'a une corrélation simulée/réelle sous 0,7. La règle retenue (`--min-stack-coverage 2`, défaut) ne reconstruit que les voxels atteints par au moins deux stacks.
@@ -457,6 +523,34 @@ L'option expérimentale `--edge-kappa` remplace la pénalité quadratique de Tik
 - **Données réelles**, sujets de réglage (juge hors échantillon + indicateur de netteté `S` : gradient moyen du volume légèrement lissé, normalisé par l'intensité médiane du tissu ; `S` a été validé par dose-réponse sur des volumes floutés, après l'échec d'une première normalisation) : **aucun gain sur la frontière juge / netteté de Tikhonov**. Sujet calme : Tikhonov à α = 0,05 (juge 0,881, netteté 0,109) domine Huber à α = 0,1 et κ = 4 (0,878 ; 0,101). Sujet très agité : Huber à α = 0,3 et κ = 4 (0,714 ; 0,037) égale Tikhonov à la même netteté ; Huber à α = 0,1 est légèrement en dessous.
 
 L'option reste donc désactivée par défaut. Les deux mesures (juge et `S`) sont des substituts, et le juge favorise le lissage : un gain de netteté réel n'est pas exclu, mais il n'est pas démontré. Autre constat : l'optimum de Tikhonov sur l'atlas simulé (α = 0,01) est dix fois plus petit que sur données réelles (0,1), une nouvelle illustration du fait que les simulations ne prédisent pas le réel.
+
+## Un banc stratifié par mal-posé : validité de l'instrument
+
+Les bancs récents de la littérature stratifient par nombre de stacks et par sévérité des artefacts, pas seulement par
+amplitude de mouvement. Un banc à trois niveaux a été construit, à mouvement vrai identique : **Good** (3 stacks, rien d'ajouté),
+**Med** (3 stacks, 10 % de coupes à signal ×0,3, 10 % de coupes manquantes) et **Bad** (2 stacks, 30 % de signal ×0,3, 30 % de
+coupes manquantes, 10 % de coupes floues, σ = 1,5 pixel dans le plan), plus un niveau **Single** (1 stack) rapporté à part. Les
+artefacts sont injectés par le test d'alignement semi-synthétique (variables `MEDOXIDE_NIVEAU`, `MEDOXIDE_GRAINE_ARTEFACTS`, défaut
+inchangé au bit près) et, pour la fidélité, par `scripts/banc_stratifie.py` sur les piles du simulateur interne. Ce qui est
+mesuré est la validité de l'instrument (6 sujets de développement, 3 graines), pas une méthode. Critères fixés avant la mesure :
+(i) deux exécutions identiques donnent les mêmes chiffres ; (ii) l'erreur croît (le PSNR décroît) de Good à Med à Bad pour au moins 5
+sujets sur 6 ; (iii) l'écart Good − Bad dépasse 3 fois l'étendue entre graines.
+
+- **(i) Déterminisme : tenu.** Seconde passe identique pour deux sujets : 16 comparaisons de journaux du banc d'alignement
+  (au caractère près) et 18 comparaisons du banc interne (volumes reconstruits identiques, écart de PSNR et de SSIM nul).
+- **(ii) et (iii) : non tenus pour le banc d'alignement (mouvement)**, dans les huit familles évaluées (modèle de mouvement ×
+  amplitude × grandeur) : au plus 4 sujets sur 6 monotones (médiane) et 2 sur 6 au plus pour la part de coupes à plus de 4 mm ;
+  l'écart Good − Bad est inférieur à 3 fois l'étendue entre graines (par exemple médiane, mouvement lisse ±4 mm : 0,53 mm en Good,
+  1,00 en Med, 1,87 en Bad ; écart 1,34 mm, étendue 2,16 mm). La tendance moyenne est dans le bon sens pour la médiane, mais le
+  bruit entre graines et entre sujets la masque.
+- **Banc interne (fidélité) : (ii) tenu, (iii) non tenu.** PSNR moyen 18,60 (Good), 17,67 (Med), 17,31 dB (Bad), monotone pour 6
+  sujets sur 6 ; SSIM 0,358, 0,286, 0,264, monotone pour 5 sur 6 ; mais l'écart Good − Bad (1,28 dB) reste sous 3 fois
+  l'étendue entre graines (1,53 dB).
+
+Conclusion : l'instrument est reproductible, et la fidélité se dégrade dans le bon sens, mais la séparation des niveaux n'est pas
+démontrée dans les conditions de ce banc (six sujets, trois graines). Il n'entre donc pas, en l'état, dans une règle de décision.
+Réserves : banc interne non validé pour la résolution absolue, réglages de simulation non physiques ; artefacts injectés par des
+modèles simples ; le niveau Single n'est mesuré que par le banc d'alignement (la reconstruction exige au moins deux piles).
 
 ## Un score automatique de qualité : FetMRQC_SR
 
