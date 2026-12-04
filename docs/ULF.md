@@ -2008,3 +2008,98 @@ pools de CubeCL gardent ce que l'étape 1 a alloué. Contournement : deux appels
 `--stage1 <sortie>/etape1` dans un nouveau processus (C : calculs `1203-173317-medoxide-s11-c` puis
 `1203-175159-medoxide-s11-c2`). Sur la PGX (128 Go) et sur Metal, la question ne se pose pas. Suite possible :
 `medx ulf` qui lance l'étape 1 dans un processus fils.
+
+## G1 : GNL (non-linéarité des gradients), conception (2026-12-04)
+
+Rien n'est codé. La GNL entre dans la chaîne de `medx ulf`. Le modèle est celui de Lucile, v2-final : un fichier JSON
+privé, harmoniques solides réelles l ≤ 4, R0 = 160 mm, repère des voies de gradient. Il n'est **jamais** dans le dépôt
+ni dans un message : medoxide lit un chemin donné (`--gnl <modele.json>` ou `MEDOXIDE_ULF_GNL`), et seule son empreinte
+SHA-256 va dans `provenance.json`.
+
+### Références
+
+- **Modèle et évaluation** : fmi `main`, `jungle/lucile/distortion_correction/gnl_clean/`. `gnlcal/harmonics.py` définit
+  S_lm(r) = (|r|/R0)^l Y_lm(θ, φ) avec les harmoniques sphériques réelles orthonormées (m > 0 : √2 (−1)^m Re Y_l^m ;
+  m < 0 : √2 (−1)^m Im Y_l^|m| ; S_1,−1 ∝ y, S_10 ∝ z, S_11 ∝ x). Le déplacement est d_k(r) = Σ c[k][lm] S_lm(r), en mm,
+  pris à la position vraie r ; la position encodée est q = r + d(r).
+- **Correction par paire** (« two-step ») : `gnlcal/correct.py`, `run_correction.py`. L'image de la paire, B0 retiré et
+  GNL encore présente sur la grille encodée q, est ramenée par out(r) = I(q(r)) · det ∇q, avec q = r + d(r), une seule
+  interpolation B-spline cubique (`scipy.ndimage.map_coordinates`, ordre 3).
+- **GNL dans R_p** (variante A de G0) : fmi `g0/sr-gnl` @ `bea9a12`, `jungle/francois/super_resolution/mo_gnl.py`. R_p lit
+  u (positions vraies) en chaque voxel natif q par r(q) = G⁻¹(q), avec G(r) = r + d(r) inversé par Newton (jacobien par
+  différences centrées, h = 0,5 mm) sur une grille grossière de 4 mm. Le déplacement r − q et le poids
+  1 / det ∇G(r(q)) sont ensuite interpolés de façon trilinéaire. Le poids est nul là où det ∇G ≤ 0,1 ou là où Newton
+  ne converge pas (au-delà de x ≈ +105 mm). L'option `x_max` ramène la correction à zéro (raccord cosinus).
+
+### Décisions (François, 2026-12-04)
+
+1. **Les deux.** La variante A de G0 entre dans R_p de la SR : l'attache reste aux k-spaces bruts. Le « two-step » de
+   Lucile sert de sortie de contrôle par plan, en parité avec `run_correction.py`.
+2. **l ≥ 2 seulement dans R_p.** Les termes l = 1 ne sont pas appliqués ; κ du recalage G6 les absorbe, comme dans G0
+   (κ ≈ moment de phase joué ×1,107 de la TSE de Magripy, `oxide/claude/ulf-modele-direct-unifie.md`). `l_min` reste
+   un réglage (défaut 2).
+3. **Validation sur les séances fantôme Spinloop** (Garage, postérieures à la calibration du 29/10), contre le CT de
+   référence (`garage:spinloop/exams/references/promri-170-90/ground-truth-2026-07/`), sans attendre les séances
+   TSEv2 du 2/11. **Voir « Données de validation » plus bas : aucune séance du 9 au 12/11 ne s'y prête.**
+
+### Remise à l'échelle des termes l = 1 : pas nécessaire, mais il reste une question d'échelle
+
+Avec l ≥ 2 seulement, la partie linéaire du modèle n'est pas appliquée : il n'y a rien à ramener à l'échelle de l'état
+calibré. Il reste un effet du second ordre. Les termes l ≥ 2 sont évalués aux positions natives nominales, et ces
+positions dépendent de l'échelle d'encodage de la séquence.
+- Pour la TSEv2 de Magripy, qui a servi à l'ajustement, le moment de phase joué vaut 1,107 fois le moment demandé.
+- Pour Spinloop, il vaut le moment demandé à 0,2 % près (`docs/machine/phase-moment-report.md`).
+
+Le modèle est ajusté en positions vraies : l'effet ne porte que sur le point où d est lu, pas sur ses coefficients. Il
+reste borné par |∇d| × (κ − 1) × |r|. Il sera mesuré (critère 2) et noté.
+
+### Conception
+
+- **Module `gnl`** dans `medoxide-ulf`. `ModeleGnl` (lecture du JSON, contrôle du repère, `l_min`), évaluation des S_lm
+  en `f64` sur l'hôte (polynômes homogènes de degré ≤ 4 : formules fermées, ou récurrence des fonctions de Legendre
+  associées), `deplacement(r)`, jacobien.
+- **R_p.** `GnlNative` comme dans G0 : inversion de G par Newton sur une grille grossière de 4 mm qui couvre la grille
+  native, puis interpolation trilinéaire du déplacement et du poids. C'est le point d'insertion prévu dans le calcul des
+  coordonnées sources de R_p depuis G2. L'adjoint suit sans changement (même interpolation, même poids).
+- **Contrôle « two-step »** : pour chaque plan, u de l'étape 1 ramenée par q = r + d(r), B-spline cubique, × det ∇q.
+  Sortie `gnl/<plan>.nii.gz` de `medx ulf --gnl`, avec le déplacement `gnl/<plan>_d_mm.nii.gz`. `l_min` est réglable pour
+  la parité (1 comme `run_correction.py`, 2 comme R_p).
+- **`medx ulf --gnl <modele.json> [--gnl-lmin 2] [--gnl-xmax <mm>]`** ; `provenance.json` reçoit l'empreinte du modèle,
+  `l_min` et `x_max`, jamais les coefficients.
+- **Lecture du JSON.** Le workspace n'a pas de lecteur JSON (`medoxide_core::json` ne fait qu'écrire). Deux voies :
+  `serde_json` en dépendance directe (il est déjà dans `Cargo.lock`, tiré par Burn), ou un petit lecteur dans
+  `medoxide_core::json`. C'est une décision structurante (dépendance hors du workspace) : posée à François, voir plus bas.
+
+### Critères (écrits avant le code)
+
+1. **Harmoniques** : S_lm de Rust contre `harmonics.solid_harmonics` (scipy) sur 10⁴ points tirés dans une boule de
+   200 mm, l ≤ 4 : écart ≤ 1e-12 relatif en `f64`. d(r) du modèle v2-final : ≤ 1e-12 mm près.
+2. **Carte de déplacement et inversion** : sur la grille native de chaque plan de sub000 (géométrie seule),
+   déplacement r(q) − q de `GnlNative` contre celui de `mo_gnl.GnlNative.displace` (fmi `g0/sr-gnl`) : ≤ 1e-6 mm
+   (max) ; poids ≤ 1e-6 relatif ; mêmes voxels à poids nul. Rapporté sans seuil : l'effet d'une erreur d'échelle
+   d'encodage de 10,7 % (κ − 1) sur d, dans la région de la tête (x ≤ 105 mm).
+3. **R_p avec GNL** : contre `FoldedResampler` de fmi `g0/sr-gnl` (même recalage, l_min = 2), direct et adjoint
+   ≤ 1e-5 relatif (seuil de G2.1) ; produit scalaire ≤ 1e-12 en `f64`.
+4. **Contrôle « two-step »** : à u de l'étape 1 identique, image ramenée contre `correct.correct_volume` (two-step) :
+   seuil fixé après une mesure `f32` / `f64` de la référence elle-même (attendu : ≤ 1e-5 relatif dans l'objet).
+5. **SR avec GNL** : sur sub000 (données antérieures à la calibration, comme G0), `ulf_sr` / `medx ulf --gnl` avec le
+   recalage de fmi contre `mo_sr1mm --gnl` de G0 : critère de G4.4 (enveloppe des ré-exécutions de fmi). Isole le
+   portage de la question de validité des données.
+6. **Validation géométrique** : erreur aux patchs du CT, comme dans `correction_results.ipynb`, sur une séance
+   postérieure à la calibration ; **en attente de données** (plus bas).
+7. **Plates-formes** : tests sans données privées (S_lm contre des formules cartésiennes, inversion sur un modèle
+   synthétique, R_p avec un champ synthétique, produit scalaire) sur les trois architectures.
+
+### Données de validation : aucune séance multi-plans reg/inv du 9 au 12/11
+
+Inventaire des `raw.h5` de `garage:spinloop/exams/phantom/promri-170-90` (en-têtes ISMRMRD : matrice, `axes`,
+`read_sign`), du 9 au 12/11 :
+- les acquisitions 3D (115 × 115 × 45 ou 230 × 115 × 45) sont toutes dans le seul plan `yzx`, et toutes en lecture
+  normale (`read_sign` = 1) : ce sont des répétitions, pas des paires reg/inv ;
+- les seules paires de polarités opposées sont `x-read-pos` / `x-read-neg` : 115 × 32 × 16, axes `xyz`, basse
+  résolution, un plan.
+
+Il n'y a donc ni paire reg/inv en 3D, ni trois plans : ni l'étape 1 (qui veut une paire), ni la SR (qui veut trois
+plans) ne tournent sur ces séances. Plus tard, le 27/11 (séances `T0715`, `T0753`, `T0824`, `T1143` / `T1217`), il y a
+des paires 3D reg/inv 230 × 115 × 45 (lecture suréchantillonnée ×2), dans le seul plan `yzx`. Elles permettraient une
+validation par plan (étape 1, contrôle « two-step », erreur aux patchs du CT), pas la SR. Le choix est posé à François.
