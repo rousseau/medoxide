@@ -83,6 +83,15 @@ pub struct ReglagesSr {
     pub plancher_poids: Option<f64>,
     /// Volumes rendus : u + α (z − u).
     pub alphas: Vec<f64>,
+    /// GNL dans R_p (G1, variante A de G0) ; `None` : sans GNL. Exclut la déformation de lecture du recalage.
+    pub gnl: Option<ReglagesGnl>,
+}
+
+/// GNL de la SR : modèle (avec son `l_min`) et coupure facultative (x_max, raccord en mm, `--gnl-xmax` de G0).
+#[derive(Clone, Debug)]
+pub struct ReglagesGnl {
+    pub modele: crate::gnl::ModeleGnl,
+    pub x_max: Option<(f64, f64)>,
 }
 
 impl Default for ReglagesSr {
@@ -92,6 +101,7 @@ impl Default for ReglagesSr {
             extension: 320,
             plancher_poids: Some(0.1),
             alphas: vec![1.0, 0.5],
+            gnl: None,
         }
     }
 }
@@ -238,7 +248,26 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 dtype,
             )
         });
-        let r = Reechantillonneur::new(&p.recalage, dims_ref, dims_hr, repli, device, dtype);
+        let gnl = match &reglages.gnl {
+            Some(g) => {
+                if !p.recalage.deformation.is_empty() {
+                    return erreur(format!(
+                        "plan {} : GNL et déformation de lecture, l'une ou l'autre",
+                        p.nom
+                    ));
+                }
+                let mut dims_nat = dims_hr;
+                if let Some((a, n)) = repli {
+                    dims_nat[a] = n;
+                }
+                Some(
+                    crate::gnl::GnlNative::pour_grille(&g.modele, &p.nom, dims_nat, [1.0; 3], g.x_max)
+                        .map_err(ErreurSr)?,
+                )
+            }
+            None => None,
+        };
+        let r = Reechantillonneur::avec_gnl(&p.recalage, dims_ref, dims_hr, repli, gnl.as_ref(), device, dtype);
         // initialisation : zéro-remplissage de |u| (calculé en f64 comme `m0_zero_fill_1mm`), ramené dans la référence
         let zf = zero_remplissage(&reel_vers(&p.u.mapv(|z| z.norm()), &cpu, DType::F64), dims_hr)
             .cast(dtype)

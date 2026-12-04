@@ -188,3 +188,90 @@ fn gnl_native_comme_mo_gnl() {
         assert!(emax <= 1e-6 && wmax <= 1e-6 && zeros_diff == 0, "{plan}");
     }
 }
+
+/// Critère 3 : R_p avec GNL contre `FoldedResampler(..., gnl=GnlNative(...))` de fmi `g0/sr-gnl` (float32), direct et
+/// adjoint à 1e-5 relatif : `MEDOXIDE_ULF_GNL=<modele.json> MEDOXIDE_ULF_GNL_RP=<cas.h5 de scripts/cas_gnl_rp.py>`.
+/// Produit scalaire en `f64` sur un cas réduit, sans données : voir `rp_gnl_produit_scalaire`.
+#[test]
+#[ignore = "modèle GNL privé (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_RP)"]
+fn rp_gnl_comme_g0() {
+    use burn::prelude::*;
+    use burn::tensor::{DType, TensorData};
+    use medoxide_ulf::gnl::{GnlNative, ModeleGnl};
+    use medoxide_ulf::reechantillonnage::{Recalage, Reechantillonneur};
+    use medoxide_ulf::sr::axe_repli;
+    use ndarray::Ix3;
+    let device = Device::flex();
+    let cas = hdf5::File::open(std::env::var("MEDOXIDE_ULF_GNL_RP").expect("MEDOXIDE_ULF_GNL_RP")).unwrap();
+    let l_min = cas.attr("l_min").unwrap().read_scalar::<i64>().unwrap() as usize;
+    let x_max = cas.attr("x_max").unwrap().read_scalar::<f64>().unwrap();
+    let taper = cas.attr("taper").unwrap().read_scalar::<f64>().unwrap();
+    let ext = cas.attr("ext").unwrap().read_scalar::<i64>().unwrap() as usize;
+    let x_max = (!x_max.is_nan()).then_some((x_max, taper));
+    let m = ModeleGnl::lire(Path::new(&std::env::var("MEDOXIDE_ULF_GNL").unwrap()), l_min).unwrap();
+    let vers = |a: ndarray::Array3<f32>| {
+        let d = a.dim();
+        Tensor::<3>::from_data(
+            TensorData::new(a.into_raw_vec_and_offset().0, [d.0, d.1, d.2]),
+            (&device, DType::F32),
+        )
+    };
+    let ecart = |a: Tensor<3>, b: Tensor<3>| -> f64 {
+        let n = (a - b.clone()).powf_scalar(2.0).sum().into_scalar::<f64>().sqrt();
+        n / b.powf_scalar(2.0).sum().into_scalar::<f64>().sqrt()
+    };
+    let u = cas.dataset("u").unwrap().read::<f32, Ix3>().unwrap();
+    let dims_ref = [u.dim().0, u.dim().1, u.dim().2];
+    let u = vers(u);
+    for plan in ["yz", "xy", "zx"] {
+        let grp = cas.group(plan).unwrap();
+        let mm = grp.dataset("m").unwrap().read::<f64, Ix2>().unwrap();
+        let t = grp.dataset("t").unwrap().read_raw::<f64>().unwrap();
+        let rec = Recalage {
+            m: std::array::from_fn(|i| std::array::from_fn(|j| mm[[i, j]])),
+            t: [t[0], t[1], t[2]],
+            deformation: Vec::new(),
+        };
+        let repli = axe_repli(plan).map(|a| (a, ext));
+        let dims_fov = [230; 3];
+        let mut dims_nat = dims_fov;
+        if let Some((a, n)) = repli {
+            dims_nat[a] = n;
+        }
+        let gnl = GnlNative::pour_grille(&m, plan, dims_nat, [1.0; 3], x_max).unwrap();
+        let r = Reechantillonneur::avec_gnl(&rec, dims_ref, dims_fov, repli, Some(&gnl), &device, DType::F32);
+        let ru = vers(grp.dataset("ru").unwrap().read::<f32, Ix3>().unwrap());
+        let v = vers(grp.dataset("v").unwrap().read::<f32, Ix3>().unwrap());
+        let rtv = vers(grp.dataset("rtv").unwrap().read::<f32, Ix3>().unwrap());
+        let (ed, ea) = (ecart(r.direct(&u), ru), ecart(r.adjoint(&v), rtv));
+        println!("R_p avec GNL, {plan} : direct {ed:.2e}, adjoint {ea:.2e} (seuil 1e-5)");
+        assert!(ed <= 1e-5 && ea <= 1e-5, "{plan}");
+    }
+}
+
+/// Critère 3, produit scalaire de R_p avec GNL en `f64` (modèle synthétique, petite grille, sans données) ≤ 1e-12.
+#[test]
+fn rp_gnl_produit_scalaire() {
+    use burn::prelude::*;
+    use burn::tensor::{DType, Distribution};
+    use medoxide_ulf::gnl::GnlNative;
+    use medoxide_ulf::reechantillonnage::{Recalage, Reechantillonneur};
+    let device = Device::flex();
+    device.seed(4);
+    let m = modele_synthetique(2);
+    let rec = Recalage {
+        m: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.02], [1.0, 0.0, 0.0]],
+        t: [1.3, -0.7, 2.1],
+        deformation: Vec::new(),
+    };
+    let (dims_ref, dims_fov) = ([40, 40, 48], [40, 40, 40]);
+    let repli = Some((1, 48));
+    let gnl = GnlNative::pour_grille(&m, "zx", [40, 48, 40], [1.0; 3], None).unwrap();
+    let r = Reechantillonneur::avec_gnl(&rec, dims_ref, dims_fov, repli, Some(&gnl), &device, DType::F64);
+    let u = Tensor::<3>::random(dims_ref, Distribution::Normal(0.0, 1.0), (&device, DType::F64));
+    let v = Tensor::<3>::random(dims_fov, Distribution::Normal(0.0, 1.0), (&device, DType::F64));
+    let a = (r.direct(&u) * v.clone()).sum().into_scalar::<f64>();
+    let b = (u * r.adjoint(&v)).sum().into_scalar::<f64>();
+    println!("produit scalaire de R_p avec GNL : {:.2e}", (a - b).abs() / a.abs());
+    assert!((a - b).abs() <= 1e-12 * a.abs(), "{a} {b}");
+}
