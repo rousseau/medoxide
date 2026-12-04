@@ -223,6 +223,7 @@ fn rp_gnl_comme_g0() {
     let u = cas.dataset("u").unwrap().read::<f32, Ix3>().unwrap();
     let dims_ref = [u.dim().0, u.dim().1, u.dim().2];
     let u = vers(u);
+    let mut pire = 0.0_f64;
     for plan in ["yz", "xy", "zx"] {
         let grp = cas.group(plan).unwrap();
         let mm = grp.dataset("m").unwrap().read::<f64, Ix2>().unwrap();
@@ -245,8 +246,9 @@ fn rp_gnl_comme_g0() {
         let rtv = vers(grp.dataset("rtv").unwrap().read::<f32, Ix3>().unwrap());
         let (ed, ea) = (ecart(r.direct(&u), ru), ecart(r.adjoint(&v), rtv));
         println!("R_p avec GNL, {plan} : direct {ed:.2e}, adjoint {ea:.2e} (seuil 1e-5)");
-        assert!(ed <= 1e-5 && ea <= 1e-5, "{plan}");
+        pire = pire.max(ed).max(ea);
     }
+    assert!(pire <= 1e-5, "{pire:e}");
 }
 
 /// Critère 3, produit scalaire de R_p avec GNL en `f64` (modèle synthétique, petite grille, sans données) ≤ 1e-12.
