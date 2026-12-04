@@ -477,6 +477,38 @@ NiftyMIC ([Ebner et al., 2020](algorithmes.md#références)) fait un recalage vo
 
 Ce que cela apporte à la question « pourquoi n'arrive-t-on pas à estimer le mouvement de certaines coupes ? » : **la méthode la plus complète du lot échoue aussi** sur les deux sujets très agités et sur un sujet calme (stack sagittal rejeté en entier), et de façon explicite (il rejette les coupes ou des stacks entiers au lieu d'en proposer une pose). Sur l'agité 1, où le mouvement est à la limite de la portée, les méthodes qui font un alignement de stack (NiftyMIC, SVRTK, `s2v` avec son initialisation) s'accordent, et `s2s` s'en rapproche quand on lui ajoute l'alignement par stack. Sur l'agité 3, deux familles de solutions coexistent (décalages de stack de 4-5 mm ou de 18-22 mm). Réserve : une seule exécution par sujet, réglages par défaut ; une correction d'intensité de NiftyMIC a échoué sur un stack de l'agité 2 (bibliothèque absente de l'image Docker), le traitement a continué.
 
+## Lire les poses des autres outils (matrice croisée, F5.2.1)
+
+Les lecteurs Rust de `--poses-externes` (voir [svr.md](svr.md)) remplacent les lecteurs Python qui avaient établi chaque
+convention par mesure. Quatre contrôles, sur les 13 sujets (6 de développement, 7 de réplication) dont les sorties des outils
+sont gardées :
+
+- **Décodage des `.dof` de MIRTK** : sur les 13 passages de SVRTK, chaque `transformationN.dof` décodé redonne la matrice écrite
+  par `mirtk convert-dof -output-format aladin` à 5e-7 près (les 6 décimales du fichier texte). Le format : nombre magique, type
+  « rigide », 6 paramètres gros-boutistes ; `M = [Rx · Ry · Rz | t]` avec les rotations de MIRTK (sinus de l'autre signe que
+  la convention usuelle), sans centre.
+- **Non-régression** : le lecteur Rust redonne chaque fichier Python à 1e-6 près, sur chacune de ses coupes : SVRTK 12 sujets
+  (5e-7), NiftyMIC 7 sujets (à l'identique), NeSVoR 13 sujets (3e-14). Pour NiftyMIC, la composition que le lecteur Python
+  choisissait parmi huit par la corrélation sans l'écrire est la transformation **de la coupe seule** : elle redonne le fichier
+  Python à l'identique sur les 7 sujets. Le lecteur Rust garde une coupe de plus sur 2 sujets (moins de 100 pixels de masque,
+  que le lecteur Python écartait). Pour NeSVoR, la numérotation suit les masques bruts reçus par l'outil : la plus grande
+  composante connexe que garde medoxide compte 1 à 14 coupes de moins sur 9 sujets.
+- **Le sujet sans poses SVRTK** : son lecteur Python choisissait la convention par la corrélation moyenne, et l'identité
+  l'emportait d'un rien (0,828 contre 0,821 pour `M`, la médiane donnant `M`, 0,906 contre 0,868) : il n'écrivait alors rien.
+  Le lecteur Rust fixe la convention ; ses 69 poses sont lues.
+- **Sens, par la corrélation coupe-volume** (critère écrit avant : la convention retenue meilleure que l'identité et que `M⁻¹`
+  sur au moins 90 % des coupes) : tenu pour NiftyMIC (7 sujets sur 7, 95 à 100 %) ; pour NeSVoR sur 12 sujets sur 13
+  (92 à 100 % ; un sujet agité à 82 %) ; **pour SVRTK sur 5 sujets sur 13 seulement** (70 à 89 % sur les huit autres). `M`
+  reste majoritaire partout. Les coupes où `M` perd sont surtout celles que SVRTK sous-pondère (poids de son rejet robuste) :
+  sur trois sujets, `M` gagne sur 86 à 94 % des coupes de poids supérieur à la médiane, contre 59 à 77 % au-dessous.
+
+Les tests unitaires couvrent en plus, sans les outils : un cas connu par format (poses non symétriques écrites puis relues,
+coupes absentes comprises ; une coupe NeSVoR écrite à la main sans recalage, grille élargie, lue comme l'identité), le calage
+de Kabsch (déplacement global retiré, jamais de réflexion), et la reconstruction aux poses externes (même volume après un
+déplacement global de 25°, coupe absente exclue et non placée à l'identité). Huit mutations du code (signe et ordre des angles
+de MIRTK, conversion LPS, symétrie de NeSVoR, ordre des colonnes du TSV, transposée et réflexion de Kabsch, coupes absentes
+gardées) font chacune échouer au moins un test.
+
 ## Zones vues par un seul stack
 
 Sur les sujets très agités, les volumes montraient des « languettes » rectangulaires qui dépassent du cerveau et un liseré extérieur : ce sont des zones **vues par un seul stack** (environ 15 % du domaine pour le sujet agité examiné), alors qu'un voxel réellement dans le cerveau est atteint par chaque plan. Une première hypothèse (des coupes non recalées de bord) a été **infirmée** : elles ne représentent que 0,4 % des pixels de masque, et aucune des 59 coupes recalées n'a une corrélation simulée/réelle sous 0,7. La règle retenue (`--min-stack-coverage 2`, défaut) ne reconstruit que les voxels atteints par au moins deux stacks.

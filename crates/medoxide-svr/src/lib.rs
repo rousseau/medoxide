@@ -33,6 +33,7 @@ pub mod diff;
 pub(crate) mod mouvement;
 pub mod optimizers;
 pub mod pipeline;
+pub mod poses_externes;
 pub mod qc;
 pub mod recon;
 pub mod s2s;
@@ -96,6 +97,9 @@ pub enum SvrError {
     NoIntersections,
     /// Réglages du consensus de graines du coupe-coupe incohérents (voir [`crate::consensus`]) ; le texte dit lequel.
     InvalidConsensus(&'static str),
+    /// Poses externes (SVRTK, NiftyMIC, NeSVoR, TSV, voir [`crate::poses_externes`]) illisibles ou incohérentes avec les
+    /// stacks ; contient le fichier ou le dossier en cause et le motif.
+    ExternalPoses { path: PathBuf, detail: String },
     /// `pixdim` et les normes des colonnes de l'affine diffèrent de plus de 1e-3 mm.
     InconsistentSpacing {
         path: PathBuf,
@@ -150,6 +154,9 @@ impl std::fmt::Display for SvrError {
                 f,
                 "grille invalide : résolution > 0 et marge >= 0, toutes deux finies, requises"
             ),
+            SvrError::ExternalPoses { path, detail } => {
+                write!(f, "{} : poses externes inutilisables : {detail}", path.display())
+            }
             SvrError::InconsistentSpacing { path, pixdim, columns } => write!(
                 f,
                 "{} : pixdim {pixdim:?} incohérent avec les normes de l'affine {columns:?}",
