@@ -54,7 +54,8 @@ pub fn harmoniques_solides(r: [f64; 3], lm: &[(usize, i64)], r0: f64) -> Vec<f64
             pi[m][m + 1] = (2 * m + 1) as f64 * z * pi[m][m];
         }
         for l in m + 2..=l_max {
-            pi[m][l] = ((2 * l - 1) as f64 * z * pi[m][l - 1] - (l + m - 1) as f64 * s2 * pi[m][l - 2]) / (l - m) as f64;
+            pi[m][l] =
+                ((2 * l - 1) as f64 * z * pi[m][l - 1] - (l + m - 1) as f64 * s2 * pi[m][l - 2]) / (l - m) as f64;
         }
     }
     lm.iter()

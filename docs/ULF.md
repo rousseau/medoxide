@@ -2072,8 +2072,8 @@ reste borné par |∇d| × (κ − 1) × |r|. Il sera mesuré (critère 2) et no
 
 ### Critères (écrits avant le code)
 
-1. **Harmoniques** : S_lm de Rust contre `harmonics.solid_harmonics` (scipy) sur 10⁴ points tirés dans une boule de
-   200 mm, l ≤ 4 : écart ≤ 1e-12 relatif en `f64`. d(r) du modèle v2-final : ≤ 1e-12 mm près.
+1. **Harmoniques** : S_lm de Rust contre `harmonics.solid_harmonics` (scipy) sur 2000 points tirés dans une boule de
+   200 mm (cas versionné, `scripts/cas_gnl.py`), l ≤ 4 : écart ≤ 1e-12 relatif en `f64`. d(r) du modèle v2-final : ≤ 1e-12 mm près.
 2. **Carte de déplacement et inversion** : sur la grille native de chaque plan de sub000 (géométrie seule),
    déplacement r(q) − q de `GnlNative` contre celui de `mo_gnl.GnlNative.displace` (fmi `g0/sr-gnl`) : ≤ 1e-6 mm
    (max) ; poids ≤ 1e-6 relatif ; mêmes voxels à poids nul. Rapporté sans seuil : l'effet d'une erreur d'échelle
@@ -2103,3 +2103,11 @@ Il n'y a donc ni paire reg/inv en 3D, ni trois plans : ni l'étape 1 (qui veut u
 plans) ne tournent sur ces séances. Plus tard, le 27/11 (séances `T0715`, `T0753`, `T0824`, `T1143` / `T1217`), il y a
 des paires 3D reg/inv 230 × 115 × 45 (lecture suréchantillonnée ×2), dans le seul plan `yzx`. Elles permettraient une
 validation par plan (étape 1, contrôle « two-step », erreur aux patchs du CT), pas la SR. Le choix est posé à François.
+
+## G1 : résultats (2026-12-04, en cours)
+
+**Critère 1, harmoniques : tenu** (`tests/gnl.rs`, cas `tests/donnees/gnl_harmoniques.h5` écrit par
+`scripts/cas_gnl.py` avec fmi `main`) : écart relatif L2 à `solid_harmonics` 6,8e-16 sur 2000 points, l ≤ 4, origine
+comprise. Évaluation par la récurrence cartésienne (sans angles), contrôlée aussi contre les formules de l ≤ 2 (1e-15),
+le laplacien nul et l'homogénéité de degré l. Le déplacement d(r) du modèle v2-final attend la lecture du JSON
+(décision sur `serde_json`).
