@@ -166,10 +166,6 @@ fn calculer_etape1(
             .map_err(&ctx)?;
         durees.push((nom.clone(), secondes));
     }
-    // Rend au dispositif la mémoire gardée par les pools de l'étape 1 (tenseurs déjà libérés) : sans cela, sur la RTX
-    // (11 Go), le recalage qui suit dans le même processus manque de mémoire (docs/ULF.md, S1.1). Sans effet sur les
-    // résultats.
-    device.memory_cleanup();
     Ok(durees)
 }
 
