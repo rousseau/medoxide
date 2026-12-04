@@ -147,3 +147,44 @@ fn antecedent_inverse_g() {
         assert!(a.det > 0.0);
     }
 }
+
+/// Critère 2 : G⁻¹ sur la grille native des trois plans contre `mo_gnl.GnlNative` (fmi `g0/sr-gnl`), modèle réel
+/// (privé) : `MEDOXIDE_ULF_GNL=<modele.json> MEDOXIDE_ULF_GNL_CAS=<cas.h5 de scripts/cas_gnl_native.py>`.
+#[test]
+#[ignore = "modèle GNL privé (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_CAS)"]
+fn gnl_native_comme_mo_gnl() {
+    use medoxide_ulf::gnl::{GnlNative, ModeleGnl};
+    let modele = std::env::var("MEDOXIDE_ULF_GNL").expect("MEDOXIDE_ULF_GNL");
+    let cas = hdf5::File::open(std::env::var("MEDOXIDE_ULF_GNL_CAS").expect("MEDOXIDE_ULF_GNL_CAS")).unwrap();
+    let l_min = cas.attr("l_min").unwrap().read_scalar::<i64>().unwrap() as usize;
+    let x_max = cas.attr("x_max").unwrap().read_scalar::<f64>().unwrap();
+    let taper = cas.attr("taper").unwrap().read_scalar::<f64>().unwrap();
+    let x_max = (!x_max.is_nan()).then_some((x_max, taper));
+    let m = ModeleGnl::lire(Path::new(&modele), l_min).unwrap();
+    for plan in ["yz", "xy", "zx"] {
+        let grp = cas.group(plan).unwrap();
+        let forme = grp.dataset("forme").unwrap().read_raw::<i64>().unwrap();
+        let dims = [forme[0], forme[1], forme[2]].map(|v| v as usize);
+        let g = grp.dataset("g").unwrap().read::<f64, Ix2>().unwrap();
+        let r = grp.dataset("r").unwrap().read::<f64, Ix2>().unwrap();
+        let w = grp.dataset("poids").unwrap().read_raw::<f64>().unwrap();
+        let t = std::time::Instant::now();
+        let gnl = GnlNative::pour_grille(&m, plan, dims, [1.0; 3], x_max).unwrap();
+        let duree = t.elapsed().as_secs_f64();
+        let (mut emax, mut wmax, mut zeros_diff) = (0.0_f64, 0.0_f64, 0usize);
+        for (i, p) in g.rows().into_iter().enumerate() {
+            let (ri, wi) = gnl.deplacer([p[0], p[1], p[2]]);
+            for k in 0..3 {
+                emax = emax.max((ri[k] - r[[i, k]]).abs());
+            }
+            wmax = wmax.max((wi - w[i]).abs() / w[i].abs().max(1e-12));
+            zeros_diff += usize::from((wi == 0.0) != (w[i] == 0.0));
+        }
+        println!(
+            "{plan} : déplacement max {emax:.2e} mm, poids {wmax:.2e} relatif, {zeros_diff} poids nuls différents, \
+             {:.3} % sans antécédent, inversion {duree:.1} s",
+            100.0 * gnl.part_sans_antecedent
+        );
+        assert!(emax <= 1e-6 && wmax <= 1e-6 && zeros_diff == 0, "{plan}");
+    }
+}
