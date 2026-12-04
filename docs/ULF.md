@@ -1907,3 +1907,61 @@ ordinaire), binaire séparé, ou `cmake` installé sur la RTX (`setup/install.sh
 
 **Décision (2026-12-03, François)** : feature `ulf` activée par défaut, et `cmake` installé par `setup/install.sh`
 d'oxide sur les trois architectures (apt sous Linux, Homebrew sous macOS), vérifié par `bin/oxide doctor`.
+
+## S1.1 : résultats (2026-12-04)
+
+Code : `chaine.rs` (`executer`, `OptionsChaine`, `APriori`, `Lancement`), sous-commande `medx ulf`, entrée `ulf` de
+`medoxide_core::contrat` et de `medx --describe` ; l'exemple `ulf_sr` garde ses options et appelle `executer` ; test
+`tests/chaine.rs` ; scripts `s11_essai.sh`, `s11_c.sh`, `compare_s11.py`.
+
+**(a) Mêmes volumes que `ulf_sr` : tenu, 11 mesures sur 11** (calcul `1203-094912-medoxide-s11-essai`, PGX, CUDA,
+sub000, étape 1 de G5.3, sans déformation). B : `medx ulf` (7c8c340) ; A1, A2 : `ulf_sr` de `main` (a97c0cd), lancés
+en même temps ; seuil max(seuil fixe, 2 × |A2 − A1|).
+
+| Mesure | B − A1 | A2 − A1 (dispersion) | seuil |
+|---|---|---|---|
+| positions yz / xy / zx (mm, max) | 6,3e-6 / 1,7e-4 / 1,6e-4 | 8,8e-6 / 1,6e-4 / 1,5e-4 | 1e-4 / 3,2e-4 / 2,9e-4 |
+| volume, α = 1 / 0,5 (L2 relatif) | 7,1e-6 / 6,7e-6 | 6,4e-6 / 5,9e-6 | 1,3e-5 / 1,2e-5 |
+| écarts aux données (relatif, six) | ≤ 5,4e-7 | ≤ 4,4e-7 | 1e-6 |
+
+Sur GPU, deux exécutions de `ulf_sr` ne sont pas identiques (additions atomiques) : l'écart de `medx ulf` à `ulf_sr`
+est de l'ordre de cette dispersion. Rapporté sans seuil : B (PGX) contre G6.5 (même calcul, RTX) : positions
+≤ 7,2e-5 mm, volume 1,7e-5 / 1,5e-5, écarts aux données ≤ 1,1e-6 ; la chaîne est reproductible d'un GPU à l'autre au
+niveau de la dispersion.
+
+**(b) Sorties déclarées écrites : tenu.** Test `la_chaine_ecrit_les_sorties_declarees_et_la_provenance` : les fichiers du
+dossier de sortie sont exactement ceux de la table (trois plans), en exécution comme en reprise ; essais réels B et C :
+`sr_a1.nii.gz`, `sr_a0.5.nii.gz`, `sr.tsv`, `recalage.h5`, `etape1/{yz,xy,zx}.h5`, `provenance.json`, rien d'autre.
+
+**(c) Provenance : tenu.** `provenance.json` : outil, version et commit (`7c8c34032fc2` pour B), ligne de commande,
+options (graine, itérations, extension, plancher, α, déformation, reprise, a priori), dispositif, plans, SHA-256 des six
+fichiers ISMRMRD, des étapes 1 reprises et du recalage repris, chemin et SHA-256 des poids de l'a priori, durées
+(étape 1 par plan, recalage, assemblage, PnP-HQS, total). Vérifié par le test sur le cas synthétique et lu sur B et C.
+
+**(d) Plates-formes : tenu.** `cargo fmt`, `clippy -D warnings` (avec et sans `--no-default-features` pour `medx`),
+`cargo test --release` : CI verte (macOS arm64, Linux x86_64), vert sur la PGX (Linux aarch64, calcul
+`1203-092832-medoxide-s11-tests`).
+
+**Essai réel, durées par machine** (sub000, CUDA, sans déformation ; rapportées sans seuil) :
+
+| Exécution | Machine | Étape 1 (3 plans) | Recalage | SR finale (assemblage + PnP-HQS) | Total |
+|---|---|---|---|---|---|
+| B, `medx ulf --stage1` | PGX (CPU chargé par des `surfx run`) | reprise | 5605 s | 21 + 4894 s | 10 547 s |
+| A1, A2, `ulf_sr` de `main` | PGX, deux à la fois | reprise | 13 778 / 13 918 s | 42 + 12 932 / 43 + 12 971 s | 26 820 / 26 970 s |
+| C, `medx ulf` puis reprise `--stage1` | RTX (libre) | 169 + 179 + 199 s | 3781 s | 64 + 3252 s | 546 + 7111 s |
+| G6.5, `ulf_sr` (rappel) | RTX (GPU partagé) | reprise | 2530 s | 2169 s | 4764 s |
+
+Le GB10 de la PGX est ici 1,5 à 2 fois plus lent que la 2080 Ti pour la SR (itération PnP-HQS ≈ 400 s contre
+≈ 270 s), avec un CPU partagé ; la RTX libre est elle-même plus lente que lors de G6.5 (recalage 3781 s contre 2530 s),
+sans explication pour l'instant.
+
+**C contre G6.5** (étape 1 calculée par `medx ulf`, graine 0, au lieu de celle de G5.3) : positions à 0,05 / 0,63 /
+0,43 mm (yz / xy / zx), volume à 1,3e-2 / 1,4e-2 (α = 1 / 0,5), écarts aux données à moins de 0,5 % (1,5048 / 1,8061 /
+1,5275 à α = 1). C'est l'ordre déjà vu en G5 (« de bout en bout ») : l'étape 1 fixe la SR à 1 % près.
+
+**Mémoire sur la RTX.** La première exécution de C d'un seul tenant (calcul `1203-173317-medoxide-s11-c`) a fini
+l'étape 1, puis manqué de mémoire GPU (11 Go) dans la première SR intermédiaire du recalage : les pools de mémoire de
+CubeCL gardaient ce que l'étape 1 avait alloué. `ulf_sr` faisait de même (même ordre des étapes) ; G6.5 n'y était pas
+exposé, son étape 1 étant reprise. Correctif (68d4251) : `device.memory_cleanup()` après l'étape 1, sans effet sur les
+résultats. C a été reprise depuis son étape 1 (`--stage1`, calcul `1203-175159-medoxide-s11-c2`), ce que la reprise
+est faite pour permettre.
