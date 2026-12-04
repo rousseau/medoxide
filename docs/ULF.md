@@ -2117,3 +2117,30 @@ Le critère 6 se lit donc par plan pour l'instant.
 comprise. Évaluation par la récurrence cartésienne (sans angles), contrôlée aussi contre les formules de l ≤ 2 (1e-15),
 le laplacien nul et l'homogénéité de degré l. Le déplacement d(r) du modèle v2-final attend la lecture du JSON
 (décision sur `serde_json`).
+
+**Critère 2, G⁻¹ sur la grille native : tenu** (calcul `1204-223957-medoxide-g1-c2`, RTX ; cas
+`scripts/cas_gnl_native.py`, fmi `g0/sr-gnl` @ bea9a12, en `float64`, modèle v2-final, l_min = 2 ; fichiers de cas
+privés, hors du dépôt). Grilles natives étendues de G0 (yz 230 × 230 × 320, xy 230³, zx 230 × 320 × 230), un point sur
+cinq :
+
+| | yz | xy | zx | seuil |
+|---|---|---|---|---|
+| position vraie, écart max (mm), sans x_max | 5,6e-8 | 3,2e-14 | 5,6e-8 | 1e-6 |
+| idem, x_max = 105 mm (raccord 20 mm) | 1,1e-13 | 3,2e-14 | 1,1e-13 | 1e-6 |
+| poids, écart relatif max (sans x_max ; avec) | 2,2e-13 ; 1,1e-14 | 1,5e-13 ; 6,8e-15 | 2,2e-13 ; 1,1e-14 | 1e-6 |
+| poids nuls différents | 0 | 0 | 0 | 0 |
+| grille grossière sans antécédent fiable | 0,39 % | 0 | 0,39 % | |
+
+L'écart de 5,6e-8 mm est la tolérance de Newton (1e-6 mm) traversée dans un ordre d'opérations différent, aux points
+proches de la zone non inversible. Inversion : 3 à 4 s par plan sur un cœur.
+
+**Échelle d'encodage (rapporté sans seuil).** Sur une boule de 100 mm (x ≤ 105 mm), le modèle donne |d| (l ≥ 2) de
+1,29 mm en médiane et de 7,9 mm au plus. Si les positions natives nominales sont fausses de 10,7 %, d change :
+- sur l'axe y seul : 0,11 mm en médiane, 0,53 mm au P95, 0,94 mm au plus ;
+- sur l'axe z seul : 0,14 / 0,73 / 1,31 mm ;
+- sur les trois axes : 0,45 / 1,31 / 2,91 mm.
+
+Pour les séances Spinloop (moment de phase à 0,2 %), les positions nominales sont justes : la remise à l'échelle n'est
+pas nécessaire, comme décidé. Pour les données de la TSE de Magripy (sub000, subB, comme dans G0), d est lu à des
+positions de phase fausses de 10,7 %. C'est une erreur de l'ordre du demi-millimètre, que la variante A de G0 avait
+aussi ; le critère 5 la reproduit à l'identique.
