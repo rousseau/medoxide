@@ -13,6 +13,7 @@ pub mod chaine;
 pub mod cpr;
 pub mod drunet;
 pub mod entrees;
+pub mod gnl;
 pub mod etape1;
 pub mod hqs;
 pub mod initialisation;
