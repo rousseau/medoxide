@@ -13,7 +13,13 @@ medoxide-bounti = { path = "../medoxide-bounti" }
 medoxide-core = { path = "../medoxide-core" }
 medoxide-fetalbet = { path = "../medoxide-fetalbet" }
 medoxide-svr = { path = "../medoxide-svr" }
+# IRM ultra-bas champ (`medx ulf`) ; apporte HDF5 compilé en statique (cmake requis) : feature `ulf`.
+medoxide-ulf = { path = "../medoxide-ulf", optional = true }
 
 [features]
+# `medx ulf` (super-résolution IRM ultra-bas champ). Activée par défaut ; sans elle (`--no-default-features`), medx se
+# compile sans HDF5, donc sans cmake.
+default = ["ulf"]
+ulf = ["dep:medoxide-ulf"]
 # GPU NVIDIA par CUDA pour les réseaux et le recalage : `cargo build --release --features cuda` (Linux avec CUDA Toolkit).
-cuda = ["medoxide-bounti/cuda", "medoxide-fetalbet/cuda", "medoxide-svr/cuda"]
+cuda = ["medoxide-bounti/cuda", "medoxide-fetalbet/cuda", "medoxide-svr/cuda", "medoxide-ulf?/cuda"]
