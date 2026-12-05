@@ -41,10 +41,17 @@ pub const ULF_TABLE: &str = "sr.tsv";
 pub const ULF_RECALAGE: &str = "recalage.h5";
 /// Sortie de l'étape 1 d'un plan (HDF5, `b0_hz` et `u`) ; `{plane}` : `yz`, `xy` ou `zx`.
 pub const ULF_ETAPE1: &str = "etape1/{plane}.h5";
+/// Contrôle « two-step » de la GNL d'un plan (module de l'étape 1 corrigée, ordre x, y, z) ; seulement avec `--gnl`.
+pub const ULF_GNL: &str = "gnl/{plane}.nii.gz";
 /// Provenance d'une exécution (JSON).
 pub const ULF_PROVENANCE: &str = "provenance.json";
 /// Dossier de sortie de `medx ulf` déclaré dans `--describe` (pas un dossier de dérivées BIDS).
 pub const PIPELINE_ULF: &str = "medx-ulf";
+
+/// Chemin du contrôle « two-step » du plan `plan`, relatif au dossier de sortie.
+pub fn ulf_gnl(plan: &str) -> String {
+    ULF_GNL.replace("{plane}", plan)
+}
 
 /// Chemin de la sortie de l'étape 1 du plan `plan`, relatif au dossier de sortie.
 pub fn ulf_etape1(plan: &str) -> String {
@@ -354,6 +361,10 @@ pub const ULF: Commande = Commande {
         ),
         sortie("stage1", "reconstruction", ULF_ETAPE1, Cardinalite::ParPlan, None),
         sortie("provenance", "metadata", ULF_PROVENANCE, Cardinalite::Execution, None),
+        Sortie {
+            requise: false,
+            ..sortie("gnl_two_step", "volume", ULF_GNL, Cardinalite::ParPlan, None)
+        },
     ],
     gpu: "optional",
     parametre_calcul: Some("device"),
@@ -428,7 +439,8 @@ mod tests {
                 "sr.tsv",
                 "recalage.h5",
                 "etape1/{plane}.h5",
-                "provenance.json"
+                "provenance.json",
+                "gnl/{plane}.nii.gz"
             ]
         );
         assert_eq!(ulf_etape1("xy"), "etape1/xy.h5");

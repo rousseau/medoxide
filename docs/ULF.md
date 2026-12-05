@@ -2163,3 +2163,20 @@ pour la même cause : fmi calcule les coordonnées de `grid_sample` en `float32`
 scalaire inchangé.
 **Décision (François, 2026-12-05, 06:54 UTC) : amendement accepté.** Critère 3 tenu au seuil de 5e-5 (direct 5,7e-6,
 adjoint 1,5e-5 au plus).
+
+**Critère 4, contrôle « two-step » : tenu.** `gnl::corriger_two_step` : q = r + d(r) en chaque voxel, det ∇q par
+`numpy.gradient`, B-spline cubique de `scipy.ndimage.map_coordinates(order=3, mode="constant")` reproduite (préfiltre
+de bord en miroir, coefficients prolongés en miroir, zéro hors de [0, n − 1]). Les deux calculs sont en `f64` : la
+mesure `f32` / `f64` prévue pour fixer le seuil n'a pas lieu d'être.
+- B-spline seule contre scipy, 500 points dedans et dehors : 1,1e-15.
+- Cas synthétique versionné (`scripts/cas_gnl_two_step.py synthetique`, modèle synthétique) : image 7,8e-16 (l_min = 1)
+  et 7,5e-16 (l_min = 2), det ∇q 3e-15.
+- Étape 1 de sub000, plan yz, modèle réel, l_min = 1 comme `run_correction.py` (calcul `1205-075756-medoxide-g1-c4`,
+  cas privé) : 1,0e-15, en 0,2 s.
+
+**`medx ulf --gnl <modele.json> [--gnl-lmin 2] [--gnl-xmax <mm>]`** (ou `MEDOXIDE_ULF_GNL`) : la GNL entre dans R_p de
+toutes les SR de la chaîne (finale et intermédiaires du recalage) ; chaque plan reçoit le contrôle `gnl/<plan>.nii.gz`
+(module de l'étape 1 corrigée, ordre x, y, z du repère des gradients, pas natifs). Sortie facultative de la table du
+contrat (`requise: false`). La GNL exclut la déformation de lecture (refus sans `--no-deformation`). `provenance.json` :
+chemin et SHA-256 du modèle, `l_min`, `x_max`, durée du contrôle ; jamais les coefficients (test
+`la_chaine_avec_gnl_ecrit_le_controle_two_step`).
