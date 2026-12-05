@@ -5,13 +5,14 @@
 //! interpolation séparables ([`separable`]), pondération de l'attache ([`poids`]),
 //! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
 //! modèle multi-plans et gradient conjugué ([`multiplan`]), DRUNet ([`drunet`]), PnP-HQS ([`hqs`]), modèle de bruit
-//! ([`bruit`]), chaîne complète ([`sr`]).
+//! ([`bruit`]), chaîne complète ([`sr`]) ; non-linéarité des gradients appliquée au volume super-résolu (G1, [`gnl`]).
 
 pub mod bruit;
 pub mod cpr;
 pub mod drunet;
 pub mod entrees;
 pub mod etape1;
+pub mod gnl;
 pub mod hqs;
 pub mod initialisation;
 pub mod inr;
