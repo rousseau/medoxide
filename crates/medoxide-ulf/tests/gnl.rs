@@ -190,7 +190,7 @@ fn gnl_native_comme_mo_gnl() {
 }
 
 /// Critère 3 : R_p avec GNL contre `FoldedResampler(..., gnl=GnlNative(...))` de fmi `g0/sr-gnl` (float32), direct et
-/// adjoint à 1e-5 relatif : `MEDOXIDE_ULF_GNL=<modele.json> MEDOXIDE_ULF_GNL_RP=<cas.h5 de scripts/cas_gnl_rp.py>`.
+/// adjoint à 5e-5 relatif (seuil de G2.1 amendé, décision du 2026-12-05) : `MEDOXIDE_ULF_GNL=<modele.json> MEDOXIDE_ULF_GNL_RP=<cas.h5 de scripts/cas_gnl_rp.py>`.
 /// Produit scalaire en `f64` sur un cas réduit, sans données : voir `rp_gnl_produit_scalaire`.
 #[test]
 #[ignore = "modèle GNL privé (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_RP)"]
@@ -245,10 +245,10 @@ fn rp_gnl_comme_g0() {
         let v = vers(grp.dataset("v").unwrap().read::<f32, Ix3>().unwrap());
         let rtv = vers(grp.dataset("rtv").unwrap().read::<f32, Ix3>().unwrap());
         let (ed, ea) = (ecart(r.direct(&u), ru), ecart(r.adjoint(&v), rtv));
-        println!("R_p avec GNL, {plan} : direct {ed:.2e}, adjoint {ea:.2e} (seuil 1e-5)");
+        println!("R_p avec GNL, {plan} : direct {ed:.2e}, adjoint {ea:.2e} (seuil 5e-5)");
         pire = pire.max(ed).max(ea);
     }
-    assert!(pire <= 1e-5, "{pire:e}");
+    assert!(pire <= 5e-5, "{pire:e}");
 }
 
 /// Critère 3, produit scalaire de R_p avec GNL en `f64` (modèle synthétique, petite grille, sans données) ≤ 1e-12.

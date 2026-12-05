@@ -2160,4 +2160,6 @@ Le critère renvoyait au « seuil de G2.1 » en recopiant sa valeur d'origine (1
 pour la même cause : fmi calcule les coordonnées de `grid_sample` en `float32`, alors que Rust les calcule en `f64`
 (sans GNL, R_p était à 1,5–2,1e-5 de fmi). Avec la GNL, la position vraie interpolée par `GnlNative` passe aussi par le
 `float32` de PyTorch dans fmi. **Amendement proposé** : seuil du critère 3 = celui de G2.1 amendé (5e-5), produit
-scalaire inchangé. En attente de la décision de François.
+scalaire inchangé.
+**Décision (François, 2026-12-05, 06:54 UTC) : amendement accepté.** Critère 3 tenu au seuil de 5e-5 (direct 5,7e-6,
+adjoint 1,5e-5 au plus).
