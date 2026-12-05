@@ -92,8 +92,12 @@ fn main() {
     ecrire(&sortie.join("u.nii.gz"), &us.mapv(|z| z.norm() as f32), pas);
     ecrire(&sortie.join("u_gnl.nii.gz"), &corrige.mapv(|z| z.norm() as f32), pas);
     let info = format!(
-        "plan\t{plan}\npas_xyz_mm\t{pas:?}\nforme_xyz\t{:?}\nl_min\t{lmin}\nsecondes_etape1\t{s_etape1}\nsecondes_gnl\t{s_gnl}\n",
-        us.dim()
+        "plan\t{plan}\npas_xyz_mm\t{pas:?}\nforme_xyz\t{:?}\nl_min\t{lmin}\necho_reg\t{}\necho_inv\t{}\n\
+         voxels_masque\t{}\nsecondes_etape1\t{s_etape1}\nsecondes_gnl\t{s_gnl}\n",
+        us.dim(),
+        e.echo_reg,
+        e.echo_inv,
+        e.masque.iter().filter(|m| **m).count()
     );
     std::fs::write(sortie.join("info.txt"), &info).unwrap();
     print!("{info}");

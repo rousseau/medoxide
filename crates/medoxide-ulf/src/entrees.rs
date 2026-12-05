@@ -165,8 +165,8 @@ fn dwell_s(a: &Acquisition) -> Result<f64, ErreurEntrees> {
 /// Vérifie que `reg` et `inv` forment une paire que la méthode sait traiter.
 fn verifier_paire(reg: &Acquisition, inv: &Acquisition) -> Result<(), ErreurEntrees> {
     let refus = |m: String| Err(ErreurEntrees(m));
-    if reg.format != Format::Fmi || inv.format != Format::Fmi {
-        return refus("seul le format fmi est pris en charge (P6 ; Spinloop à lecture inversée : hors P6)".into());
+    if reg.format != inv.format {
+        return refus("formats différents (fmi et Spinloop) dans la paire".into());
     }
     if reg.polarite_lecture != Some(Polarite::Normale) || inv.polarite_lecture != Some(Polarite::Inversee) {
         return refus(format!(
@@ -174,7 +174,7 @@ fn verifier_paire(reg: &Acquisition, inv: &Acquisition) -> Result<(), ErreurEntr
             reg.polarite_lecture, inv.polarite_lecture
         ));
     }
-    if !inv.lecture_retournee_a_l_ecriture {
+    if inv.format == Format::Fmi && !inv.lecture_retournee_a_l_ecriture {
         return refus("inv n'a pas été retourné le long de la lecture à l'écriture".into());
     }
     if reg.phases_retournees_a_l_ecriture != inv.phases_retournees_a_l_ecriture {
@@ -182,8 +182,8 @@ fn verifier_paire(reg: &Acquisition, inv: &Acquisition) -> Result<(), ErreurEntr
             "axes de phase retournés à l'écriture dans un seul des deux fichiers (invert_ph_polarity)".into(),
         );
     }
-    if reg.plan != inv.plan {
-        return refus(format!("plans différents : {:?}, {:?}", reg.plan, inv.plan));
+    if plan_de(reg) != plan_de(inv) {
+        return refus(format!("plans différents : {:?}, {:?}", plan_de(reg), plan_de(inv)));
     }
     if reg.kspace.dim() != inv.kspace.dim() || reg.entete.matrice != inv.entete.matrice {
         return refus("matrices différentes".into());
@@ -201,6 +201,13 @@ fn verifier_paire(reg: &Acquisition, inv: &Acquisition) -> Result<(), ErreurEntr
 pub fn depuis_acquisitions(reg: &Acquisition, inv: &Acquisition) -> Result<Entrees, ErreurEntrees> {
     verifier_paire(reg, inv)?;
     let (mut k_reg, mut k_inv) = (en_f64(reg), en_f64(inv));
+    // Spinloop écrit les échantillons dans l'ordre d'acquisition : avec la lecture inversée (read_sign = −1), on les
+    // retourne le long de la lecture, comme l'écrivain de fmi (`invert_ro_polarity`), pour se ramener à sa convention
+    // (G1, docs/ULF.md : séances antérieures au contrat multiplane-1, lues « à leurs risques », ADR 0029 de Spinloop).
+    if inv.format == Format::Spinloop && !inv.lecture_retournee_a_l_ecriture {
+        k_inv.invert_axis(Axis(0));
+        k_inv = k_inv.as_standard_layout().into_owned();
+    }
     let (k_reg_brut, k_inv_brut) = (k_reg.clone(), k_inv.clone());
     let n = k_reg.len_of(Axis(0));
     let (echo_reg, echo_inv) = (position_echo(&k_reg), position_echo(&k_inv));
