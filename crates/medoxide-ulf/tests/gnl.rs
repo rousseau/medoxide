@@ -7,6 +7,7 @@ use std::path::Path;
 
 use medoxide_ulf::gnl::{harmoniques_solides, indices_lm};
 use ndarray::Ix2;
+use rustfft::num_complex::Complex64;
 
 const R0: f64 = 160.0;
 
@@ -276,4 +277,87 @@ fn rp_gnl_produit_scalaire() {
     let b = (u * r.adjoint(&v)).sum().into_scalar::<f64>();
     println!("produit scalaire de R_p avec GNL : {:.2e}", (a - b).abs() / a.abs());
     assert!((a - b).abs() <= 1e-12 * a.abs(), "{a} {b}");
+}
+
+fn ecart_complexe(a: &ndarray::Array3<Complex64>, b: &ndarray::Array3<Complex64>) -> f64 {
+    let num: f64 = a.iter().zip(b).map(|(x, y)| (x - y).norm_sqr()).sum();
+    (num / b.iter().map(|y| y.norm_sqr()).sum::<f64>()).sqrt()
+}
+
+/// B-spline cubique contre `scipy.ndimage.map_coordinates(order=3, mode="constant")`, points dedans et dehors.
+#[test]
+fn b_spline_cubique_comme_scipy() {
+    use medoxide_ulf::gnl::{coefficients_b3, evaluer_b3};
+    let f = hdf5::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/donnees/gnl_two_step_synthetique.h5"))
+        .unwrap();
+    let a = f.dataset("b3_volume").unwrap().read::<f64, ndarray::Ix3>().unwrap();
+    let x = f.dataset("b3_points").unwrap().read::<f64, Ix2>().unwrap();
+    let v = f.dataset("b3_valeurs").unwrap().read_raw::<f64>().unwrap();
+    let c = coefficients_b3(&a);
+    let pire = x
+        .rows()
+        .into_iter()
+        .zip(&v)
+        .map(|(p, r)| (evaluer_b3(&c, [p[0], p[1], p[2]]) - r).abs())
+        .fold(0.0_f64, f64::max);
+    println!("B-spline cubique, écart max à scipy : {pire:.2e}");
+    assert!(pire <= 1e-12, "{pire:e}");
+}
+
+/// Critère 4 sur le cas synthétique (modèle synthétique, image lisse aléatoire) : correction « two-step » contre
+/// `gnlcal.correct.correct_volume`, l_min = 1 et 2.
+#[test]
+fn two_step_comme_correct_volume_synthetique() {
+    use medoxide_ulf::gnl::corriger_two_step;
+    let f = hdf5::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/donnees/gnl_two_step_synthetique.h5"))
+        .unwrap();
+    let image = f.dataset("image").unwrap().read::<Complex64, ndarray::Ix3>().unwrap();
+    let voxel = f.dataset("voxel").unwrap().read_raw::<f64>().unwrap();
+    for l_min in [1, 2] {
+        let attendu = f
+            .dataset(&format!("sortie_lmin{l_min}"))
+            .unwrap()
+            .read::<Complex64, ndarray::Ix3>()
+            .unwrap();
+        let det_attendu = f
+            .dataset(&format!("det_lmin{l_min}"))
+            .unwrap()
+            .read::<f64, ndarray::Ix3>()
+            .unwrap();
+        let (sortie, det) = corriger_two_step(&image, [voxel[0], voxel[1], voxel[2]], &modele_synthetique(l_min));
+        let e = ecart_complexe(&sortie, &attendu);
+        let ed = det
+            .iter()
+            .zip(&det_attendu)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        println!("two-step synthétique, l_min = {l_min} : image {e:.2e} (L2 relatif), det {ed:.2e} (max)");
+        assert!(e <= 1e-12 && ed <= 1e-12, "l_min = {l_min}");
+    }
+}
+
+/// Critère 4 sur une étape 1 réelle et le modèle réel (privés) : `MEDOXIDE_ULF_GNL=<modele.json>
+/// MEDOXIDE_ULF_GNL_2STEP=<cas.h5 de scripts/cas_gnl_two_step.py reel>`. Seuil fixé après la mesure.
+#[test]
+#[ignore = "modèle GNL et étape 1 privés (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_2STEP)"]
+fn two_step_comme_correct_volume_reel() {
+    use medoxide_ulf::gnl::{corriger_two_step, ModeleGnl};
+    let f = hdf5::File::open(std::env::var("MEDOXIDE_ULF_GNL_2STEP").unwrap()).unwrap();
+    let l_min = f.attr("l_min").unwrap().read_scalar::<i64>().unwrap() as usize;
+    let m = ModeleGnl::lire(Path::new(&std::env::var("MEDOXIDE_ULF_GNL").unwrap()), l_min).unwrap();
+    let image = f.dataset("image").unwrap().read::<Complex64, ndarray::Ix3>().unwrap();
+    let voxel = f.dataset("voxel").unwrap().read_raw::<f64>().unwrap();
+    let attendu = f
+        .dataset(&format!("sortie_lmin{l_min}"))
+        .unwrap()
+        .read::<Complex64, ndarray::Ix3>()
+        .unwrap();
+    let t = std::time::Instant::now();
+    let (sortie, _) = corriger_two_step(&image, [voxel[0], voxel[1], voxel[2]], &m);
+    let e = ecart_complexe(&sortie, &attendu);
+    println!(
+        "two-step réel, l_min = {l_min} : {e:.2e} (L2 relatif), {:.1} s",
+        t.elapsed().as_secs_f64()
+    );
+    assert!(e <= 1e-10, "{e:e}");
 }

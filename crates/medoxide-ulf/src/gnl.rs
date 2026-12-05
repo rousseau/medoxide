@@ -397,3 +397,175 @@ impl GnlNative {
         (std::array::from_fn(|k| g[k] + d[k]), w)
     }
 }
+
+// --- Contrôle « two-step » (critère 4) ------------------------------------------------------------------------------
+
+/// Pôle du préfiltre de la B-spline cubique (√3 − 2).
+const POLE_B3: f64 = -0.267_949_192_431_122_7;
+
+/// Coefficients de la B-spline cubique d'un signal 1D, bord en miroir (symétrie sur l'échantillon, sans le répéter),
+/// comme `scipy.ndimage.spline_filter1d(order=3, mode="mirror")` (Unser, 1999 : filtre causal puis anticausal).
+fn prefiltre_b3(s: &mut [f64]) {
+    let n = s.len();
+    if n < 2 {
+        return;
+    }
+    let z = POLE_B3;
+    for v in s.iter_mut() {
+        *v *= 6.0; // gain (1 − z)(1 − 1/z)
+    }
+    // initialisation causale exacte pour le miroir : c⁺(0) = Σ_{k<2n−2} z^k s̃(k), s̃ prolongé en miroir
+    let periode = 2 * n - 2;
+    let mut c0 = 0.0;
+    let mut zk = 1.0;
+    for k in 0..periode {
+        let i = if k < n { k } else { periode - k };
+        c0 += zk * s[i];
+        zk *= z;
+    }
+    s[0] = c0 / (1.0 - zk);
+    for k in 1..n {
+        s[k] += z * s[k - 1];
+    }
+    s[n - 1] = z / (z * z - 1.0) * (s[n - 1] + z * s[n - 2]);
+    for k in (0..n - 1).rev() {
+        s[k] = z * (s[k + 1] - s[k]);
+    }
+}
+
+/// Coefficients de la B-spline cubique d'un volume (préfiltre séparable sur les trois axes).
+pub fn coefficients_b3(a: &ndarray::Array3<f64>) -> ndarray::Array3<f64> {
+    let mut c = a.clone();
+    for axe in 0..3 {
+        for mut ligne in c.lanes_mut(ndarray::Axis(axe)) {
+            let mut v: Vec<f64> = ligne.iter().copied().collect();
+            prefiltre_b3(&mut v);
+            for (x, y) in ligne.iter_mut().zip(v) {
+                *x = y;
+            }
+        }
+    }
+    c
+}
+
+/// B-spline cubique centrée.
+fn b3(t: f64) -> f64 {
+    let t = t.abs();
+    if t < 1.0 {
+        2.0 / 3.0 - t * t + t * t * t / 2.0
+    } else if t < 2.0 {
+        (2.0 - t).powi(3) / 6.0
+    } else {
+        0.0
+    }
+}
+
+/// Indice ramené en miroir dans [0, n − 1].
+fn miroir(i: i64, n: usize) -> usize {
+    if n == 1 {
+        return 0;
+    }
+    let p = 2 * (n as i64 - 1);
+    let i = i.rem_euclid(p);
+    (if i > n as i64 - 1 { p - i } else { i }) as usize
+}
+
+/// Valeur de la spline de coefficients `c` au point d'indices `x` ; 0 hors de [0, n − 1] sur un axe, comme
+/// `scipy.ndimage.map_coordinates(order=3, mode="constant", cval=0)`.
+pub fn evaluer_b3(c: &ndarray::Array3<f64>, x: [f64; 3]) -> f64 {
+    let n = c.dim();
+    let n = [n.0, n.1, n.2];
+    if (0..3).any(|a| !(x[a] >= 0.0 && x[a] <= (n[a] - 1) as f64)) {
+        return 0.0;
+    }
+    let base = x.map(|v| v.floor() as i64);
+    let mut s = 0.0;
+    for i in base[0] - 1..=base[0] + 2 {
+        let wi = b3(x[0] - i as f64);
+        let ii = miroir(i, n[0]);
+        for j in base[1] - 1..=base[1] + 2 {
+            let wj = wi * b3(x[1] - j as f64);
+            let jj = miroir(j, n[1]);
+            for k in base[2] - 1..=base[2] + 2 {
+                s += wj * b3(x[2] - k as f64) * c[[ii, jj, miroir(k, n[2])]];
+            }
+        }
+    }
+    s
+}
+
+/// Correction « two-step » de la GNL d'une image du repère des gradients (ordre x, y, z ; grille centrée de pas `pas`
+/// mm) dont la GNL est encore présente (positions encodées q) : sur la même grille (positions vraies r),
+/// sortie(r) = I(q(r)) · det ∇q, q = r + d(r), une interpolation B-spline cubique (`gnlcal.correct.correct_volume` en
+/// mode « two-step », sans B0). Rend l'image corrigée et det ∇q (gradient de `numpy.gradient` sur la grille).
+pub fn corriger_two_step(
+    image: &ndarray::Array3<rustfft::num_complex::Complex64>,
+    pas: [f64; 3],
+    modele: &ModeleGnl,
+) -> (ndarray::Array3<rustfft::num_complex::Complex64>, ndarray::Array3<f64>) {
+    use ndarray::{Array3, Zip};
+    use rayon::prelude::*;
+    let (n0, n1, n2) = image.dim();
+    let dims = [n0, n1, n2];
+    let position = |i: usize, a: usize| (i as f64 - (dims[a] / 2) as f64) * pas[a];
+    // q(r) en chaque voxel
+    let points: Vec<[usize; 3]> = (0..n0)
+        .flat_map(|i| (0..n1).flat_map(move |j| (0..n2).map(move |k| [i, j, k])))
+        .collect();
+    let q: Vec<[f64; 3]> = points
+        .par_iter()
+        .map(|ijk| {
+            let r = std::array::from_fn(|a| position(ijk[a], a));
+            let d = modele.deplacement(r);
+            std::array::from_fn(|a| r[a] + d[a])
+        })
+        .collect();
+    let q = Array3::from_shape_vec((n0, n1, n2), q).expect("forme");
+    // det ∇q par numpy.gradient le long de chaque axe
+    let mut jac = Array3::from_elem((n0, n1, n2), [[0.0; 3]; 3]);
+    for j in 0..3 {
+        for (lane_q, mut lane_j) in q
+            .lanes(ndarray::Axis(j))
+            .into_iter()
+            .zip(jac.lanes_mut(ndarray::Axis(j)))
+        {
+            for i in 0..3 {
+                let f: Vec<f64> = lane_q.iter().map(|p| p[i]).collect();
+                for (m, g) in lane_j.iter_mut().zip(gradient_1d(&f, pas[j])) {
+                    m[i][j] = g;
+                }
+            }
+        }
+    }
+    let det = jac.mapv(|m| det3(&m));
+    let (cr, ci) = (
+        coefficients_b3(&image.mapv(|z| z.re)),
+        coefficients_b3(&image.mapv(|z| z.im)),
+    );
+    let valeurs: Vec<rustfft::num_complex::Complex64> = q
+        .as_slice()
+        .expect("contigu")
+        .par_iter()
+        .map(|p| {
+            let x: [f64; 3] = std::array::from_fn(|a| p[a] / pas[a] + (dims[a] / 2) as f64);
+            rustfft::num_complex::Complex64::new(evaluer_b3(&cr, x), evaluer_b3(&ci, x))
+        })
+        .collect();
+    let mut sortie = Array3::from_shape_vec((n0, n1, n2), valeurs).expect("forme");
+    Zip::from(&mut sortie).and(&det).for_each(|s, d| *s *= *d);
+    (sortie, det)
+}
+
+/// Volume des axes natifs (lecture, phase 1, phase 2) d'un plan vers l'ordre (x, y, z) du repère des gradients, et ses
+/// pas (`fmi.methods.gnl.data.array_to_scanner`).
+pub fn natif_vers_scanner<T: Clone>(
+    v: &ndarray::Array3<T>,
+    pas: [f64; 3],
+    plan: &str,
+) -> Result<(ndarray::Array3<T>, [f64; 3]), String> {
+    let perm = permutation_plan(plan).ok_or_else(|| format!("plan inconnu : {plan}"))?;
+    Ok((
+        v.view().permuted_axes(perm).as_standard_layout().into_owned(),
+        std::array::from_fn(|i| pas[perm[i]]),
+    ))
+}
