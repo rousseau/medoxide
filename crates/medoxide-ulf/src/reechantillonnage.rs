@@ -94,6 +94,29 @@ impl Reechantillonneur {
         device: &Device,
         dtype: DType,
     ) -> Self {
+        Self::avec_gnl(recalage, dims_ref, dims_fov, axe_repli, None, device, dtype)
+    }
+
+    /// Comme [`Self::new`], avec la GNL (G1, variante A de G0, `mo_operators._grid` avec `gnl`) : chaque point natif
+    /// nominal g est d'abord remplacé par sa position vraie G⁻¹(g), puis x = M G⁻¹(g) + t ; la valeur est multipliée par
+    /// le poids 1 / det ∇G du point (conservation de la masse ; 0 sans antécédent fiable). La GNL exclut la déformation
+    /// de lecture du recalage (comme dans G0) : `gnl` doit couvrir la grille native étendue.
+    ///
+    /// # Panique
+    /// Si `gnl` est donné avec un recalage qui a une déformation de lecture.
+    pub fn avec_gnl(
+        recalage: &Recalage,
+        dims_ref: [usize; 3],
+        dims_fov: [usize; 3],
+        axe_repli: Option<(usize, usize)>,
+        gnl: Option<&crate::gnl::GnlNative>,
+        device: &Device,
+        dtype: DType,
+    ) -> Self {
+        assert!(
+            gnl.is_none() || recalage.deformation.is_empty(),
+            "GNL et déformation de lecture : l'une ou l'autre (comme dans G0)"
+        );
         let mut dims_nat = dims_fov;
         if let Some((axe, n_ext)) = axe_repli {
             dims_nat[axe] = n_ext;
@@ -107,6 +130,10 @@ impl Reechantillonneur {
                 for i2 in 0..dims_nat[2] {
                     let g = [i0, i1, i2].map(|i| i as f64);
                     let g = std::array::from_fn(|a| g[a] - (dims_nat[a] / 2) as f64);
+                    let (g, w_gnl) = match gnl {
+                        Some(gnl) => gnl.deplacer(g),
+                        None => (g, 1.0),
+                    };
                     let x = recalage.vers_reference(g);
                     let mut b = 0i64;
                     for a in 0..3 {
@@ -114,8 +141,10 @@ impl Reechantillonneur {
                         let f = q.floor();
                         let (bas, frac) = (f as i64, q - f);
                         let dedans = |k: i64| (0..dims_ref[a] as i64).contains(&k);
-                        poids[a][0].push(if dedans(bas) { 1.0 - frac } else { 0.0 });
-                        poids[a][1].push(if dedans(bas + 1) { frac } else { 0.0 });
+                        // le poids de la GNL entre une fois dans le produit des trois axes : par l'axe 0
+                        let w = if a == 0 { w_gnl } else { 1.0 };
+                        poids[a][0].push(if dedans(bas) { (1.0 - frac) * w } else { 0.0 });
+                        poids[a][1].push(if dedans(bas + 1) { frac * w } else { 0.0 });
                         b += bas * pas_ref[a] as i64;
                     }
                     base.push(b);

@@ -686,6 +686,16 @@ enum Command {
         /// Reprise : fichier de recalage (HDF5), au lieu de le calculer ; les plans traités sont les siens
         #[arg(long)]
         registration: Option<PathBuf>,
+        /// Modèle de non-linéarité des gradients (JSON, non distribué) : GNL dans le rééchantillonnage de la SR, et
+        /// contrôle par plan `gnl/<plan>.nii.gz` ; exclut la déformation de lecture (--no-deformation)
+        #[arg(long, env = "MEDOXIDE_ULF_GNL")]
+        gnl: Option<PathBuf>,
+        /// Avec --gnl : plus petit degré des harmoniques appliqué (2 : l'échelle de lecture du recalage couvre l = 1)
+        #[arg(long, default_value_t = 2)]
+        gnl_lmin: usize,
+        /// Avec --gnl : position x (mm) au-delà de laquelle la GNL est coupée (raccord en cosinus de 20 mm)
+        #[arg(long)]
+        gnl_xmax: Option<f64>,
     },
     /// Reconstruction coupe-vers-volume en IRM fœtale (en développement)
     Svr {
@@ -1358,12 +1368,20 @@ fn main() -> ExitCode {
             weights,
             stage1,
             registration,
+            gnl,
+            gnl_lmin,
+            gnl_xmax,
         } => {
             let mut options = medoxide_ulf::chaine::OptionsChaine {
                 graine: seed,
                 deformation: !no_deformation,
                 etape1: stage1,
                 recalage: registration,
+                gnl: gnl.map(|fichier| medoxide_ulf::chaine::OptionsGnl {
+                    fichier,
+                    l_min: gnl_lmin,
+                    x_max: gnl_xmax.map(|x| (x, 20.0)),
+                }),
                 ..Default::default()
             };
             options.sr.hqs.n_iter = iterations;
