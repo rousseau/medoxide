@@ -2180,3 +2180,17 @@ toutes les SR de la chaîne (finale et intermédiaires du recalage) ; chaque pla
 contrat (`requise: false`). La GNL exclut la déformation de lecture (refus sans `--no-deformation`). `provenance.json` :
 chemin et SHA-256 du modèle, `l_min`, `x_max`, durée du contrôle ; jamais les coefficients (test
 `la_chaine_avec_gnl_ecrit_le_controle_two_step`).
+
+**Critère 6 par plan : mesure précisée avant le calcul (2026-12-05).** Le notebook de Lucile ne chiffre pas d'erreur
+aux patchs ; son README compare les images corrigées à l'IRM 1,5 T posée (NCC, Dice). Mesure retenue, celle de
+`mo_phantom_deformation.py` de G0 (blocs) adaptée à un seul plan :
+- **Images.** Pour chaque paire 3D reg/inv `yzx` du 27/11 : |u| de l'étape 1 (B0 retiré, GNL présente) et |u| corrigée
+  par le « two-step » (l_min = 2), rééchantillonnées à 1 mm dans le repère des gradients (B-spline cubique).
+- **Référence.** L'IRM 1,5 T du fantôme sur la grille du CT (`phantom_MRI04_iso1mm_N4.nii.gz`, vérité terrain
+  2026-07). Elle est posée sur chaque image par un recalage rigide (48 permutations signées essayées par corrélation,
+  puis affinage SimpleITK), dans la région x ≤ 105 mm.
+- **Blocs.** Blocs de 24 mm tous les 8 mm dans le fantôme ; décalage par corrélation croisée (recherche ± 12 mm,
+  affinage parabolique) ; on garde les blocs structurés (pic de NCC > 0,6), comme G0.
+- **Ce qu'on rapporte.** RMS, P95 et maximum de |d| sur les blocs x ≤ 105 mm, avant et après la GNL, par paire.
+- **Critère.** Le RMS après la GNL est plus petit qu'avant sur chaque paire. Les chiffres sont rapportés tels quels.
+  L'erreur résiduelle mêle B0 et recalage rigide ; il n'y a pas de seuil absolu, faute de référence de dispersion.
