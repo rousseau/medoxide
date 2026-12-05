@@ -452,7 +452,7 @@ pub fn paires_du_dossier(
     fichiers.sort();
     for f in fichiers {
         let a = medoxide_ismrmrd::lire(&f).map_err(|e| ErreurSr(format!("{} : {e:?}", f.display())))?;
-        let (Some(plan), Some(pol)) = (a.plan.clone(), a.polarite_lecture) else {
+        let (Some(plan), Some(pol)) = (crate::entrees::plan_de(&a), a.polarite_lecture) else {
             return erreur(format!("{} : plan ou polarité de lecture absents", f.display()));
         };
         let i = if pol == Polarite::Normale { 0 } else { 1 };

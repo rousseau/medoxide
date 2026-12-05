@@ -232,8 +232,16 @@ pub fn depuis_acquisitions(reg: &Acquisition, inv: &Acquisition) -> Result<Entre
         echo_reg,
         echo_inv,
         demi_largeur,
-        plan: reg.plan.clone(),
+        plan: plan_de(reg),
     })
+}
+
+/// Plan d'une acquisition : `plane` de fmi, sinon les deux premiers axes de `axes` de Spinloop (lecture, phase 1 ; les
+/// séances antérieures au contrat multiplane-1 n'ont pas `plane`, ADR 0029 de Spinloop).
+pub fn plan_de(a: &Acquisition) -> Option<String> {
+    a.plan
+        .clone()
+        .or_else(|| a.axes.as_ref().filter(|x| x.len() == 3).map(|x| x[..2].to_string()))
 }
 
 /// Entrées de la méthode à partir d'une paire de fichiers (reg : lecture normale ; inv : lecture inversée).
