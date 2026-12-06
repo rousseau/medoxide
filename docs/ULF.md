@@ -1921,3 +1921,75 @@ Règle de G6 : max(seuil fixe, 2 × dispersion de fmi entre CPU et CUDA).
   l'effet du miroir (Rust contre Rust).
 - **Moment de la fusion.** S1.1 (`ulf/medx-ulf`, en cours dans une autre session) touche `sr.rs` et `ulf_sr`. M1 sera
   rebasé sur S1.1 si S1.1 est fusionné avant.
+
+## M1 : résultats (2026-12-03 au 2026-12-06)
+
+Calculs sur la RTX : `1203-135014-medoxide-m1` (`scripts/m1.sh`, critères 1, 2, 3 et 5) et
+`1204-220711-medoxide-m1-sensibilite` (`scripts/sensibilite_m1.sh`, sensibilité de la chaîne de fmi corrigé).
+Branche `ulf/profil-miroir`. Dans les cas de fmi corrigé, le profil de inv s'écarte de 12 à 24 % de celui de reg et
+vaut celui de reg retourné à 1 % près : le miroir est bien exercé.
+
+**Critère 1 tenu** (G5.1, CPU, `f64` ; identique sur la RTX et sur le Mac) : profil ≤ 3,0e-8 ; σ_p, w_p et σ_y
+≤ 2,3e-15 ; ρ 1,000612 / 1,000610 contre la moyenne de fmi 1,000609 / 1,000607, soit 1,26 et 1,02 erreur-type (seuil
+3). Avant le miroir, ρ valait 1,000631 / 1,000850.
+
+**Critère 2 tenu** (G5.2 et G3), CUDA et Metal :
+
+| | sub000 (CUDA / Metal) | subB (CUDA / Metal) | seuil |
+|---|---|---|---|
+| profils de lecture reg et inv | ≤ 2,7e-8 / ≤ 2,7e-8 | ≤ 2,6e-8 / ≤ 2,6e-8 | 1e-5 |
+| sensibilités initiales | ≤ 1,5e-6 / ≤ 1,5e-6 | ≤ 2,0e-6 / ≤ 2,0e-6 | 1e-5 |
+| R_p direct | ≤ 2,1e-5 / ≤ 2,1e-5 | ≤ 2,3e-5 / ≤ 2,3e-5 | 5e-5 |
+| initialisation (G5.2 / G3) | 7,3e-7 / 7,6e-7 | 7,5e-7 / 7,8e-7 | 1e-5 |
+| sensibilités mises à jour (G3) | ≤ 2,2e-5 / ≤ 2,4e-5 | ≤ 2,1e-5 / ≤ 1,3e-5 | 1e-4 |
+| gains globaux (G3) | ≤ 2,2e-8 / 8,1e-8 | ≤ 2,2e-8 / 6,8e-8 | 1e-5 (absolu) |
+
+σ_HR : 0,062762 contre 0,062758 pour fmi (sub000), 0,087497 contre 0,087493 (subB). Les écarts des opérateurs sont
+ceux d'avant le miroir (G3.1 amendé : 1,5 à 2,5e-5).
+
+**Critère 3 tenu sur CUDA** (recalage fin, cas refaits avec fmi corrigé, seuils fixes) : 6 mesures sur 6 par sujet ;
+perte au départ ≤ 5,4e-7 (seuil 1e-5), gradient au départ ≤ 6,7e-5 (seuil 1e-4), déplacement induit ≤ 7,2e-5 mm.
+La déformation (G6.4) n'est pas refaite : fmi ne l'optimise pas sur CUDA dans les 11 Go de la RTX, et ses sensibilités
+sont celles, tenues, du critère 2.
+
+**Critère 4 tenu** (`tests/bruit.rs`, sans données) : profil asymétrique retrouvé (corrélation > 0,99), `profil_de`
+contre une version naïve, profil symétrique identique à l'ancien estimateur.
+
+**Critère 5.** Effet du miroir (Rust contre Rust de G5.3, même étape 1 et même recalage), sans seuil :
+
+| | sub000 | subB |
+|---|---|---|
+| volume, écart relatif L2 (α = 1 / 0,5) | 2,18e-2 / 2,19e-2 | 4,40e-2 / 4,40e-2 |
+| σ des plans yz / xy / zx | +1,1 / −0,3 / +0,5 % | +0,1 / −8,4 / +0,2 % |
+| poids w_p xy / zx | +1,4 / +0,6 % | +9,2 / −0,1 % |
+| écart aux données yz / xy / zx (α = 0,5) | +2,5 / +5,6 / +3,2 % | +4,0 / +9,5 / −0,5 % |
+| gains globaux yz / xy / zx | −1,8 / +2,6 / −0,7 % | −3,6 / +8,8 / −4,6 % |
+
+Sur subB, les gains finaux des plans passent de 1,025 / 0,923 / 1,057 à 0,988 / 1,004 / 1,008 : le miroir réduit
+l'écart entre plans que le gain global compensait.
+
+Rust contre fmi corrigé, nourri par la même étape 1 (CUDA) :
+
+| | sub000 | subB |
+|---|---|---|
+| volume, α = 0,5 (α = 1) | 2,61e-6 (2,13e-6) | 3,23e-6 (3,01e-6) |
+| seuil de G4.4 d'avant le miroir | 4,44e-6 | 2,69e-6, non tenu |
+| sensibilité de fmi corrigé (coordonnées de R_p en `float64`), α = 0,5 | 1,46e-6 | 1,00e-6 |
+| rapport Rust / sensibilité (avant le miroir) | 1,79 (1,61) | 3,23 (2,66) |
+| écarts aux données yz / xy / zx | +0,07 / +0,04 / +0,00 % | +0,11 / +0,04 / +0,02 % |
+
+Gains des plans identiques à fmi au 3ᵉ chiffre à chaque itération. Le seuil de G4.4 (3 fois la sensibilité) n'est pas
+tenu sur subB, ni avec la sensibilité d'avant le miroir (2,69e-6), ni avec celle de la chaîne corrigée (3,00e-6). Les
+opérateurs restent aussi proches de fmi qu'avant (critère 2) : la chaîne corrigée, où le plan xy de subB pèse 9 % de
+plus, amplifie l'écart des opérateurs de 10 à 20 % de plus, et la sensibilité en `float64` ne représente que l'écart
+de R_p, pas celui des sensibilités mises à jour.
+
+**Amendement (décidé par François le 2026-12-05)** : pour le critère 5 de M1, seuil du volume (α = 0,5) porté à
+4 fois la sensibilité de la chaîne de fmi corrigé, soit 5,8e-6 (sub000) et 4,0e-6 (subB) ; écarts aux données à
+± 0,5 % inchangés. **Critère 5 tenu** avec ce seuil sur les deux sujets.
+
+Durées (RTX, CUDA) : `ulf_sr --etape1` 2228 s (sub000) et 2244 s (subB), comme avant le miroir ; fmi corrigé 15 min
+par sujet.
+
+**Critère 6** : critères 1 et 2 tenus sur la RTX (CUDA) et sur le Mac (Metal) ; critère 3 sur Metal et CI : voir
+ci-dessous.
