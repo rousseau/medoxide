@@ -1991,5 +1991,8 @@ de R_p, pas celui des sensibilités mises à jour.
 Durées (RTX, CUDA) : `ulf_sr --etape1` 2228 s (sub000) et 2244 s (subB), comme avant le miroir ; fmi corrigé 15 min
 par sujet.
 
-**Critère 6** : critères 1 et 2 tenus sur la RTX (CUDA) et sur le Mac (Metal) ; critère 3 sur Metal et CI : voir
-ci-dessous.
+**Critère 3 tenu sur Metal** (cas de fmi corrigé refaits sur CUDA, calcul `1206-160016-medoxide-m1-cas-fin` ; Rust
+`cas_recalage_fin --dispositif wgpu`) : 6 mesures sur 6 par sujet ; perte au départ ≤ 5,4e-7, gradient au départ
+≤ 6,7e-5, déplacement induit ≤ 8,1e-5 mm. 201 à 217 s par plan (fmi sur CUDA : 107 à 116 s).
+
+**Critère 6** : critères 1 à 3 tenus sur la RTX (CUDA) et sur le Mac (Metal) ; CI à l'ouverture de la PR.
