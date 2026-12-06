@@ -10,6 +10,8 @@ C=$2
 MIROIR=ae6d2e7308174cda1fc00bf23e877c09034efb38
 git -C "$C" fetch -q origin "$MIROIR" 2>/dev/null || git -C "$C" fetch -q origin fix/noise-profile-mirror
 git -C "$C" show "$MIROIR" -- jungle/francois/utils_denoise.py jungle/francois/super_resolution/mo_sr1mm.py \
-  | sed 's#jungle/francois#notebooks/francois#g' | (cd "$W" && git apply)
+  | sed 's#jungle/francois#notebooks/francois#g' | patch -s -p1 -d "$W"
+# `patch` et non `git apply`, qui, lancé dans un dépôt Git (dossier scratch/ d'un clone), applique les chemins
+# depuis la racine de ce dépôt et ignore le correctif sans erreur
 grep -q "def mirror_profile" "$W/notebooks/francois/utils_denoise.py"
 echo "fmi : correctif du miroir de inv appliqué (ae6d2e7)"
