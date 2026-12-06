@@ -26,7 +26,7 @@ use crate::operateur::Complexe;
 use crate::operateur_sr::OperateurSr;
 use crate::poids::{poids_zone, PonderationK, AXE_X_REF};
 use crate::reechantillonnage::{Recalage, Reechantillonneur};
-use crate::sensibilites::{profil_lecture, sensibilites_initiales};
+use crate::sensibilites::{profils_lecture, sensibilites_initiales};
 use crate::separable::interpoler;
 
 /// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier). Un plan est nommé par les
@@ -269,7 +269,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 complexe_vers(&e.k_reg, device, dtype),
                 complexe_vers(&e.k_inv, device, dtype),
             ],
-            profil: Some(profil_lecture(&bruit.profil, dims_hr[0])),
+            profil: Some(profils_lecture(&bruit.profil, dims_hr[0])),
         });
         profils_bruit.push(bruit.profil.clone());
         acqs.push(acq);
