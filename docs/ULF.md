@@ -2040,8 +2040,8 @@ ceux d'avant le miroir (G3.1 amendé : 1,5 à 2,5e-5).
 
 **Critère 3 tenu sur CUDA** (recalage fin, cas refaits avec fmi corrigé, seuils fixes) : 6 mesures sur 6 par sujet ;
 perte au départ ≤ 5,4e-7 (seuil 1e-5), gradient au départ ≤ 6,7e-5 (seuil 1e-4), déplacement induit ≤ 7,2e-5 mm.
-La déformation (G6.4) n'est pas refaite : fmi ne l'optimise pas sur CUDA dans les 11 Go de la RTX, et ses sensibilités
-sont celles, tenues, du critère 2.
+La déformation (G6.4) n'est pas refaite ici : fmi ne l'optimise pas sur CUDA dans les 11 Go de la RTX. Elle l'est
+le 2026-12-06, avec un point de contrôle (section suivante).
 
 **Critère 4 tenu** (`tests/bruit.rs`, sans données) : profil asymétrique retrouvé (corrélation > 0,99), `profil_de`
 contre une version naïve, profil symétrique identique à l'ancien estimateur.
@@ -2087,3 +2087,34 @@ par sujet.
 ≤ 6,7e-5, déplacement induit ≤ 8,1e-5 mm. 201 à 217 s par plan (fmi sur CUDA : 107 à 116 s).
 
 **Critère 6** : critères 1 à 3 tenus sur la RTX (CUDA) et sur le Mac (Metal) ; CI à l'ouverture de la PR.
+
+## G6.4 refait avec le profil en miroir (2026-12-06)
+
+Script `scripts/g64_miroir.sh` (subB seulement : sub000 n'a pas de déformation dans sa référence), sur la RTX, contre fmi
+@ 904827d corrigé du miroir.
+
+**Mémoire.** `mo_register_warp` ne tenait pas dans les 11 Go de la RTX, même par blocs d'une ligne de lecture : le pic
+vient du déplacement de lecture (`readout_displacement`, 18 monômes sur toute la grille native 230 × 230 × 320), dont
+l'autodiff garde chaque intermédiaire (66 Mo). `cas_recalage_fin.py` le fait passer, avec `MEDOXIDE_ULF_FMI_RECALCUL=1`,
+par un point de contrôle (`torch.utils.checkpoint`) : les intermédiaires sont recalculés à la rétropropagation par les
+mêmes opérations, fmi n'est pas modifié. fmi optimise alors la déformation sur CUDA en 400 à 490 s par plan (blocs de
+4 lignes). C'est la première fois que les deux exécutions de G6.4 tournent sur la même machine.
+
+**Critère tenu, 9 mesures sur 9** (calcul `1206-224357-medoxide-g64-miroir-a`, Rust contre fmi corrigé, CUDA, seuils
+fixes) :
+
+| Mesure (Rust − fmi) | yz | xy | zx | seuil |
+|---|---|---|---|---|
+| perte au départ (relatif) | 5,1e-7 | 5,5e-9 | 6,2e-8 | 1e-5 |
+| gradient au départ (L2 relatif) | 4,6e-6 | 4,9e-5 | 6,9e-5 | 1e-4 |
+| gradient de Rust, décalage 1e-5 voxel (rapporté) | 1,8e-5 | 9,1e-5 | 2,0e-4 | |
+| déplacement induit (mm, max) | 3,7e-4 | 2,3e-4 | 1,4e-4 | 0,01 |
+
+Rotation, translation et échelle de lecture (rapportées) : ≤ 8,3e-6°, 6,7e-6 mm, 1,4e-7. Les déplacements induits sont
+cinq à quinze fois plus petits qu'avant le miroir (2,1e-3 mm au plus), où la sortie de comparaison était celle de la
+PGX (blocs de 16 lignes, autre GPU). Durées : Rust 140 à 143 s par plan, fmi 399 à 488 s.
+
+**Cas repris** (calcul `1206-213319-medoxide-g64-miroir`) : la perte et le gradient au départ de fmi corrigé, sur CUDA,
+avec la dispersion CUDA / CPU, sont tenus (6 sur 6 : perte ≤ 5,3e-7, gradient ≤ 6,8e-5). Les sorties de la PGX
+d'avant le miroir s'écartent des transformations finales de Rust de 0,23 mm (yz), 0,49 mm (xy) et 0,15 mm (zx) au
+plus. C'est l'effet du miroir sur la déformation, rapporté sans seuil.
