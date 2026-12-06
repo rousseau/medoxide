@@ -27,12 +27,18 @@
 
 pub mod align;
 pub mod bias;
+pub mod consensus;
 pub mod diff;
+// Générateurs de mouvement vrai remontés des tests (F4.0.1), utilisés par le simulateur.
+pub(crate) mod mouvement;
 pub mod optimizers;
 pub mod pipeline;
+pub mod poses_externes;
 pub mod qc;
 pub mod recon;
 pub mod s2s;
+/// Simulateur d'acquisition indépendant du modèle direct de la reconstruction (banc de vérité terrain, F4.0.1) : `medx svr simulate`.
+pub mod simulation;
 pub mod sortie;
 
 use std::path::{Path, PathBuf};
@@ -89,6 +95,11 @@ pub enum SvrError {
     NotEnoughStacks,
     /// Aucune paire de coupes de stacks différents ne se croise assez : le champ de biais n'est pas estimable.
     NoIntersections,
+    /// Réglages du consensus de graines du coupe-coupe incohérents (voir [`crate::consensus`]) ; le texte dit lequel.
+    InvalidConsensus(&'static str),
+    /// Poses externes (SVRTK, NiftyMIC, NeSVoR, TSV, voir [`crate::poses_externes`]) illisibles ou incohérentes avec les
+    /// stacks ; contient le fichier ou le dossier en cause et le motif.
+    ExternalPoses { path: PathBuf, detail: String },
     /// `pixdim` et les normes des colonnes de l'affine diffèrent de plus de 1e-3 mm.
     InconsistentSpacing {
         path: PathBuf,
@@ -138,10 +149,14 @@ impl std::fmt::Display for SvrError {
                 "aucune paire de coupes de stacks différents ne se croise assez : champ de biais non estimable"
             ),
             SvrError::NoStacks => write!(f, "aucun stack : la grille de reconstruction n'a pas d'étendue"),
+            SvrError::InvalidConsensus(raison) => write!(f, "consensus de graines invalide : {raison}"),
             SvrError::InvalidGrid => write!(
                 f,
                 "grille invalide : résolution > 0 et marge >= 0, toutes deux finies, requises"
             ),
+            SvrError::ExternalPoses { path, detail } => {
+                write!(f, "{} : poses externes inutilisables : {detail}", path.display())
+            }
             SvrError::InconsistentSpacing { path, pixdim, columns } => write!(
                 f,
                 "{} : pixdim {pixdim:?} incohérent avec les normes de l'affine {columns:?}",

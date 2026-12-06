@@ -29,18 +29,30 @@ use crate::reechantillonnage::{Recalage, Reechantillonneur};
 use crate::sensibilites::{profils_lecture, sensibilites_initiales};
 use crate::separable::interpoler;
 
-/// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier).
-pub const PLANS: [&str; 3] = ["yz", "xy", "zx"];
+/// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier). Un plan est nommé par les
+/// axes de la machine de sa lecture puis de sa phase 1 ; la phase 2 est l'axe restant. Les trois premiers sont ceux de
+/// fmi ; `yx` (lecture y, phase 1 x, phase 2 z) est l'orientation o3 du tour de référence de Spinloop, dont o1 et o2
+/// sont `yz` et `zx` ; les deux derniers complètent les six permutations. Le plan `yz` est la référence.
+pub const PLANS: [&str; 6] = ["yz", "xy", "zx", "yx", "zy", "xz"];
+
+/// Axes de la machine (lecture, phase 1, phase 2) d'un plan connu : ses deux lettres, puis l'axe restant.
+pub fn axes_du_plan(plan: &str) -> Option<[char; 3]> {
+    if !PLANS.contains(&plan) {
+        return None;
+    }
+    let mut c = plan.chars();
+    let (a, b) = (c.next()?, c.next()?);
+    let reste = ['x', 'y', 'z'].into_iter().find(|v| *v != a && *v != b)?;
+    Some([a, b, reste])
+}
 /// Axes du débruitage 2,5D (`PRIOR_AXES`).
 pub const AXES_A_PRIORI: [usize; 3] = [0, 1, 2];
 
-/// Axe natif qui encode x en phase (`FOLD_AXIS`) : replié quand la grille est étendue.
+/// Axe natif qui encode x en phase (`FOLD_AXIS`) : replié quand la grille est étendue. Aucun quand x est la lecture
+/// (plans `xy` et `xz`).
 pub fn axe_repli(plan: &str) -> Option<usize> {
-    match plan {
-        "yz" => Some(2),
-        "zx" => Some(1),
-        _ => None,
-    }
+    let axes = axes_du_plan(plan)?;
+    axes.iter().position(|a| *a == 'x').filter(|&i| i > 0)
 }
 
 /// Erreur de la chaîne.
@@ -62,7 +74,7 @@ fn erreur<T>(m: impl Into<String>) -> Result<T, ErreurSr> {
 /// Un plan : entrées de P6, sortie de l'étape 1, recalage.
 #[derive(Clone, Debug)]
 pub struct PlanEntree {
-    /// `yz`, `xy` ou `zx`.
+    /// Un des [`PLANS`].
     pub nom: String,
     pub entrees: Entrees,
     /// B0 (Hz), grille BR.
@@ -168,7 +180,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     let mut tries: Vec<&PlanEntree> = plans.iter().collect();
     for p in &tries {
         if !PLANS.contains(&p.nom.as_str()) {
-            return erreur(format!("plan inconnu : {} (attendus : yz, xy, zx)", p.nom));
+            return erreur(format!("plan inconnu : {} (attendus : {})", p.nom, PLANS.join(", ")));
         }
     }
     tries.sort_by_key(|p| PLANS.iter().position(|n| *n == p.nom).unwrap());
@@ -381,7 +393,7 @@ pub fn lire_recalage(chemin: &Path) -> Result<BTreeMap<String, Recalage>, Erreur
         );
     }
     if out.is_empty() {
-        return erreur(format!("{} : aucun plan (yz, xy, zx)", chemin.display()));
+        return erreur(format!("{} : aucun plan ({})", chemin.display(), PLANS.join(", ")));
     }
     Ok(out)
 }
