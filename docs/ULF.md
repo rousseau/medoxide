@@ -2436,6 +2436,8 @@ modèle ; `l_min` = 2 s'y obtient par `sans_lineaire`. Les deux corrections coex
 - `--gnl` (R_p et contrôle par plan) ;
 - `gnl_volume` (volume super-résolu, `ulf_sr --gnl` de `main`).
 
+**Décision (François, 2026-12-07, 09:29 UTC)** : garder les deux corrections, en options séparées de la chaîne.
+
 Critères relancés après ce déplacement (calcul `1207-102527-medoxide-g1-c234`, RTX) :
 - **critère 1** : harmoniques de `main` à 7,3e-16 de fmi ;
 - **critère 2** : G⁻¹ natif à au plus 9,3e-8 mm (seuil 1e-6), poids à 2,8e-13 ;
@@ -2454,6 +2456,8 @@ CUDA). `medx ulf --stage1 --registration --gnl --gnl-lmin 2 --gnl-xmax 105` a é
   à chaque itération. L'enveloppe de G4.4 a été mesurée sans GNL.
 - À décider : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0), ou porter le seuil à celui que donnent
   les écarts de R_p.
+- **Décision (François, 2026-12-07, 09:29 UTC)** : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0
+  sur la RTX), recalculer le seuil comme pour G4.4 (3 × le plus grand écart entre exécutions), puis conclure.
 
 **Critère 6 par plan : étape 1 et « two-step » faits, mesure contre l'IRM 1,5 T à lancer** (calcul
 `1205-080606-medoxide-g1-plans3`, PGX ; la RTX manquait de mémoire, partagée avec un autre `ulf_sr`). Les cinq paires
