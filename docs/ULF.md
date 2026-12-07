@@ -2542,3 +2542,24 @@ GNL, ni sur les signes. Voies possibles :
 - les patchs du CT de `gnlcal.features` ;
 - la séance dédiée trois plans du jalon S1, où la SR réduit le B0 résiduel.
 Ces voies sont à décider.
+
+**Critère 6, nouvelle mesure (décision de François, 2026-12-07, 11:15 UTC ; écrite avant le calcul).** (1) Tout de
+suite, sur les paires du 27/11 : composantes de phase seules, patchs du CT comme l'ajustement de Lucile
+(`gnlcal.features`, fmi `main`). (2) Validation finale sur la séance fantôme trois plans du jalon S1.
+
+Mesure (1), `scripts/g1_patchs_ct.py`, par paire :
+- **Volumes.** u de l'étape 1 (complexe, B0 retiré, GNL présente), mis dans l'ordre (x, y, z) ; u corrigée par le
+  « two-step » (`correct_volume`, l ≥ 2, en `float64` : identique à `gnl_rp` à 1e-15). Ce sont les analogues des
+  volumes `corrected_<lecture>` de `group_volumes`.
+- **Pose et patchs.** Le CT seuillé (vérité terrain 2026-07) donne le gabarit d'eau et les patchs
+  (`ct_template_and_features`, réglages `ct` et `matching` de `config.json` de Lucile). Le fantôme est posé
+  rigidement sur chaque volume, séparément (`find_pose`, 48 orientations, score par patchs). Les patchs sont mesurés à
+  deux niveaux (`measure_volume`, `match_readout` = None comme pour un volume corrigé de B0).
+- **Composantes retenues.** On ne garde que les composantes des patchs le long des deux axes de phase (pas la lecture,
+  où le B0 résiduel domine), patchs acceptés (`reason` = 0), x ≤ 105 mm. Résidu = position mesurée − position du CT
+  posé.
+- **Critère.** Sur chaque paire, le RMS des composantes de phase après la GNL est au plus 0,85 fois celui d'avant
+  (réduction d'au moins 15 %). Ce seuil vient d'un ordre de grandeur posé avant la mesure : |d| ≈ 0,5 mm par
+  composante dans le fantôme, et un résidu de l'ordre de 0,6 mm par composante dans la validation de Lucile.
+- **Rapporté sans seuil.** Nombre de patchs, RMS avant et après, corrélation entre le résidu avant correction et la
+  prédiction d du modèle aux mêmes points.
