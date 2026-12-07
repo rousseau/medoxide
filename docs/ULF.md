@@ -2426,3 +2426,37 @@ PGX (blocs de 16 lignes, autre GPU). Durées : Rust 140 à 143 s par plan, fmi 3
 avec la dispersion CUDA / CPU, sont tenus (6 sur 6 : perte ≤ 5,3e-7, gradient ≤ 6,8e-5). Les sorties de la PGX
 d'avant le miroir s'écartent des transformations finales de Rust de 0,23 mm (yz), 0,49 mm (xy) et 0,15 mm (zx) au
 plus. C'est l'effet du miroir sur la déformation, rapporté sans seuil.
+
+## G1 : suite (2026-12-05 au 2026-12-07)
+
+**Après la fusion de `main` (#33, G1 « tour de Spinloop » : GNL appliquée au volume super-résolu).** Le modèle de GNL
+est celui de `gnl.rs` de `main` : convention de l'ADR 0035, signes des axes, empreinte. Le code de la variante A
+(inversion de G, `GnlNative`, R_p avec GNL, « two-step », B-spline cubique) passe dans `gnl_rp.rs` et s'appuie sur ce
+modèle ; `l_min` = 2 s'y obtient par `sans_lineaire`. Les deux corrections coexistent dans la chaîne :
+- `--gnl` (R_p et contrôle par plan) ;
+- `gnl_volume` (volume super-résolu, `ulf_sr --gnl` de `main`).
+
+Critères relancés après ce déplacement (calcul `1207-102527-medoxide-g1-c234`, RTX) :
+- **critère 1** : harmoniques de `main` à 7,3e-16 de fmi ;
+- **critère 2** : G⁻¹ natif à au plus 9,3e-8 mm (seuil 1e-6), poids à 2,8e-13 ;
+- **critère 3** : R_p direct à au plus 5,7e-6, adjoint à au plus 1,45e-5 (seuil 5e-5) ;
+- **critère 4** : « two-step » réel à 1,1e-15.
+
+Les quatre restent tenus.
+
+**Critère 5, SR de sub000 avec GNL contre G0 : non tenu tel qu'écrit** (calcul `1205-080659-medoxide-g1-sr`, PGX,
+CUDA). `medx ulf --stage1 --registration --gnl --gnl-lmin 2 --gnl-xmax 105` a été comparé à `mo_sr1mm --gnl` de G0
+(calcul `1125-225405`, RTX), avec l'étape 1 de P1, `registration_fine` et le même a priori.
+- Volume à α = 1 : 1,67e-5 en L2 relatif, pour un seuil de G4.4 de 4,44e-6 (3 × la dispersion de fmi sans GNL).
+- Écarts aux données (Rust) : 1,5024 / 1,8137 / 1,5367 (yz / xy / zx, α = 1).
+- Cause probable, à vérifier avant tout amendement : la même que pour le critère 3. fmi calcule en `float32` les
+  positions vraies que `GnlNative` interpole (R_p avec GNL à 1,2–1,5e-5 de fmi en adjoint), et le PnP-HQS les traverse
+  à chaque itération. L'enveloppe de G4.4 a été mesurée sans GNL.
+- À décider : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0), ou porter le seuil à celui que donnent
+  les écarts de R_p.
+
+**Critère 6 par plan : étape 1 et « two-step » faits, mesure contre l'IRM 1,5 T à lancer** (calcul
+`1205-080606-medoxide-g1-plans3`, PGX ; la RTX manquait de mémoire, partagée avec un autre `ulf_sr`). Les cinq paires
+3D `yzx` du 27/11 ont été lues : plan dérivé de `axes`, lecture inversée retournée comme l'écrivain de fmi. Étape 1 :
+3400 à 5150 s par paire sur un GB10 partagé (grille de lecture de 230 points, suréchantillonnée ×2) ; « two-step » en
+0,3 à 0,5 s.
