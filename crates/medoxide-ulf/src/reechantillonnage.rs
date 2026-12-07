@@ -109,7 +109,7 @@ impl Reechantillonneur {
         dims_ref: [usize; 3],
         dims_fov: [usize; 3],
         axe_repli: Option<(usize, usize)>,
-        gnl: Option<&crate::gnl::GnlNative>,
+        gnl: Option<&crate::gnl_rp::GnlNative>,
         device: &Device,
         dtype: DType,
     ) -> Self {

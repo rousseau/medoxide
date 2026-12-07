@@ -23,9 +23,9 @@ pub struct PlanSr {
     pub poids: f64,
     /// Mesures (reg, inv), grille BR.
     pub y: [Complexe<3>; 2],
-    /// Profil du récepteur le long de la lecture (grille fine), appliqué aux sensibilités à chaque mise à jour ;
-    /// absent : pas de profil.
-    pub profil: Option<Vec<f64>>,
+    /// Profils du récepteur le long de la lecture (reg, inv ; grille fine), appliqués aux sensibilités à chaque mise à
+    /// jour ; absents : pas de profil.
+    pub profil: Option<[Vec<f64>; 2]>,
 }
 
 impl PlanSr {

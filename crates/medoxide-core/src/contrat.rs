@@ -35,6 +35,8 @@ pub const SUFFIXE_BOUNTI_MASQUE: &str = "_desc-bounti_mask.nii.gz";
 
 /// Volumes de `medx ulf` : (α, nom), u + α (z − u) à 1 mm.
 pub const ULF_VOLUMES: [(f64, &str); 2] = [(1.0, "sr_a1.nii.gz"), (0.5, "sr_a0.5.nii.gz")];
+/// Volumes corrigés de la GNL (`ulf_sr --gnl`, `gnl::corriger_volume`) : (α, nom) ; seulement avec la GNL.
+pub const ULF_VOLUMES_GNL: [(f64, &str); 2] = [(1.0, "sr_a1_gnl.nii.gz"), (0.5, "sr_a0.5_gnl.nii.gz")];
 /// Table de `medx ulf` : écarts aux données par plan et par α, σ, poids, gains, durées.
 pub const ULF_TABLE: &str = "sr.tsv";
 /// Recalage des plans (HDF5, `medoxide_ulf::sr::ecrire_recalage`).
@@ -365,6 +367,26 @@ pub const ULF: Commande = Commande {
             requise: false,
             ..sortie("gnl_two_step", "volume", ULF_GNL, Cardinalite::ParPlan, None)
         },
+        Sortie {
+            requise: false,
+            ..sortie(
+                "sr_a1_gnl",
+                "volume",
+                ULF_VOLUMES_GNL[0].1,
+                Cardinalite::Execution,
+                None,
+            )
+        },
+        Sortie {
+            requise: false,
+            ..sortie(
+                "sr_a0.5_gnl",
+                "volume",
+                ULF_VOLUMES_GNL[1].1,
+                Cardinalite::Execution,
+                None,
+            )
+        },
     ],
     gpu: "optional",
     parametre_calcul: Some("device"),
@@ -440,7 +462,9 @@ mod tests {
                 "recalage.h5",
                 "etape1/{plane}.h5",
                 "provenance.json",
-                "gnl/{plane}.nii.gz"
+                "gnl/{plane}.nii.gz",
+                "sr_a1_gnl.nii.gz",
+                "sr_a0.5_gnl.nii.gz"
             ]
         );
         assert_eq!(ulf_etape1("xy"), "etape1/xy.h5");

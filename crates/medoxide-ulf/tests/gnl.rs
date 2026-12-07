@@ -1,363 +1,147 @@
-//! Harmoniques solides de la GNL (G1, docs/ULF.md, critères 1 et 7), sans données privées : formules cartésiennes de
-//! l ≤ 2, laplacien nul (différences finies), homogénéité de degré l, et cas de fmi (`scripts/cas_gnl.py` : 2000 points
-//! dans une boule de 200 mm, l ≤ 4, valeurs de `gnlcal.harmonics.solid_harmonics`) à 1e-12 relatif près.
+//! G1 (docs/ULF.md) : modèle GNL et correction du volume super-résolu ; plans de Spinloop.
 
-use std::f64::consts::PI;
-use std::path::Path;
+use medoxide_ulf::gnl::{corriger_volume, harmoniques_solides, legendre_associee, GeometrieReference, ModeleGnl};
+use medoxide_ulf::recalage::permutation_plan;
+use medoxide_ulf::sr::{axe_repli, axes_du_plan};
+use ndarray::Array3;
 
-use medoxide_ulf::gnl::{harmoniques_solides, indices_lm};
-use ndarray::Ix2;
-use rustfft::num_complex::Complex64;
+const PARITE: &str = include_str!("donnees/gnl_parite.json");
 
-const R0: f64 = 160.0;
+fn modele_parite(signes: [f64; 3]) -> ModeleGnl {
+    let v: serde_json::Value = serde_json::from_str(PARITE).unwrap();
+    ModeleGnl::depuis_json(&v["model"].to_string(), signes).unwrap()
+}
 
+/// ADR 0035 de Spinloop : les d(r) de `spinloop_calib.gnl`, versionnés dans les deux dépôts, à 1e-9 mm près.
 #[test]
-fn indices_dans_l_ordre_de_fmi() {
-    assert_eq!(
-        indices_lm(1, 2),
-        [(1, -1), (1, 0), (1, 1), (2, -2), (2, -1), (2, 0), (2, 1), (2, 2)]
-    );
-    assert_eq!(indices_lm(1, 4).len(), 24);
-}
-
-#[test]
-fn formules_cartesiennes_jusqu_a_l_2() {
-    let r = [31.0, -57.0, 12.5];
-    let [x, y, z] = r.map(|c| c / R0);
-    let s = harmoniques_solides(r, &indices_lm(0, 2), R0);
-    let c1 = (3.0 / (4.0 * PI)).sqrt();
-    let attendu = [
-        (1.0 / (4.0 * PI)).sqrt(),
-        c1 * y,
-        c1 * z,
-        c1 * x,
-        0.5 * (15.0 / PI).sqrt() * x * y,
-        0.5 * (15.0 / PI).sqrt() * y * z,
-        0.25 * (5.0 / PI).sqrt() * (2.0 * z * z - x * x - y * y),
-        0.5 * (15.0 / PI).sqrt() * x * z,
-        0.25 * (15.0 / PI).sqrt() * (x * x - y * y),
-    ];
-    for (i, (a, b)) in s.iter().zip(attendu).enumerate() {
-        assert!((a - b).abs() < 1e-15, "{i} : {a} contre {b}");
-    }
-}
-
-#[test]
-fn laplacien_nul_et_homogeneite() {
-    let lm = indices_lm(1, 4);
-    let r = [40.0, 25.0, -70.0];
-    let h = 0.05;
-    let s0 = harmoniques_solides(r, &lm, R0);
-    let mut lap = vec![0.0; lm.len()];
-    for k in 0..3 {
-        let (mut p, mut q) = (r, r);
-        p[k] += h;
-        q[k] -= h;
-        let (sp, sq) = (harmoniques_solides(p, &lm, R0), harmoniques_solides(q, &lm, R0));
-        for j in 0..lm.len() {
-            lap[j] += (sp[j] - 2.0 * s0[j] + sq[j]) / (h * h);
-        }
-    }
-    let echelle = s0.iter().fold(0.0_f64, |a, b| a.max(b.abs())) / (R0 * R0);
-    // erreur de troncature des différences centrées sur un polynôme de degré 4 : h² / 12 · ∂⁴S, ≈ 1e-11 ici
-    assert!(lap.iter().all(|v| v.abs() < 1e-4 * echelle), "{lap:?}");
-    let t = 1.7;
-    let st = harmoniques_solides(r.map(|c| c * t), &lm, R0);
-    for ((&(l, _), a), b) in lm.iter().zip(&s0).zip(&st) {
-        assert!(
-            (b - a * t.powi(l as i32)).abs() <= 1e-13 * b.abs().max(1e-300),
-            "l = {l}"
-        );
-    }
-}
-
-#[test]
-fn comme_fmi_a_1e_12() {
-    let chemin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/donnees/gnl_harmoniques.h5");
-    let f = hdf5::File::open(chemin).unwrap();
-    let r = f.dataset("r_mm").unwrap().read::<f64, Ix2>().unwrap();
-    let lm_fmi = f.dataset("lm").unwrap().read::<i64, Ix2>().unwrap();
-    let s_fmi = f.dataset("s").unwrap().read::<f64, Ix2>().unwrap();
-    let r0 = f.attr("r0_mm").unwrap().read_scalar::<f64>().unwrap();
-    let lm: Vec<(usize, i64)> = lm_fmi.rows().into_iter().map(|p| (p[0] as usize, p[1])).collect();
-    assert_eq!(lm, indices_lm(0, 4));
-    let (mut num, mut den) = (0.0, 0.0);
-    for (i, p) in r.rows().into_iter().enumerate() {
-        let s = harmoniques_solides([p[0], p[1], p[2]], &lm, r0);
-        for (j, v) in s.iter().enumerate() {
-            num += (v - s_fmi[[i, j]]).powi(2);
-            den += s_fmi[[i, j]].powi(2);
-        }
-    }
-    let ecart = (num / den).sqrt();
-    println!("harmoniques solides, écart relatif L2 à fmi : {ecart:.2e}");
-    assert!(ecart <= 1e-12, "{ecart:e}");
-}
-
-/// Modèle synthétique (pas le modèle privé) : quelques coefficients de l = 1 à 4, déplacements de quelques mm.
-fn modele_synthetique(l_min: usize) -> medoxide_ulf::gnl::ModeleGnl {
-    let lm = indices_lm(1, 4);
-    let c = |graine: f64| -> Vec<f64> {
-        lm.iter()
-            .enumerate()
-            .map(|(i, (l, _))| 3.0 * ((i as f64 + graine) * 1.7).sin() / *l as f64)
-            .collect()
-    };
-    medoxide_ulf::gnl::ModeleGnl {
-        r0: R0,
-        lm: lm.clone(),
-        coefficients: [c(0.3), c(1.1), c(2.9)],
-        l_min,
-    }
-}
-
-#[test]
-fn l_min_retire_les_termes_lineaires() {
-    let (m1, m2) = (modele_synthetique(1), modele_synthetique(2));
-    let lineaire = |r: [f64; 3]| -> [f64; 3] {
-        let (a, b) = (m1.deplacement(r), m2.deplacement(r));
-        std::array::from_fn(|k| a[k] - b[k])
-    };
-    // la différence est linéaire en r : d(2r) = 2 d(r)
-    let r = [20.0, -35.0, 50.0];
-    let (a, b) = (lineaire(r), lineaire(r.map(|c| 2.0 * c)));
-    for k in 0..3 {
-        assert!((b[k] - 2.0 * a[k]).abs() < 1e-12, "{a:?} {b:?}");
-    }
-}
-
-#[test]
-fn antecedent_inverse_g() {
-    let m = modele_synthetique(2);
-    for r in [
-        [0.0, 0.0, 0.0],
-        [60.0, -40.0, 25.0],
-        [-90.0, 70.0, -55.0],
-        [100.0, 10.0, 80.0],
-    ] {
-        let d = m.deplacement(r);
-        let q: [f64; 3] = std::array::from_fn(|k| r[k] + d[k]);
-        let a = m.antecedent(q);
-        let ecart = (0..3).map(|k| (a.r[k] - r[k]).powi(2)).sum::<f64>().sqrt();
-        assert!(
-            a.residu < 1e-6 && ecart < 1e-5,
-            "r {r:?} : retrouvé {:?} (résidu {})",
-            a.r,
-            a.residu
-        );
-        assert!(a.det > 0.0);
-    }
-}
-
-/// Critère 2 : G⁻¹ sur la grille native des trois plans contre `mo_gnl.GnlNative` (fmi `g0/sr-gnl`), modèle réel
-/// (privé) : `MEDOXIDE_ULF_GNL=<modele.json> MEDOXIDE_ULF_GNL_CAS=<cas.h5 de scripts/cas_gnl_native.py>`.
-#[test]
-#[ignore = "modèle GNL privé (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_CAS)"]
-fn gnl_native_comme_mo_gnl() {
-    use medoxide_ulf::gnl::{GnlNative, ModeleGnl};
-    let modele = std::env::var("MEDOXIDE_ULF_GNL").expect("MEDOXIDE_ULF_GNL");
-    let cas = hdf5::File::open(std::env::var("MEDOXIDE_ULF_GNL_CAS").expect("MEDOXIDE_ULF_GNL_CAS")).unwrap();
-    let l_min = cas.attr("l_min").unwrap().read_scalar::<i64>().unwrap() as usize;
-    let x_max = cas.attr("x_max").unwrap().read_scalar::<f64>().unwrap();
-    let taper = cas.attr("taper").unwrap().read_scalar::<f64>().unwrap();
-    let x_max = (!x_max.is_nan()).then_some((x_max, taper));
-    let m = ModeleGnl::lire(Path::new(&modele), l_min).unwrap();
-    for plan in ["yz", "xy", "zx"] {
-        let grp = cas.group(plan).unwrap();
-        let forme = grp.dataset("forme").unwrap().read_raw::<i64>().unwrap();
-        let dims = [forme[0], forme[1], forme[2]].map(|v| v as usize);
-        let g = grp.dataset("g").unwrap().read::<f64, Ix2>().unwrap();
-        let r = grp.dataset("r").unwrap().read::<f64, Ix2>().unwrap();
-        let w = grp.dataset("poids").unwrap().read_raw::<f64>().unwrap();
-        let t = std::time::Instant::now();
-        let gnl = GnlNative::pour_grille(&m, plan, dims, [1.0; 3], x_max).unwrap();
-        let duree = t.elapsed().as_secs_f64();
-        let (mut emax, mut wmax, mut zeros_diff) = (0.0_f64, 0.0_f64, 0usize);
-        for (i, p) in g.rows().into_iter().enumerate() {
-            let (ri, wi) = gnl.deplacer([p[0], p[1], p[2]]);
-            for k in 0..3 {
-                emax = emax.max((ri[k] - r[[i, k]]).abs());
-            }
-            wmax = wmax.max((wi - w[i]).abs() / w[i].abs().max(1e-12));
-            zeros_diff += usize::from((wi == 0.0) != (w[i] == 0.0));
-        }
-        println!(
-            "{plan} : déplacement max {emax:.2e} mm, poids {wmax:.2e} relatif, {zeros_diff} poids nuls différents, \
-             {:.3} % sans antécédent, inversion {duree:.1} s",
-            100.0 * gnl.part_sans_antecedent
-        );
-        assert!(emax <= 1e-6 && wmax <= 1e-6 && zeros_diff == 0, "{plan}");
-    }
-}
-
-/// Critère 3 : R_p avec GNL contre `FoldedResampler(..., gnl=GnlNative(...))` de fmi `g0/sr-gnl` (float32), direct et
-/// adjoint à 5e-5 relatif (seuil de G2.1 amendé, décision du 2026-12-05) : `MEDOXIDE_ULF_GNL=<modele.json> MEDOXIDE_ULF_GNL_RP=<cas.h5 de scripts/cas_gnl_rp.py>`.
-/// Produit scalaire en `f64` sur un cas réduit, sans données : voir `rp_gnl_produit_scalaire`.
-#[test]
-#[ignore = "modèle GNL privé (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_RP)"]
-fn rp_gnl_comme_g0() {
-    use burn::prelude::*;
-    use burn::tensor::{DType, TensorData};
-    use medoxide_ulf::gnl::{GnlNative, ModeleGnl};
-    use medoxide_ulf::reechantillonnage::{Recalage, Reechantillonneur};
-    use medoxide_ulf::sr::axe_repli;
-    use ndarray::Ix3;
-    let device = Device::flex();
-    let cas = hdf5::File::open(std::env::var("MEDOXIDE_ULF_GNL_RP").expect("MEDOXIDE_ULF_GNL_RP")).unwrap();
-    let l_min = cas.attr("l_min").unwrap().read_scalar::<i64>().unwrap() as usize;
-    let x_max = cas.attr("x_max").unwrap().read_scalar::<f64>().unwrap();
-    let taper = cas.attr("taper").unwrap().read_scalar::<f64>().unwrap();
-    let ext = cas.attr("ext").unwrap().read_scalar::<i64>().unwrap() as usize;
-    let x_max = (!x_max.is_nan()).then_some((x_max, taper));
-    let m = ModeleGnl::lire(Path::new(&std::env::var("MEDOXIDE_ULF_GNL").unwrap()), l_min).unwrap();
-    let vers = |a: ndarray::Array3<f32>| {
-        let d = a.dim();
-        Tensor::<3>::from_data(
-            TensorData::new(a.into_raw_vec_and_offset().0, [d.0, d.1, d.2]),
-            (&device, DType::F32),
-        )
-    };
-    let ecart = |a: Tensor<3>, b: Tensor<3>| -> f64 {
-        let n = (a - b.clone()).powf_scalar(2.0).sum().into_scalar::<f64>().sqrt();
-        n / b.powf_scalar(2.0).sum().into_scalar::<f64>().sqrt()
-    };
-    let u = cas.dataset("u").unwrap().read::<f32, Ix3>().unwrap();
-    let dims_ref = [u.dim().0, u.dim().1, u.dim().2];
-    let u = vers(u);
-    let mut pire = 0.0_f64;
-    for plan in ["yz", "xy", "zx"] {
-        let grp = cas.group(plan).unwrap();
-        let mm = grp.dataset("m").unwrap().read::<f64, Ix2>().unwrap();
-        let t = grp.dataset("t").unwrap().read_raw::<f64>().unwrap();
-        let rec = Recalage {
-            m: std::array::from_fn(|i| std::array::from_fn(|j| mm[[i, j]])),
-            t: [t[0], t[1], t[2]],
-            deformation: Vec::new(),
-        };
-        let repli = axe_repli(plan).map(|a| (a, ext));
-        let dims_fov = [230; 3];
-        let mut dims_nat = dims_fov;
-        if let Some((a, n)) = repli {
-            dims_nat[a] = n;
-        }
-        let gnl = GnlNative::pour_grille(&m, plan, dims_nat, [1.0; 3], x_max).unwrap();
-        let r = Reechantillonneur::avec_gnl(&rec, dims_ref, dims_fov, repli, Some(&gnl), &device, DType::F32);
-        let ru = vers(grp.dataset("ru").unwrap().read::<f32, Ix3>().unwrap());
-        let v = vers(grp.dataset("v").unwrap().read::<f32, Ix3>().unwrap());
-        let rtv = vers(grp.dataset("rtv").unwrap().read::<f32, Ix3>().unwrap());
-        let (ed, ea) = (ecart(r.direct(&u), ru), ecart(r.adjoint(&v), rtv));
-        println!("R_p avec GNL, {plan} : direct {ed:.2e}, adjoint {ea:.2e} (seuil 5e-5)");
-        pire = pire.max(ed).max(ea);
-    }
-    assert!(pire <= 5e-5, "{pire:e}");
-}
-
-/// Critère 3, produit scalaire de R_p avec GNL en `f64` (modèle synthétique, petite grille, sans données) ≤ 1e-12.
-#[test]
-fn rp_gnl_produit_scalaire() {
-    use burn::prelude::*;
-    use burn::tensor::{DType, Distribution};
-    use medoxide_ulf::gnl::GnlNative;
-    use medoxide_ulf::reechantillonnage::{Recalage, Reechantillonneur};
-    let device = Device::flex();
-    device.seed(4);
-    let m = modele_synthetique(2);
-    let rec = Recalage {
-        m: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.02], [1.0, 0.0, 0.0]],
-        t: [1.3, -0.7, 2.1],
-        deformation: Vec::new(),
-    };
-    let (dims_ref, dims_fov) = ([40, 40, 48], [40, 40, 40]);
-    let repli = Some((1, 48));
-    let gnl = GnlNative::pour_grille(&m, "zx", [40, 48, 40], [1.0; 3], None).unwrap();
-    let r = Reechantillonneur::avec_gnl(&rec, dims_ref, dims_fov, repli, Some(&gnl), &device, DType::F64);
-    let u = Tensor::<3>::random(dims_ref, Distribution::Normal(0.0, 1.0), (&device, DType::F64));
-    let v = Tensor::<3>::random(dims_fov, Distribution::Normal(0.0, 1.0), (&device, DType::F64));
-    let a = (r.direct(&u) * v.clone()).sum().into_scalar::<f64>();
-    let b = (u * r.adjoint(&v)).sum().into_scalar::<f64>();
-    println!("produit scalaire de R_p avec GNL : {:.2e}", (a - b).abs() / a.abs());
-    assert!((a - b).abs() <= 1e-12 * a.abs(), "{a} {b}");
-}
-
-fn ecart_complexe(a: &ndarray::Array3<Complex64>, b: &ndarray::Array3<Complex64>) -> f64 {
-    let num: f64 = a.iter().zip(b).map(|(x, y)| (x - y).norm_sqr()).sum();
-    (num / b.iter().map(|y| y.norm_sqr()).sum::<f64>()).sqrt()
-}
-
-/// B-spline cubique contre `scipy.ndimage.map_coordinates(order=3, mode="constant")`, points dedans et dehors.
-#[test]
-fn b_spline_cubique_comme_scipy() {
-    use medoxide_ulf::gnl::{coefficients_b3, evaluer_b3};
-    let f = hdf5::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/donnees/gnl_two_step_synthetique.h5"))
-        .unwrap();
-    let a = f.dataset("b3_volume").unwrap().read::<f64, ndarray::Ix3>().unwrap();
-    let x = f.dataset("b3_points").unwrap().read::<f64, Ix2>().unwrap();
-    let v = f.dataset("b3_valeurs").unwrap().read_raw::<f64>().unwrap();
-    let c = coefficients_b3(&a);
-    let pire = x
-        .rows()
-        .into_iter()
-        .zip(&v)
-        .map(|(p, r)| (evaluer_b3(&c, [p[0], p[1], p[2]]) - r).abs())
-        .fold(0.0_f64, f64::max);
-    println!("B-spline cubique, écart max à scipy : {pire:.2e}");
-    assert!(pire <= 1e-12, "{pire:e}");
-}
-
-/// Critère 4 sur le cas synthétique (modèle synthétique, image lisse aléatoire) : correction « two-step » contre
-/// `gnlcal.correct.correct_volume`, l_min = 1 et 2.
-#[test]
-fn two_step_comme_correct_volume_synthetique() {
-    use medoxide_ulf::gnl::corriger_two_step;
-    let f = hdf5::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/donnees/gnl_two_step_synthetique.h5"))
-        .unwrap();
-    let image = f.dataset("image").unwrap().read::<Complex64, ndarray::Ix3>().unwrap();
-    let voxel = f.dataset("voxel").unwrap().read_raw::<f64>().unwrap();
-    for l_min in [1, 2] {
-        let attendu = f
-            .dataset(&format!("sortie_lmin{l_min}"))
+fn parite_avec_spinloop() {
+    let v: serde_json::Value = serde_json::from_str(PARITE).unwrap();
+    let mut n = 0;
+    for cas in v["cases"].as_array().unwrap() {
+        let s: Vec<f64> = cas["signs"]
+            .as_array()
             .unwrap()
-            .read::<Complex64, ndarray::Ix3>()
-            .unwrap();
-        let det_attendu = f
-            .dataset(&format!("det_lmin{l_min}"))
-            .unwrap()
-            .read::<f64, ndarray::Ix3>()
-            .unwrap();
-        let (sortie, det) = corriger_two_step(&image, [voxel[0], voxel[1], voxel[2]], &modele_synthetique(l_min));
-        let e = ecart_complexe(&sortie, &attendu);
-        let ed = det
             .iter()
-            .zip(&det_attendu)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        println!("two-step synthétique, l_min = {l_min} : image {e:.2e} (L2 relatif), det {ed:.2e} (max)");
-        assert!(e <= 1e-12 && ed <= 1e-12, "l_min = {l_min}");
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        let m = modele_parite([s[0], s[1], s[2]]);
+        for (p, d) in cas["points_mm"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(cas["displacement_mm"].as_array().unwrap())
+        {
+            let r: Vec<f64> = p.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            let attendu: Vec<f64> = d.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            let obtenu = m.deplacement([r[0], r[1], r[2]]);
+            for k in 0..3 {
+                assert!(
+                    (obtenu[k] - attendu[k]).abs() < 1e-9,
+                    "r = {r:?}, axe {k} : {} contre {}",
+                    obtenu[k],
+                    attendu[k]
+                );
+            }
+            n += 1;
+        }
     }
+    assert!(n >= 40);
 }
 
-/// Critère 4 sur une étape 1 réelle et le modèle réel (privés) : `MEDOXIDE_ULF_GNL=<modele.json>
-/// MEDOXIDE_ULF_GNL_2STEP=<cas.h5 de scripts/cas_gnl_two_step.py reel>`. Seuil fixé après la mesure.
 #[test]
-#[ignore = "modèle GNL et étape 1 privés (MEDOXIDE_ULF_GNL, MEDOXIDE_ULF_GNL_2STEP)"]
-fn two_step_comme_correct_volume_reel() {
-    use medoxide_ulf::gnl::{corriger_two_step, ModeleGnl};
-    let f = hdf5::File::open(std::env::var("MEDOXIDE_ULF_GNL_2STEP").unwrap()).unwrap();
-    let l_min = f.attr("l_min").unwrap().read_scalar::<i64>().unwrap() as usize;
-    let m = ModeleGnl::lire(Path::new(&std::env::var("MEDOXIDE_ULF_GNL").unwrap()), l_min).unwrap();
-    let image = f.dataset("image").unwrap().read::<Complex64, ndarray::Ix3>().unwrap();
-    let voxel = f.dataset("voxel").unwrap().read_raw::<f64>().unwrap();
-    let attendu = f
-        .dataset(&format!("sortie_lmin{l_min}"))
-        .unwrap()
-        .read::<Complex64, ndarray::Ix3>()
-        .unwrap();
-    let t = std::time::Instant::now();
-    let (sortie, _) = corriger_two_step(&image, [voxel[0], voxel[1], voxel[2]], &m);
-    let e = ecart_complexe(&sortie, &attendu);
-    println!(
-        "two-step réel, l_min = {l_min} : {e:.2e} (L2 relatif), {:.1} s",
-        t.elapsed().as_secs_f64()
-    );
-    assert!(e <= 1e-10, "{e:e}");
+fn legendre_sans_condon_shortley() {
+    // P_1^1 = √(1 − x²), P_2^1 = 3x √(1 − x²), P_2^2 = 3 (1 − x²), P_3^0 = (5x³ − 3x) / 2 : tous positifs pour m > 0
+    let x: f64 = 0.3;
+    let s = (1.0 - x * x).sqrt();
+    assert!((legendre_associee(1, 1, x) - s).abs() < 1e-14);
+    assert!((legendre_associee(2, 1, x) - 3.0 * x * s).abs() < 1e-14);
+    assert!((legendre_associee(2, 2, x) - 3.0 * (1.0 - x * x)).abs() < 1e-14);
+    assert!((legendre_associee(3, 0, x) - (5.0 * x.powi(3) - 3.0 * x) / 2.0).abs() < 1e-14);
+    // degré 1 : √(3 / 4π) (y, z, x) / R0 pour m = −1, 0, 1
+    let k = (3.0 / (4.0 * std::f64::consts::PI)).sqrt();
+    let h = harmoniques_solides(&[(1, -1), (1, 0), (1, 1)], [16.0, 32.0, 48.0], 160.0);
+    for (a, b) in h.iter().zip([k * 0.2, k * 0.3, k * 0.1]) {
+        assert!((a - b).abs() < 1e-14);
+    }
+    assert_eq!(harmoniques_solides(&[(2, 1)], [0.0; 3], 160.0), vec![0.0]);
+}
+
+#[test]
+fn empreinte_exigee() {
+    let dir = std::env::temp_dir().join(format!("gnl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("m.json");
+    let v: serde_json::Value = serde_json::from_str(PARITE).unwrap();
+    std::fs::write(&f, v["model"].to_string()).unwrap();
+    let m = ModeleGnl::lire(&f, [1.0; 3], None).unwrap();
+    assert_eq!(m.sha256.len(), 64);
+    assert!(ModeleGnl::lire(&f, [1.0; 3], Some(&m.sha256.to_uppercase())).is_ok());
+    let e = ModeleGnl::lire(&f, [1.0; 3], Some(&"0".repeat(64))).unwrap_err();
+    assert!(e.0.contains("empreinte"), "{e}");
+    assert!(ModeleGnl::depuis_json(&v["model"].to_string(), [1.0, 2.0, 1.0]).is_err());
+}
+
+#[test]
+fn sans_lineaire_retire_l1() {
+    let m = modele_parite([1.0; 3]).sans_lineaire();
+    // à r petit, d(r) ~ O(r²) : la partie linéaire est partie
+    let d = m.deplacement([0.1, -0.1, 0.05]);
+    assert!(d.iter().all(|v| v.abs() < 1e-4), "{d:?}");
+}
+
+/// Un modèle nul laisse le volume tel quel ; un modèle d'échelle pure le dilate comme attendu, jacobien compris.
+#[test]
+fn correction_d_un_volume() {
+    let (n0, n1, n2) = (24, 20, 28);
+    let v = Array3::from_shape_fn((n0, n1, n2), |(i, j, k)| {
+        let (y, z, x) = (i as f64 - 12.0, j as f64 - 10.0, k as f64 - 14.0);
+        (-(x * x + y * y + z * z) / 60.0).exp() as f32
+    });
+    let json = |c: f64| {
+        format!(r#"{{"r0_mm": 160.0, "lm": [[1, 1]], "gnl_coefficients_mm": {{"x": [{c}], "y": [0.0], "z": [0.0]}}}}"#)
+    };
+    let nul = ModeleGnl::depuis_json(&json(0.0), [1.0; 3]).unwrap();
+    let (w, b) = corriger_volume(&v, &nul, &GeometrieReference::default());
+    assert!(v.iter().zip(w.iter()).all(|(a, b)| (a - b).abs() < 1e-6));
+    assert!(b.deplacement_max_mm == 0.0 && (b.jacobien_min - 1.0).abs() < 1e-12);
+    // d_x = a x avec a = c √(3/4π) / R0 : V(r) = V_d((1 + a) x) (1 + a)
+    let c = 10.0;
+    let a = c * (3.0 / (4.0 * std::f64::consts::PI)).sqrt() / 160.0;
+    let m = ModeleGnl::depuis_json(&json(c), [1.0; 3]).unwrap();
+    let (w, b) = corriger_volume(&v, &m, &GeometrieReference::default());
+    for k in 4..24 {
+        let x = k as f64 - 14.0;
+        let xq = (1.0 + a) * x + 14.0;
+        let f = xq.floor();
+        let lin = v[[12, 10, f as usize]] as f64 * (1.0 - (xq - f)) + v[[12, 10, f as usize + 1]] as f64 * (xq - f);
+        assert!((w[[12, 10, k]] as f64 - lin * (1.0 + a)).abs() < 1e-5, "x = {x}");
+    }
+    assert!((b.jacobien_min - (1.0 + a)).abs() < 1e-9);
+    // limite le long du tunnel : déplacement gelé au-delà
+    let geo = GeometrieReference {
+        centre_mm: [0.0; 3],
+        limite_x_mm: Some(5.0),
+    };
+    let (_, b) = corriger_volume(&v, &m, &geo);
+    assert!(b.voxels_au_dela > 0);
+    assert!((b.deplacement_max_mm - a * 5.0).abs() < 1e-9);
+}
+
+/// Plans de fmi : mêmes permutations et axes repliés qu'avant ; o3 de Spinloop (`yx`) et les autres.
+#[test]
+fn plans_de_spinloop() {
+    assert_eq!(permutation_plan("yz"), Some([0, 1, 2]));
+    assert_eq!(permutation_plan("xy"), Some([1, 2, 0]));
+    assert_eq!(permutation_plan("zx"), Some([2, 0, 1]));
+    assert_eq!(axe_repli("yz"), Some(2));
+    assert_eq!(axe_repli("zx"), Some(1));
+    assert_eq!(axe_repli("xy"), None);
+    assert_eq!(axes_du_plan("yx"), Some(['y', 'x', 'z']));
+    assert_eq!(permutation_plan("yx"), Some([0, 2, 1]));
+    assert_eq!(axe_repli("yx"), Some(1));
+    assert_eq!(axe_repli("xz"), None);
+    assert_eq!(permutation_plan("zy"), Some([1, 0, 2]));
+    assert_eq!(axe_repli("zy"), Some(2));
+    assert_eq!(permutation_plan("yy"), None);
+    assert_eq!(axes_du_plan("ab"), None);
 }

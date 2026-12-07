@@ -15,7 +15,8 @@ use burn::prelude::*;
 use burn::tensor::DType;
 use medoxide_ulf::entrees::depuis_fichiers;
 use medoxide_ulf::etape1::etape1;
-use medoxide_ulf::gnl::{corriger_two_step, natif_vers_scanner, ModeleGnl};
+use medoxide_ulf::gnl::ModeleGnl;
+use medoxide_ulf::gnl_rp::{corriger_two_step, modele_l_min, natif_vers_scanner};
 use medoxide_ulf::sr::lire_etape1;
 
 fn dispositif(nom: &str) -> Device {
@@ -64,7 +65,10 @@ fn main() {
             _ => panic!("option inconnue : {a}"),
         }
     }
-    let modele = ModeleGnl::lire(&gnl.expect("--gnl <modele.json>"), lmin).unwrap_or_else(|e| panic!("{e}"));
+    let modele = ModeleGnl::lire(&gnl.expect("--gnl <modele.json>"), [1.0; 3], None)
+        .map_err(|e| e.to_string())
+        .and_then(|m| modele_l_min(m, lmin))
+        .unwrap_or_else(|e| panic!("{e}"));
     std::fs::create_dir_all(&sortie).unwrap();
     let e = depuis_fichiers(&reg, &inv).unwrap_or_else(|err| panic!("{err}"));
     let plan = e.plan.clone().expect("plan de l'acquisition");

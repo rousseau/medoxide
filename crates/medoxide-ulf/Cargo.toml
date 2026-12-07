@@ -15,6 +15,8 @@ burn = { workspace = true, features = ["autodiff", "optim", "flex"] }
 # Poids du DRUNet (state_dict PyTorch lu directement) et leur empreinte.
 burn-store = { workspace = true }
 sha2 = { workspace = true }
+# Modèle GNL de l'équipe (fichier JSON de `spinloop_calib.gnl`, G1) : lecture seulement.
+serde_json = "1"
 # Lecture des paires d'acquisitions (P6, `entrees`).
 medoxide-ismrmrd = { path = "../medoxide-ismrmrd" }
 # Fichier de recalage de l'étape 2 (`sr::lire_recalage`) et cas de test (HDF5 écrits par h5py, complexes compris) ;
@@ -23,9 +25,6 @@ hdf5 = { package = "hdf5-metno", version = "0.15", features = ["static", "comple
 # Chaîne complète (`chaine`) : noms des sorties (`medoxide_core::contrat`), provenance (JSON), volumes NIfTI.
 medoxide-core = { path = "../medoxide-core" }
 nifti = { workspace = true }
-# Lecture du modèle de GNL (fichier JSON de fmi, `gnl::ModeleGnl::lire`) ; déjà dans le graphe par Burn. Décision de
-# François du 2026-12-04 (dépendance hors du workspace).
-serde_json = "1.0.151"
 
 [dev-dependencies]
 

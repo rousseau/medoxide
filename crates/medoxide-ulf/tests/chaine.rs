@@ -192,6 +192,7 @@ fn la_chaine_ecrit_les_sorties_declarees_et_la_provenance() {
         etape1: Some(etape1.clone()),
         recalage: Some(recalage.clone()),
         gnl: None,
+        gnl_volume: None,
     };
     let lancement = Lancement {
         outil: "test".into(),
@@ -291,6 +292,54 @@ fn un_dossier_sans_acquisitions_est_refuse() {
         |_| {},
     );
     assert!(r.is_err());
+    std::fs::remove_dir_all(&dossier).unwrap();
+}
+
+/// Avec la GNL appliquée au volume super-résolu (G1 de `main`, `ulf_sr --gnl`) : les volumes corrigés sont écrits, la
+/// table et la provenance portent l'empreinte du modèle (pas ses coefficients).
+#[test]
+fn la_chaine_avec_gnl_volume_ecrit_les_volumes_corriges() {
+    use medoxide_ulf::chaine::GnlVolume;
+    use medoxide_ulf::gnl::{GeometrieReference, ModeleGnl};
+    let dossier = std::env::temp_dir().join(format!("medoxide-ulf-chaine-gnlv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dossier);
+    let (ismrmrd, etape1, recalage) = preparer(&dossier);
+    let json = r#"{"r0_mm": 160.0, "lm": [[2, 0], [2, 2], [3, -1]],
+        "gnl_coefficients_mm": {"x": [0.5, -0.2, 0.1], "y": [0.3, 0.1, -0.4], "z": [-0.6, 0.2, 0.3]}}"#;
+    let modele = ModeleGnl::depuis_json(json, [1.0; 3]).unwrap();
+    let sha = modele.sha256.clone();
+    let options = OptionsChaine {
+        sr: reglages(),
+        deformation: false,
+        etape1: Some(etape1),
+        recalage: Some(recalage),
+        gnl_volume: Some(GnlVolume {
+            modele,
+            geometrie: GeometrieReference::default(),
+            sans_lineaire: false,
+        }),
+        ..OptionsChaine::default()
+    };
+    let sortie = dossier.join("sortie");
+    let b = executer(
+        &ismrmrd,
+        &sortie,
+        &options,
+        None,
+        &Device::flex(),
+        &Lancement::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(b.sr.volumes.len(), 2);
+    let mut attendu = declarees();
+    attendu.extend(["sr_a1_gnl.nii.gz".to_string(), "sr_a0.5_gnl.nii.gz".to_string()]);
+    attendu.sort();
+    assert_eq!(fichiers(&sortie), attendu);
+    let table = std::fs::read_to_string(sortie.join("sr.tsv")).unwrap();
+    assert!(table.contains(&format!("gnl_sha256\t\t\t{sha}")) && table.contains("gnl_jacobien_min"));
+    let prov = std::fs::read_to_string(sortie.join("provenance.json")).unwrap();
+    assert!(prov.contains(&sha) && !prov.contains("gnl_coefficients"));
     std::fs::remove_dir_all(&dossier).unwrap();
 }
 

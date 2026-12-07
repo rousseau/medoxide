@@ -47,14 +47,16 @@ use crate::sr::{assembler, axe_repli, reconstruire, ErreurSr, PlanEntree, Reglag
 /// Pas (mm) de la grille isotrope du recalage.
 pub const PAS: f64 = 2.0;
 
-/// Permutation des axes du plan : l'axe de référence i est l'axe natif `perm[i]` (`mo_register.PERMS`).
+/// Permutation des axes du plan : l'axe de référence i est l'axe natif `perm[i]` (`mo_register.PERMS` pour les plans
+/// de fmi). La référence est rangée comme le plan yz, (y, z, x) : `perm[i]` est la place, dans les axes du plan
+/// ([`crate::sr::axes_du_plan`]), de la i-ème lettre de « yzx ».
 pub fn permutation_plan(nom: &str) -> Option<[usize; 3]> {
-    match nom {
-        "yz" => Some([0, 1, 2]),
-        "xy" => Some([1, 2, 0]),
-        "zx" => Some([2, 0, 1]),
-        _ => None,
+    let axes = crate::sr::axes_du_plan(nom)?;
+    let mut perm = [0; 3];
+    for (i, a) in ['y', 'z', 'x'].into_iter().enumerate() {
+        perm[i] = axes.iter().position(|b| *b == a)?;
     }
+    Some(perm)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

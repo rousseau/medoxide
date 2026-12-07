@@ -5,8 +5,8 @@
 //! interpolation séparables ([`separable`]), pondération de l'attache ([`poids`]),
 //! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
 //! modèle multi-plans et gradient conjugué ([`multiplan`]), DRUNet ([`drunet`]), PnP-HQS ([`hqs`]), modèle de bruit
-//! ([`bruit`]), chaîne de la SR ([`sr`]). Chaîne complète d'un sujet, des fichiers ISMRMRD aux sorties écrites
-//! (S1.1, `medx ulf`) : [`chaine`].
+//! ([`bruit`]), chaîne de la SR ([`sr`]) ; non-linéarité des gradients appliquée au volume super-résolu (G1, [`gnl`]).
+//! Chaîne complète d'un sujet, des fichiers ISMRMRD aux sorties écrites (S1.1, `medx ulf`) : [`chaine`].
 
 pub mod bruit;
 pub mod chaine;
@@ -15,6 +15,7 @@ pub mod drunet;
 pub mod entrees;
 pub mod etape1;
 pub mod gnl;
+pub mod gnl_rp;
 pub mod hqs;
 pub mod initialisation;
 pub mod inr;

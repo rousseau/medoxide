@@ -10,7 +10,7 @@
 # dépôt). ETAGES : fin, deformation (deformation : sujets dont la référence a une déformation). Sorties dans $SORTIE :
 # <sujet>_<étage>_<dispositif>.h5. REFERENCE=1 : sorties de fmi reprises de Garage (`registration_fine.pt`,
 # `registration_warp.pt` de la PGX) au lieu d'optimiser (`cas_recalage_fin.py --reference`) ; fichiers
-# <sujet>_<étage>_ref_<dispositif>.h5.
+# <sujet>_<étage>_ref_<dispositif>.h5. FMI_MIROIR=1 : fmi corrigé du miroir de inv (M1, `fmi_miroir.sh`).
 set -euo pipefail
 S=$PWD
 C=$HOME/Exp/fridge-magnet-imaging
@@ -23,6 +23,7 @@ mkdir -p "$W"
 trap 'rm -rf "$W"' EXIT
 git -C "$C" fetch -q origin "$REF"
 git -C "$C" archive "$REF" notebooks src | tar -x -C "$W"
+[ -n "${FMI_MIROIR:-}" ] && bash "$S/scripts/fmi_miroir.sh" "$W" "$C"
 cd "$W/notebooks/francois/super_resolution"
 export PYTHONPATH=.:..:$W/src
 for f in "$C"/jungle/francois/26101[39]-*.h5; do ln -sf "$f" ..; done

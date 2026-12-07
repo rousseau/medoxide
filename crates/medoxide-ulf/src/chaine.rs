@@ -42,6 +42,9 @@ pub struct OptionsChaine {
     /// GNL (G1) : dans R_p de toutes les SR de la chaîne, et contrôle « two-step » par plan ; exclut la déformation de
     /// lecture.
     pub gnl: Option<OptionsGnl>,
+    /// Correction de la GNL appliquée au volume super-résolu (G1 de `main`, `gnl::corriger_volume`) : écrit en plus
+    /// `sr_a<α>_gnl.nii.gz`.
+    pub gnl_volume: Option<GnlVolume>,
 }
 
 /// GNL de la chaîne : fichier du modèle (privé : seule son empreinte va dans la provenance), plus petit degré appliqué,
@@ -53,6 +56,15 @@ pub struct OptionsGnl {
     pub x_max: Option<(f64, f64)>,
 }
 
+/// GNL appliquée au volume super-résolu : modèle lu (son empreinte va dans la provenance et la table), géométrie de la
+/// référence dans la machine, et si les termes l = 1 ont été retirés.
+#[derive(Clone, Debug)]
+pub struct GnlVolume {
+    pub modele: crate::gnl::ModeleGnl,
+    pub geometrie: crate::gnl::GeometrieReference,
+    pub sans_lineaire: bool,
+}
+
 impl Default for OptionsChaine {
     fn default() -> Self {
         Self {
@@ -62,6 +74,7 @@ impl Default for OptionsChaine {
             etape1: None,
             recalage: None,
             gnl: None,
+            gnl_volume: None,
         }
     }
 }
@@ -209,8 +222,27 @@ fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> R
 }
 
 /// Écrit `sr.tsv` : écarts aux données (par plan et par α), σ, w et gain de chaque plan, ρ, σ_HR, σ_y, durées.
-fn ecrire_table(chemin: &Path, r: &ResultatSr, secondes_totales: f64) -> Result<(), ErreurSr> {
+fn ecrire_table(
+    chemin: &Path,
+    r: &ResultatSr,
+    gnl: Option<&GnlVolume>,
+    bilans_gnl: &[(f64, crate::gnl::BilanGnl)],
+    secondes_totales: f64,
+) -> Result<(), ErreurSr> {
     let mut t = String::from("grandeur\tplan\talpha\tvaleur\n");
+    if let Some(g) = gnl {
+        t += &format!(
+            "gnl_sha256\t\t\t{}\ngnl_sans_lineaire\t\t\t{}\n",
+            g.modele.sha256, g.sans_lineaire as u8
+        );
+    }
+    for (alpha, b) in bilans_gnl {
+        t += &format!(
+            "gnl_deplacement_max_mm\t\t{alpha}\t{}\ngnl_deplacement_rms_mm\t\t{alpha}\t{}\n\
+             gnl_jacobien_min\t\t{alpha}\t{}\ngnl_voxels_au_dela\t\t{alpha}\t{}\n",
+            b.deplacement_max_mm, b.deplacement_rms_mm, b.jacobien_min, b.voxels_au_dela
+        );
+    }
     for (alpha, plan, e) in &r.ecarts {
         t += &format!("ecart_aux_donnees\t{plan}\t{alpha}\t{e}\n");
     }
@@ -309,6 +341,24 @@ fn provenance(
             },
         ),
         (
+            "gnl_volume",
+            options.gnl_volume.as_ref().map_or(Json::Null, |g| {
+                Json::objet([
+                    ("sha256", Json::texte(&g.modele.sha256)),
+                    (
+                        "signs",
+                        Json::Liste(g.modele.signes.iter().map(|s| Json::Nombre(*s)).collect()),
+                    ),
+                    (
+                        "fov_centre_mm",
+                        Json::Liste(g.geometrie.centre_mm.iter().map(|c| Json::Nombre(*c)).collect()),
+                    ),
+                    ("x_limit_mm", g.geometrie.limite_x_mm.map_or(Json::Null, Json::Nombre)),
+                    ("without_linear", Json::Bool(g.sans_lineaire)),
+                ])
+            }),
+        ),
+        (
             "durations_s",
             Json::objet([
                 (
@@ -379,7 +429,9 @@ pub fn executer(
                 "GNL et déformation de lecture : l'une ou l'autre (avec --gnl, ajouter --no-deformation)".into(),
             ));
         }
-        let modele = crate::gnl::ModeleGnl::lire(&g.fichier, g.l_min).map_err(ErreurSr)?;
+        let modele = crate::gnl::ModeleGnl::lire(&g.fichier, [1.0; 3], None)
+            .map_err(|e| ErreurSr(e.to_string()))
+            .and_then(|m| crate::gnl_rp::modele_l_min(m, g.l_min).map_err(ErreurSr))?;
         sha_gnl = Some(sha256(&g.fichier).map_err(erreur_e(&g.fichier))?);
         reglages_gnl.gnl = Some(crate::sr::ReglagesGnl { modele, x_max: g.x_max });
     }
@@ -447,6 +499,24 @@ pub fn executer(
         };
         ecrire_nifti(&sortie.join(nom), v)?;
     }
+    // GNL appliquée au volume super-résolu (G1 de `main`)
+    let mut bilans_gnl = Vec::new();
+    if let Some(g) = &options.gnl_volume {
+        for (alpha, v) in &r.volumes {
+            let Some((_, nom)) = contrat::ULF_VOLUMES_GNL.iter().find(|(a, _)| a == alpha) else {
+                return Err(ErreurSr(format!(
+                    "α = {alpha} : pas de nom de volume corrigé dans le contrat"
+                )));
+            };
+            let (c, b) = crate::gnl::corriger_volume(v, &g.modele, &g.geometrie);
+            journal(format!(
+                "GNL, α = {alpha} : |d| max {:.2} mm, rms {:.2} mm, det min {:.3}, {} voxels au-delà de la limite",
+                b.deplacement_max_mm, b.deplacement_rms_mm, b.jacobien_min, b.voxels_au_dela
+            ));
+            ecrire_nifti(&sortie.join(nom), &c)?;
+            bilans_gnl.push((*alpha, b));
+        }
+    }
     for (alpha, plan, e) in &r.ecarts {
         journal(format!("écart aux données {plan}, α = {alpha} : {e:.4}"));
     }
@@ -455,8 +525,9 @@ pub fn executer(
     if let Some(g) = &reglages.gnl {
         let t = Instant::now();
         for p in &plans {
-            let (u, pas) = crate::gnl::natif_vers_scanner(&p.u, p.entrees.espacement_mm, &p.nom).map_err(ErreurSr)?;
-            let (corrige, _) = crate::gnl::corriger_two_step(&u, pas, &g.modele);
+            let (u, pas) =
+                crate::gnl_rp::natif_vers_scanner(&p.u, p.entrees.espacement_mm, &p.nom).map_err(ErreurSr)?;
+            let (corrige, _) = crate::gnl_rp::corriger_two_step(&u, pas, &g.modele);
             let chemin = sortie.join(contrat::ulf_gnl(&p.nom));
             std::fs::create_dir_all(chemin.parent().unwrap()).map_err(erreur_e(&chemin))?;
             ecrire_nifti_pas(&chemin, &corrige.mapv(|z| z.norm() as f32), pas)?;
@@ -464,7 +535,13 @@ pub fn executer(
         secondes_two_step = Some(t.elapsed().as_secs_f64());
     }
     let secondes_totales = t0.elapsed().as_secs_f64();
-    ecrire_table(&sortie.join(contrat::ULF_TABLE), &r, secondes_totales)?;
+    ecrire_table(
+        &sortie.join(contrat::ULF_TABLE),
+        &r,
+        options.gnl_volume.as_ref(),
+        &bilans_gnl,
+        secondes_totales,
+    )?;
     journal(format!(
         "ρ {:.6}, σ_HR {:.5}, σ_y {:.5} ; assemblage {:.0} s, PnP-HQS {:.0} s, total {:.0} s",
         r.rapport_hr, r.sigma_hr, r.sigma_y, r.secondes_assemblage, r.secondes_hqs, secondes_totales
