@@ -22,11 +22,11 @@ medoxide-ismrmrd = { path = "../medoxide-ismrmrd" }
 # Fichier de recalage de l'étape 2 (`sr::lire_recalage`) et cas de test (HDF5 écrits par h5py, complexes compris) ;
 # déjà dans le graphe par medoxide-ismrmrd.
 hdf5 = { package = "hdf5-metno", version = "0.15", features = ["static", "complex"] }
+# Chaîne complète (`chaine`) : noms des sorties (`medoxide_core::contrat`), provenance (JSON), volumes NIfTI.
+medoxide-core = { path = "../medoxide-core" }
+nifti = { workspace = true }
 
 [dev-dependencies]
-# Écriture des volumes de l'exemple `ulf_sr` (NIfTI, affine cohérente).
-nifti = { workspace = true }
-medoxide-core = { path = "../medoxide-core" }
 
 [features]
 cuda = ["burn/cuda"]
