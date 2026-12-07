@@ -2586,8 +2586,9 @@ est entre les deux variantes de fmi (1,7e-5 de l'une, 4,3e-5 de l'autre).
 
 Aucune différence de méthode n'apparaît : les écarts aux données concordent à 0,04 %, et les critères 2 à 4 tiennent
 opérateur par opérateur. **Amendement proposé** : seuil du critère 5 = l'écart de fmi à lui-même quand seule la
-précision de R_p change, 4,5e-5, au lieu de la dispersion des ré-exécutions. Rust (1,67e-5) le tient. À décider par
-François.
+précision de R_p change, 4,5e-5, au lieu de la dispersion des ré-exécutions. Rust (1,67e-5) le tient.
+**Décision (François, 2026-12-07, 14:18 UTC) : amendement accepté.** Critère 5 tenu au seuil de 4,5e-5 (Rust à
+1,67e-5 de G0).
 
 **Critère 6, mesure par les patchs du CT (composantes de phase) : non tenu, tenu sur 1 paire sur 5** (calcul
 `1207-121900-medoxide-g1-c6-patchs`, PGX, `scripts/g1_patchs_ct.py`) :
