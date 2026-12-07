@@ -2624,3 +2624,22 @@ Dans medoxide-ulf, la LNCC sert aux termes `b0` de la méthode B et de l'étage 
 `image` de l'étage joint. Le recalage G6 utilise une NCC globale, et la SR l'attache aux k-spaces. Le portage éventuel
 porterait sur les deux termes `b0` (option `--cout lncc|im` de `medx ulf`) ; l'IM dérivable est à écrire en Burn
 (histogramme joint doux, sans dépendance nouvelle).
+
+**Diagnostic de pose du critère 6** (décision du 2026-12-07, 14:19 UTC ; calcul `1207-152025-medoxide-g1-c6-pose`,
+PGX). Les paires T2w reçoivent l'orientation (rotation, miroir) trouvée sur la paire T1w de T0753, avec une recherche
+réduite à ± 10° autour de x. Seule T0753 o1-t2w est de la même séance ; T0824 et T1143 sont des séances voisines.
+
+| paire | RMS phase avant → après (mm) | rapport | corrélation résidu–d avant / après |
+|---|---|---|---|
+| T0753 o1-t2w | 3,318 → 3,847 | 1,159 | −0,44 / −0,57 |
+| T0824 t1-o1-t2w | 3,145 → 3,805 | 1,210 | −0,44 / −0,58 |
+| T1143/T1217 t2wa16 | 7,583 → 7,006 | 0,924 | −0,52 / −0,58 |
+
+Avec la pose imposée, les résultats ne changent presque pas : **l'hypothèse du demi-tour est écartée.** Les T2w restent
+anticorrélées à d, alors que les T1w sont corrélées. Sur les T2w, l'image se comporte donc comme si la GNL y jouait avec
+le signe opposé, ou comme si un autre déplacement, anticorrélé à d, s'y ajoutait. Pistes, non vérifiées :
+- un signe de codage de phase propre à la séquence T2w (`phase_sign`, axes) ;
+- une inversion reg/inv dans ces séances ;
+- un B0 résiduel corrélé à d.
+
+À examiner sur les en-têtes et les tables d'événements de Spinloop, avant toute conclusion sur la GNL des T2w.
