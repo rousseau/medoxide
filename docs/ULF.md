@@ -2486,3 +2486,23 @@ mesure ne voit pas la GNL, dans un sens comme dans l'autre. Hypothèses, non vé
 
 Diagnostics proposés, sans toucher au critère : appliquer une GNL connue à la référence elle-même pour vérifier que la
 mesure la retrouve ; puis essayer les 8 combinaisons de signes sur une paire.
+
+**Critère 5 avec le seuil mesuré : non tenu** (décision du 7/12 ; deux ré-exécutions de G0 avec GNL, calcul
+`1207-103834-fridge-magnet-imaging-g1-c5-g0x2`, RTX, mêmes entrées que `1125-225405`).
+
+| | écart relatif L2, volume α = 1 |
+|---|---|
+| fmi : G0 − exécution 1 / G0 − exécution 2 / exécution 1 − exécution 2 | 1,34e-7 / 1,25e-7 / 1,27e-7 |
+| seuil (3 × le plus grand, règle de G4.4) | 4,0e-7 |
+| Rust (`1205-080659-medoxide-g1-sr`) − G0 / exécution 1 / exécution 2 | 1,673e-5 / 1,674e-5 / 1,673e-5 |
+
+Écarts aux données (α = 1, yz / xy / zx) : Rust 1,5024 / 1,8137 / 1,5367, contre 1,5028 / 1,8143 / 1,5364 pour fmi, soit
+au plus 0,04 %. Avec GNL, fmi est reproductible à 1e-7 près ; l'écart de Rust (1,7e-5) est donc systématique, et non un
+bruit de GPU. Sans GNL, le même portage était à 2,4e-6 de fmi (G5.3) : la GNL ajoute environ 1,6e-5.
+
+Cause probable, à vérifier : les positions vraies que fmi interpole en `float32` (`GnlNative.displace` puis
+`grid_sample`), contre `f64` dans Rust. R_p avec GNL est à 5,7e-6 en direct et 1,45e-5 en adjoint du R_p de fmi
+(critère 3), et les douze itérations PnP-HQS traversent R_p et son adjoint. **Diagnostic proposé** : refaire G0 avec
+les coordonnées de `_grid` et de `GnlNative._interp` en `float64` (correctif local de fmi, comme pour G2.1), puis
+comparer à Rust. Si l'écart tombe sous 4e-7, la cause est établie : amender le critère 5 comme G2.1 et le critère 3.
+Sinon, chercher la différence de méthode.
