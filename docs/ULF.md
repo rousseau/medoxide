@@ -2464,3 +2464,25 @@ CUDA). `medx ulf --stage1 --registration --gnl --gnl-lmin 2 --gnl-xmax 105` a é
 3D `yzx` du 27/11 ont été lues : plan dérivé de `axes`, lecture inversée retournée comme l'écrivain de fmi. Étape 1 :
 3400 à 5150 s par paire sur un GB10 partagé (grille de lecture de 230 points, suréchantillonnée ×2) ; « two-step » en
 0,3 à 0,5 s.
+
+**Critère 6 par plan : non tenu** (calcul `1207-103850-medoxide-g1-c6-blocs`, PGX, `scripts/g1_eval_plans.py` ; images
+du calcul `1205-080606-medoxide-g1-plans3` ; référence : IRM 1,5 T `phantom_MRI04_iso1mm_N4`). Déplacements de blocs,
+x ≤ 105 mm :
+
+| paire (27/11) | blocs avant / après | RMS avant → après (mm) | P95 avant → après (mm) | critère |
+|---|---|---|---|---|
+| T0715 a2-read | 2145 / 2149 | 1,818 → 1,802 | 3,40 → 3,41 | tenu |
+| T0753 o1-t1w | 2113 / 2130 | 1,786 → 1,799 | 3,28 → 3,13 | non tenu |
+| T0753 o1-t2w | 2149 / 2161 | 2,383 → 2,414 | 4,52 → 4,53 | non tenu |
+| T0824 t1-o1-t2w | 2154 / 2195 | 2,331 → 2,336 | 4,34 → 4,38 | non tenu |
+| T1143/T1217 t2wa16 | 618 / 656 | 3,043 → 3,122 | 5,34 → 5,38 | non tenu |
+
+La correction ne change le RMS que de −1 % à +3 %, alors que |d| (l ≥ 2) vaut 1,3 mm en médiane dans la tête : la
+mesure ne voit pas la GNL, dans un sens comme dans l'autre. Hypothèses, non vérifiées :
+1. **Signes des axes.** Le modèle est appliqué avec les signes (1, 1, 1), et la convention des axes des séances Spinloop
+   antérieures au contrat multiplane-1 (axes, `phase_sign`) n'est pas établie (ADR 0035 : `signes`).
+2. **Sensibilité de la mesure.** Les erreurs propres à la mesure (B0 résiduel, contraste IRM 1,5 T contre ULF, pose
+   rigide, voxel de 5 mm selon x) sont peut-être de l'ordre de |d|.
+
+Diagnostics proposés, sans toucher au critère : appliquer une GNL connue à la référence elle-même pour vérifier que la
+mesure la retrouve ; puis essayer les 8 combinaisons de signes sur une paire.
