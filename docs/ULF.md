@@ -2643,3 +2643,36 @@ le signe opposé, ou comme si un autre déplacement, anticorrélé à d, s'y ajo
 - un B0 résiduel corrélé à d.
 
 À examiner sur les en-têtes et les tables d'événements de Spinloop, avant toute conclusion sur la GNL des T2w.
+
+**En-têtes Spinloop des paires du 27/11, en lecture seule** (décision du 2026-12-07, 16:47 UTC). Sources : les
+`raw.h5`, `sequence.seq` ([DEFINITIONS]), `plan.json`, `calibration.toml` et `timing.json` de T0715 (a2-read),
+T0753 (o1-t1w, o1-t2w), T0824 (t1-o1-t2w), T1143 et T1217 (t2wa16).
+
+| | T1w (T0715 a2-read, T0753 o1-t1w) | T2w (T0753 o1-t2w, T0824, T1143/T1217) |
+|---|---|---|
+| `axes`, `PhaseSign`, `phase_sign` | yzx, 1, 1 | yzx, 1, 1 |
+| `read_sign` reg / inv, `ReadPolarity` | 1 / −1, 1 | 1 / −1, 1 |
+| FOV (m), suréchantillonnage de lecture, dwell | 0,23 × 0,46 × 0,23, ×2, 25 µs | identiques |
+| ordre reg/inv | `-pos` = reg, `-neg` = inv (`interleaved_pair` pos/neg pour T0753) | identique |
+| séquence | `spinloop_t1w_a`, `PhaseLobes long`, train de 8, espacement 15,04 ms, TE 15 ms, TR 0,6 s | `spinloop_t2w_a`, `PhaseLobes short`, train de 32, espacement 11,6 ms, TE effectif 104 ms, TR 2,7 s |
+| calibration | même état (`dac_full_scale_mT_per_m`, gains) ; shim et porteuse de la séance | idem (shim à 0,015 mT/m près de la T1w de T0753) |
+
+Aucun signe de codage propre à la T2w n'apparaît dans les métadonnées. Axes, signes de phase et de lecture, champ de
+vue, polarité et ordre reg/inv sont identiques aux T1w. Ce qui diffère, c'est la séquence :
+- lobes de codage de phase courts (« short ») au lieu de longs ;
+- train de 32 échos au lieu de 8, à 11,6 ms d'espacement ;
+- TE effectif de 104 ms.
+
+L'anticorrélation des T2w avec d ne vient donc pas d'une convention d'écriture, ni d'une inversion reg/inv.
+Hypothèses, non vérifiées :
+- des courants de Foucault ou des champs concomitants propres aux lobes de phase courts du long train T2w, qui
+  déplaceraient l'image dans les directions de phase avec une structure spatiale proche de celle de la GNL ;
+- une fidélité de codage de phase différente entre les deux séquences (moments joués), que le rapport de moments de
+  phase de Spinloop (`docs/machine/phase-moment-report.md`) mesure pour la TSE de Magripy, pas encore pour
+  `spinloop_t2w_a`.
+
+**Conséquence pour le contrat multiplane-1 et la séance trois plans.** Pas de champ d'en-tête à ajouter pour le signe :
+il est le même. En revanche, la validation de la GNL ne peut pas mélanger les séquences : à valider séquence par
+séquence (T1w `spinloop_t1w_a` d'abord, où la GNL est vue et corrigée), et la séance trois plans du jalon S1 devrait
+jouer la même séquence dans les trois plans. Pour la T2w, il faudrait mesurer les moments de phase joués et la
+réponse en courant de Foucault des lobes courts avant de conclure.
