@@ -2588,3 +2588,25 @@ Aucune différence de méthode n'apparaît : les écarts aux données concordent
 opérateur par opérateur. **Amendement proposé** : seuil du critère 5 = l'écart de fmi à lui-même quand seule la
 précision de R_p change, 4,5e-5, au lieu de la dispersion des ré-exécutions. Rust (1,67e-5) le tient. À décider par
 François.
+
+**Critère 6, mesure par les patchs du CT (composantes de phase) : non tenu, tenu sur 1 paire sur 5** (calcul
+`1207-121900-medoxide-g1-c6-patchs`, PGX, `scripts/g1_patchs_ct.py`) :
+
+| paire (27/11) | patchs avant / après | RMS phase avant → après (mm) | rapport | corrélation résidu–d avant / après | critère (≤ 0,85) |
+|---|---|---|---|---|---|
+| T0715 a2-read | 1305 / 1294 | 2,146 → 1,710 | 0,797 | +0,61 / +0,32 | tenu |
+| T0753 o1-t1w | 1282 / 1291 | 1,940 → 1,774 | 0,914 | +0,42 / +0,03 | non tenu |
+| T0753 o1-t2w | 928 / 928 | 3,410 → 3,946 | 1,157 | −0,40 / −0,54 | non tenu |
+| T0824 t1-o1-t2w | 967 / 956 | 3,282 → 3,841 | 1,170 | −0,43 / −0,57 | non tenu |
+| T1143/T1217 t2wa16 | 305 / 262 | 6,873 → 5,931 | 0,863 | −0,55 / −0,65 | non tenu |
+
+**Lecture.** Les deux paires T1w se comportent comme on l'attend si la GNL est juste. Avant la correction, le résidu
+suit la prédiction d du modèle (corrélation +0,61 et +0,42). Après, cette corrélation tombe (+0,32 et +0,03), et le
+RMS baisse de 20 % et de 9 %. Les trois paires T2w montrent l'inverse : le résidu est anticorrélé à d (−0,40 à −0,55),
+la correction l'aggrave, et le RMS de départ est grand (3,3 à 6,9 mm).
+
+Hypothèse, non vérifiée : sur les T2w, la pose de 48 orientations tombe sur le demi-tour autour de x. Le README de
+Lucile le signale : le fantôme est presque symétrique par un demi-tour autour de x, le score ne sépare pas 0° de 180°,
+et la rotation doit être donnée. Un demi-tour change le signe des composantes de phase du résidu, ce qui donne une
+anticorrélation. **Diagnostic proposé** : imposer aux paires T2w la pose (orientation, miroir) trouvée sur la paire
+T1w de la même séance, puis remesurer, sans toucher au critère.
