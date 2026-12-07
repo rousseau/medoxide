@@ -2563,3 +2563,28 @@ Mesure (1), `scripts/g1_patchs_ct.py`, par paire :
   composante dans le fantôme, et un résidu de l'ordre de 0,6 mm par composante dans la validation de Lucile.
 - **Rapporté sans seuil.** Nombre de patchs, RMS avant et après, corrélation entre le résidu avant correction et la
   prédiction d du modèle aux mêmes points.
+
+**Diagnostic f64 du critère 5** (décision du 2026-12-07, 11:14 UTC). G0 a été refait sur la PGX avec le R_p de fmi en
+`float64` (`scripts/fmi_rp_f64.py` sur une copie de fmi @ bea9a12 : grille, poids de la GNL, `grid_sample` direct et
+adjoint ; sorties ramenées en `float32`). Mêmes entrées que G0.
+
+| comparaison (volume, α = 1, L2 relatif) | écart |
+|---|---|
+| fmi R_p `f64` − G0 (R_p `f32`) | 4,46e-5 |
+| Rust − fmi R_p `f64` | 4,32e-5 |
+| Rust − G0 | 1,67e-5 |
+| ré-exécutions de G0 entre elles (même arithmétique) | 1,3e-7 |
+
+Écarts aux données de fmi en `f64` : 1,5029 / 1,8144 / 1,5362 (α = 1), à 0,01 % de G0.
+
+**Lecture.** L'écart ne tombe pas sous 4e-7, et il ne s'explique pas par un passage de fmi en `f64` qui rapprocherait
+fmi de Rust. Le seul changement de précision de R_p déplace fmi lui-même de 4,5e-5, soit trois fois plus que l'écart
+de Rust à G0. Le résultat de la SR avec GNL est donc sensible, à quelques 1e-5 près, à l'arrondi de R_p : le PnP-HQS et
+le DRUNet amplifient les écarts au fil des douze itérations. Les ré-exécutions de fmi (1,3e-7) ne mesurent que la
+reproductibilité à arithmétique identique, pas cette sensibilité. Rust, qui garde ses poids d'interpolation en `f32`,
+est entre les deux variantes de fmi (1,7e-5 de l'une, 4,3e-5 de l'autre).
+
+Aucune différence de méthode n'apparaît : les écarts aux données concordent à 0,04 %, et les critères 2 à 4 tiennent
+opérateur par opérateur. **Amendement proposé** : seuil du critère 5 = l'écart de fmi à lui-même quand seule la
+précision de R_p change, 4,5e-5, au lieu de la dispersion des ré-exécutions. Rust (1,67e-5) le tient. À décider par
+François.
