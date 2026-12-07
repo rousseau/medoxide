@@ -2611,3 +2611,16 @@ Lucile le signale : le fantôme est presque symétrique par un demi-tour autour 
 et la rotation doit être donnée. Un demi-tour change le signe des composantes de phase du résidu, ce qui donne une
 anticorrélation. **Diagnostic proposé** : imposer aux paires T2w la pose (orientation, miroir) trouvée sur la paire
 T1w de la même séance, puis remesurer, sans toucher au critère.
+
+## Information mutuelle pour le B0 de l'étape 1 (E83, 2026-12-07)
+
+Demande de François du 2026-12-07 : remplacer la LNCC par l'information mutuelle (IM) dans la fonction de coût, et
+vérifier si c'est plus robuste. Robin a fait des essais : IM locale dans les seuls termes B0, carnets
+`jungle/robin/RoRecon/5_*_MI*` de fmi. Décision de François (14:19 UTC) : la robustesse est mesurée d'abord en Python,
+dans fmi ; on ne porte en Rust que si le verdict est positif. Protocole et verdict écrits avant les calculs : fmi,
+branche `im/robustesse`, `jungle/francois/im_robustesse/README.md`.
+
+Dans medoxide-ulf, la LNCC sert aux termes `b0` de la méthode B et de l'étage joint (`pertes.rs`), et à l'ancrage
+`image` de l'étage joint. Le recalage G6 utilise une NCC globale, et la SR l'attache aux k-spaces. Le portage éventuel
+porterait sur les deux termes `b0` (option `--cout lncc|im` de `medx ulf`) ; l'IM dérivable est à écrire en Burn
+(histogramme joint doux, sans dépendance nouvelle).
