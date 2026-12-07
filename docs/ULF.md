@@ -2008,3 +2008,235 @@ pools de CubeCL gardent ce que l'étape 1 a alloué. Contournement : deux appels
 `--stage1 <sortie>/etape1` dans un nouveau processus (C : calculs `1203-173317-medoxide-s11-c` puis
 `1203-175159-medoxide-s11-c2`). Sur la PGX (128 Go) et sur Metal, la question ne se pose pas. Suite possible :
 `medx ulf` qui lance l'étape 1 dans un processus fils.
+
+
+## Tour de Spinloop et G1 (GNL) : conception et critères (2026-12-03)
+
+Demande de François (projet Spinloop, 3 déc.) : reconstruire de bout en bout un tour de référence joué par Spinloop
+(S31, 3 déc., fantôme : trois orientations, une paire T1w A et une paire TSEv4 Leiden dans chacune, 12 volumes sur 12),
+avec la GNL de l'équipe. Deux écarts à ce que la chaîne savait faire, et la GNL.
+
+**1. Les orientations de Spinloop.** La chaîne ne connaissait que les plans de fmi (`yz`, `xy`, `zx` : lectures selon
+y, x et z). Le tour de Spinloop ne lit jamais selon x : o1 = `yz`, o2 = `zx`, o3 = `yx` (lecture y, phase 1 x, phase 2 z).
+La permutation des axes ([`recalage::permutation_plan`]) et l'axe replié ([`sr::axe_repli`]) ne sont plus une table :
+ils se déduisent des lettres du plan ([`sr::axes_du_plan`] : lecture, phase 1, puis l'axe restant ; la référence est
+rangée (y, z, x) comme le plan yz, et l'axe replié est celui qui code x en phase). Les trois plans de fmi redonnent
+exactement l'ancienne table (test `plans_de_spinloop`), donc rien ne change pour eux. Les six permutations sont
+acceptées ; `yz` reste la référence obligatoire. Pour `yx`, x est la phase 1 (axe natif 1, replié), le plan est carré
+(115 × 115 × 45) comme l'exige `iso2mm`.
+
+**2. G1 : la GNL appliquée au volume super-résolu** (module [`gnl`], options `--gnl…` de `ulf_sr`). La conception de
+G2 prévoyait d'insérer la GNL dans le calcul des coordonnées sources de R_p. Plus simple et équivalent au rééchantillonnage
+près : le déplacement d(r) vient des seules bobines, il est le même pour les trois plans (lus ou codés en phase) et ne
+change pas avec la polarité (Baldwin 2007 ; Quillien, fmi). Les plans étant recalés sur le plan yz, lui-même déformé, la
+SR rend l'objet vu à travers d : on le ramène sur la grille vraie par rappel, V(r) = V_d(r + d(r)) · det(I + ∇d(r)),
+comme `correct_pair.py` de fmi sans son terme B0 (déjà traité par A_{p,a}). Convention : celle de `spinloop_calib.gnl`
+(ADR 0035 de Spinloop : harmoniques solides réelles sans phase de Condon-Shortley, signes par axe), modèle désigné par
+son empreinte (`--gnl-sha256`), jamais versionné. Repère de la référence : axes (y, z, x) de la machine, 1 mm, indice
+N/2 au centre du champ de vue (`--gnl-centre`, l'isocentre par défaut), indice croissant avec la coordonnée de la
+machine (convention de l'export de Spinloop, `spinloop_recon.ulf_pairs` : phases tournées pour que l'indice croisse
+avec k). Au-delà de `--gnl-limite-x` le long du tunnel (valeur de la machine, privée), d est gelé à sa valeur à la limite.
+`--gnl-sans-lineaire` retire les termes l = 1 : ils sont relatifs aux échelles des gradients des données de l'ajustement
+(TSEv2), alors que l'état calibré de Spinloop porte ses propres échelles (M11) ; la lecture, elle, est en plus recalée
+par κ.
+
+Ce qui n'est pas vérifié : que l'indice de la référence croisse bien avec chaque coordonnée de la machine pour des
+fichiers de Spinloop (un signe faux sur un axe appliquerait d au point symétrique). Sur le fantôme centré de S31, d reste
+sous le millimètre (moins de 1 mm à moins de 80 mm de l'isocentre selon le modèle) : la correction y est petite, et
+cette donnée ne peut pas trancher le signe ; un placement décentré le pourrait.
+
+**Critères (écrits avant le code).**
+
+1. Parité de d(r) avec `spinloop_calib.gnl` : coefficients synthétiques et d(r) attendus versionnés dans les deux dépôts
+   (`tests/donnees/gnl_parite.json`, `python/spinloop-calib/tests/data/gnl_parity.json` de Spinloop), deux jeux de signes,
+   26 points : ≤ 1e-9 mm.
+2. Correction d'un volume : un modèle nul rend le volume ; un modèle d'échelle pure (l = 1) donne la dilatation attendue,
+   jacobien compris (≤ 1e-5 relatif) ; au-delà de la limite, le déplacement est gelé.
+3. Plans : les permutations et axes repliés de fmi inchangés ; `yx` → permutation [0, 2, 1], axe replié 1.
+4. Le modèle est refusé s'il n'a pas l'empreinte demandée, avant tout calcul.
+5. Tour S31 sur la RTX (`scripts/ulf_tour.sh`, lancé par `spinloop_recon.tour run`), rapporté sans seuil : écart aux
+   données par plan, recalage (NCC, κ), bilan de la GNL (|d| max et rms dans l'objet, det min).
+
+**Résultats des critères 1 à 4 (2026-12-03)** : `tests/gnl.rs`, 6 tests verts (Linux x86_64, CPU) ; parité au 1e-9 mm
+sur les 52 valeurs (26 points × 2 jeux de signes) ; dilatation à 1e-5 près, det = 1 + a à 1e-9.
+
+## M1 : profil de bruit en miroir pour inv, conception (validée le 2026-12-03)
+
+fmi a changé l'estimation du profil de bruit le long de la lecture (commit `ae6d2e7`, branche
+`fix/noise-profile-mirror`, pas encore dans `main` de fmi). Le portage suit fmi @ 904827d, qui précède ce changement.
+
+**Pourquoi.** inv est acquise avec la lecture inversée. Le profil du filtre du récepteur y est donc le miroir de celui
+de reg (x ↔ N−1−x). fmi le mesure ainsi :
+
+- corrélation des profils propres de reg et de inv : 0,99 – 1,00 après miroir, contre 0,71 – 0,91 au même indice ;
+- mesure faite en yz et zx, sur les deux sujets.
+
+L'ancienne estimation regroupait reg[x] et inv[x], et appliquait aux deux acquisitions ce profil symétrisé, faux pour
+chacune.
+
+**Référence.** fmi @ 904827d, plus les seules parties de `ae6d2e7` qui touchent la chaîne : `utils_denoise.py` et
+`super_resolution/mo_sr1mm.py`. Le correctif s'applique sans conflit sur 904827d (vérifié). Les cas de test sont
+produits par `cas_sr.sh`, avec une option qui applique le correctif à l'extraction de fmi.
+
+### Ce qui change dans medoxide-ulf
+
+Inventaire, fait sur 904827d plus le correctif :
+
+1. **`bruit::profil_bruit`** : regroupe reg[x] et inv[N−1−x]. L'image et le fond de inv sont retournés le long de la
+   lecture. Le profil est rendu dans l'orientation de reg.
+2. **`ModeleBruit::profil_de(acq)`** : `reg` (tel quel), `inv` (retourné) ou `paire` (moyenne quadratique des deux :
+   √((p² + p̃²)/2), où p̃ est le profil retourné).
+3. **σ dans l'objet** (`sigma_objet`, donc w_p et σ_y) : calculé avec le profil `paire`, comme `estimate_sigma` de fmi.
+   Il change, parce que le masque de l'objet n'est pas symétrique le long de la lecture.
+4. **Profil appliqué aux sensibilités** : un profil par acquisition. Celui de inv est retourné sur la grille BR (115
+   positions), puis interpolé sur la grille 1 mm, comme `Plane.readout_profiles` de fmi. Concerne :
+   - la SR (`MultiPlan.profil` devient une paire) ;
+   - le recalage fin et la déformation, qui reprennent ces sensibilités.
+5. **Code inchangé, valeurs changées**, puisque le profil estimé change :
+   - ρ (`rapport_sigma_hr` : fmi tire le bruit de reg) ;
+   - normes du bruit (écart aux données, `n2` du recalage) : elles ne dépendent que de la somme de p², que le miroir
+     conserve.
+6. **Non touchés** :
+   - l'étape 1, qui ne lit pas le modèle de bruit ;
+   - les simulations de fmi (`--simulate-from`, `utils_sim`…), qui ne sont pas portées.
+
+### Critères (écrits avant le code)
+
+Règle de G6 : max(seuil fixe, 2 × dispersion de fmi entre CPU et CUDA).
+
+1. **Modèle de bruit**, deux sujets, trois plans, contre fmi corrigé :
+   - profil ≤ 1e-6 ;
+   - σ_p, w_p et σ_y ≤ 1e-6 ;
+   - ρ comme au critère 1 de G5.
+2. **Sensibilités** :
+   - initiales, avec les profils reg et inv : ≤ 1e-5 (G3.0) ;
+   - mises à jour : ≤ 1e-4 (G3.1 amendé) ;
+   - état de départ des cas de G4 : ≤ 1e-5 (critère 2 de G5).
+3. **Recalage fin et déformation** : perte au départ ≤ 1e-5 et gradient au départ ≤ 1e-4, comme G6.3 et G6.4 amendés,
+   sur des cas refaits avec fmi corrigé.
+4. **Synthétique**, tests sans données :
+   - un profil asymétrique tiré pour reg et retourné pour inv est retrouvé (corrélation > 0,99, comme le contrôle
+     synthétique de `check_noise_profile.py` de fmi) ;
+   - `profil_de` contre une version naïve ;
+   - un profil symétrique donne le même résultat qu'avant le changement.
+5. **Chaîne**, rapportée sans seuil. `ulf_sr` (étape 1 de G5.3, recalage de fmi) est comparé :
+   - à la même chaîne sans le miroir (G5.3) : effet du changement sur le volume et sur les écarts aux données par plan ;
+   - à `p1_etape2.py` de fmi corrigé, nourri par la même étape 1 : critère de G4.4 amendé, si une exécution de fmi
+     par sujet sur la RTX (≈ 1 h) est retenue.
+6. **Plates-formes** : tests verts sur la CI (Linux x86_64, macOS) ; critères 1 à 3 sur la RTX (CUDA) et sur Metal.
+
+### Décisions (validées par François le 2026-12-03)
+
+- **Option ou remplacement.** Retenu : le miroir remplace l'ancienne estimation, sans option, comme dans fmi.
+  Alternative écartée : une option `--profil-commun` pour retrouver les sorties d'avant ; G5.3 et G6.5 resteraient alors
+  reproductibles sans revenir à un ancien commit.
+- **Référence de la chaîne (critère 5).** Retenu : fmi corrigé est exécuté sur la RTX (≈ 1 h par sujet), en plus de
+  l'effet du miroir (Rust contre Rust).
+- **Moment de la fusion.** S1.1 (`ulf/medx-ulf`, en cours dans une autre session) touche `sr.rs` et `ulf_sr`. M1 sera
+  rebasé sur S1.1 si S1.1 est fusionné avant.
+
+## M1 : résultats (2026-12-03 au 2026-12-06)
+
+Calculs sur la RTX : `1203-135014-medoxide-m1` (`scripts/m1.sh`, critères 1, 2, 3 et 5) et
+`1204-220711-medoxide-m1-sensibilite` (`scripts/sensibilite_m1.sh`, sensibilité de la chaîne de fmi corrigé).
+Branche `ulf/profil-miroir`. Dans les cas de fmi corrigé, le profil de inv s'écarte de 12 à 24 % de celui de reg et
+vaut celui de reg retourné à 1 % près : le miroir est bien exercé.
+
+**Critère 1 tenu** (G5.1, CPU, `f64` ; identique sur la RTX et sur le Mac) : profil ≤ 3,0e-8 ; σ_p, w_p et σ_y
+≤ 2,3e-15 ; ρ 1,000612 / 1,000610 contre la moyenne de fmi 1,000609 / 1,000607, soit 1,26 et 1,02 erreur-type (seuil
+3). Avant le miroir, ρ valait 1,000631 / 1,000850.
+
+**Critère 2 tenu** (G5.2 et G3), CUDA et Metal :
+
+| | sub000 (CUDA / Metal) | subB (CUDA / Metal) | seuil |
+|---|---|---|---|
+| profils de lecture reg et inv | ≤ 2,7e-8 / ≤ 2,7e-8 | ≤ 2,6e-8 / ≤ 2,6e-8 | 1e-5 |
+| sensibilités initiales | ≤ 1,5e-6 / ≤ 1,5e-6 | ≤ 2,0e-6 / ≤ 2,0e-6 | 1e-5 |
+| R_p direct | ≤ 2,1e-5 / ≤ 2,1e-5 | ≤ 2,3e-5 / ≤ 2,3e-5 | 5e-5 |
+| initialisation (G5.2 / G3) | 7,3e-7 / 7,6e-7 | 7,5e-7 / 7,8e-7 | 1e-5 |
+| sensibilités mises à jour (G3) | ≤ 2,2e-5 / ≤ 2,4e-5 | ≤ 2,1e-5 / ≤ 1,3e-5 | 1e-4 |
+| gains globaux (G3) | ≤ 2,2e-8 / 8,1e-8 | ≤ 2,2e-8 / 6,8e-8 | 1e-5 (absolu) |
+
+σ_HR : 0,062762 contre 0,062758 pour fmi (sub000), 0,087497 contre 0,087493 (subB). Les écarts des opérateurs sont
+ceux d'avant le miroir (G3.1 amendé : 1,5 à 2,5e-5).
+
+**Critère 3 tenu sur CUDA** (recalage fin, cas refaits avec fmi corrigé, seuils fixes) : 6 mesures sur 6 par sujet ;
+perte au départ ≤ 5,4e-7 (seuil 1e-5), gradient au départ ≤ 6,7e-5 (seuil 1e-4), déplacement induit ≤ 7,2e-5 mm.
+La déformation (G6.4) n'est pas refaite ici : fmi ne l'optimise pas sur CUDA dans les 11 Go de la RTX. Elle l'est
+le 2026-12-06, avec un point de contrôle (section suivante).
+
+**Critère 4 tenu** (`tests/bruit.rs`, sans données) : profil asymétrique retrouvé (corrélation > 0,99), `profil_de`
+contre une version naïve, profil symétrique identique à l'ancien estimateur.
+
+**Critère 5.** Effet du miroir (Rust contre Rust de G5.3, même étape 1 et même recalage), sans seuil :
+
+| | sub000 | subB |
+|---|---|---|
+| volume, écart relatif L2 (α = 1 / 0,5) | 2,18e-2 / 2,19e-2 | 4,40e-2 / 4,40e-2 |
+| σ des plans yz / xy / zx | +1,1 / −0,3 / +0,5 % | +0,1 / −8,4 / +0,2 % |
+| poids w_p xy / zx | +1,4 / +0,6 % | +9,2 / −0,1 % |
+| écart aux données yz / xy / zx (α = 0,5) | +2,5 / +5,6 / +3,2 % | +4,0 / +9,5 / −0,5 % |
+| gains globaux yz / xy / zx | −1,8 / +2,6 / −0,7 % | −3,6 / +8,8 / −4,6 % |
+
+Sur subB, les gains finaux des plans passent de 1,025 / 0,923 / 1,057 à 0,988 / 1,004 / 1,008 : le miroir réduit
+l'écart entre plans que le gain global compensait.
+
+Rust contre fmi corrigé, nourri par la même étape 1 (CUDA) :
+
+| | sub000 | subB |
+|---|---|---|
+| volume, α = 0,5 (α = 1) | 2,61e-6 (2,13e-6) | 3,23e-6 (3,01e-6) |
+| seuil de G4.4 d'avant le miroir | 4,44e-6 | 2,69e-6, non tenu |
+| sensibilité de fmi corrigé (coordonnées de R_p en `float64`), α = 0,5 | 1,46e-6 | 1,00e-6 |
+| rapport Rust / sensibilité (avant le miroir) | 1,79 (1,61) | 3,23 (2,66) |
+| écarts aux données yz / xy / zx | +0,07 / +0,04 / +0,00 % | +0,11 / +0,04 / +0,02 % |
+
+Gains des plans identiques à fmi au 3ᵉ chiffre à chaque itération. Le seuil de G4.4 (3 fois la sensibilité) n'est pas
+tenu sur subB, ni avec la sensibilité d'avant le miroir (2,69e-6), ni avec celle de la chaîne corrigée (3,00e-6). Les
+opérateurs restent aussi proches de fmi qu'avant (critère 2) : la chaîne corrigée, où le plan xy de subB pèse 9 % de
+plus, amplifie l'écart des opérateurs de 10 à 20 % de plus, et la sensibilité en `float64` ne représente que l'écart
+de R_p, pas celui des sensibilités mises à jour.
+
+**Amendement (décidé par François le 2026-12-05)** : pour le critère 5 de M1, seuil du volume (α = 0,5) porté à
+4 fois la sensibilité de la chaîne de fmi corrigé, soit 5,8e-6 (sub000) et 4,0e-6 (subB) ; écarts aux données à
+± 0,5 % inchangés. **Critère 5 tenu** avec ce seuil sur les deux sujets.
+
+Durées (RTX, CUDA) : `ulf_sr --etape1` 2228 s (sub000) et 2244 s (subB), comme avant le miroir ; fmi corrigé 15 min
+par sujet.
+
+**Critère 3 tenu sur Metal** (cas de fmi corrigé refaits sur CUDA, calcul `1206-160016-medoxide-m1-cas-fin` ; Rust
+`cas_recalage_fin --dispositif wgpu`) : 6 mesures sur 6 par sujet ; perte au départ ≤ 5,4e-7, gradient au départ
+≤ 6,7e-5, déplacement induit ≤ 8,1e-5 mm. 201 à 217 s par plan (fmi sur CUDA : 107 à 116 s).
+
+**Critère 6** : critères 1 à 3 tenus sur la RTX (CUDA) et sur le Mac (Metal) ; CI à l'ouverture de la PR.
+
+## G6.4 refait avec le profil en miroir (2026-12-06)
+
+Script `scripts/g64_miroir.sh` (subB seulement : sub000 n'a pas de déformation dans sa référence), sur la RTX, contre fmi
+@ 904827d corrigé du miroir.
+
+**Mémoire.** `mo_register_warp` ne tenait pas dans les 11 Go de la RTX, même par blocs d'une ligne de lecture : le pic
+vient du déplacement de lecture (`readout_displacement`, 18 monômes sur toute la grille native 230 × 230 × 320), dont
+l'autodiff garde chaque intermédiaire (66 Mo). `cas_recalage_fin.py` le fait passer, avec `MEDOXIDE_ULF_FMI_RECALCUL=1`,
+par un point de contrôle (`torch.utils.checkpoint`) : les intermédiaires sont recalculés à la rétropropagation par les
+mêmes opérations, fmi n'est pas modifié. fmi optimise alors la déformation sur CUDA en 400 à 490 s par plan (blocs de
+4 lignes). C'est la première fois que les deux exécutions de G6.4 tournent sur la même machine.
+
+**Critère tenu, 9 mesures sur 9** (calcul `1206-224357-medoxide-g64-miroir-a`, Rust contre fmi corrigé, CUDA, seuils
+fixes) :
+
+| Mesure (Rust − fmi) | yz | xy | zx | seuil |
+|---|---|---|---|---|
+| perte au départ (relatif) | 5,1e-7 | 5,5e-9 | 6,2e-8 | 1e-5 |
+| gradient au départ (L2 relatif) | 4,6e-6 | 4,9e-5 | 6,9e-5 | 1e-4 |
+| gradient de Rust, décalage 1e-5 voxel (rapporté) | 1,8e-5 | 9,1e-5 | 2,0e-4 | |
+| déplacement induit (mm, max) | 3,7e-4 | 2,3e-4 | 1,4e-4 | 0,01 |
+
+Rotation, translation et échelle de lecture (rapportées) : ≤ 8,3e-6°, 6,7e-6 mm, 1,4e-7. Les déplacements induits sont
+cinq à quinze fois plus petits qu'avant le miroir (2,1e-3 mm au plus), où la sortie de comparaison était celle de la
+PGX (blocs de 16 lignes, autre GPU). Durées : Rust 140 à 143 s par plan, fmi 399 à 488 s.
+
+**Cas repris** (calcul `1206-213319-medoxide-g64-miroir`) : la perte et le gradient au départ de fmi corrigé, sur CUDA,
+avec la dispersion CUDA / CPU, sont tenus (6 sur 6 : perte ≤ 5,3e-7, gradient ≤ 6,8e-5). Les sorties de la PGX
+d'avant le miroir s'écartent des transformations finales de Rust de 0,23 mm (yz), 0,49 mm (xy) et 0,15 mm (zx) au
+plus. C'est l'effet du miroir sur la déformation, rapporté sans seuil.

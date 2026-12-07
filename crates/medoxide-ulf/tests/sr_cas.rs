@@ -238,6 +238,17 @@ fn recalage(g: &hdf5::Group) -> Recalage {
     }
 }
 
+/// Profils de lecture (reg, inv) de la référence ; cas d'avant le miroir (M1) : un seul profil, commun aux deux.
+fn profils_ref(g: &hdf5::Group) -> [Vec<f64>; 2] {
+    let reg = vecteur(g, "profil_lecture");
+    let inv = if g.link_exists("profil_lecture_inv") {
+        vecteur(g, "profil_lecture_inv")
+    } else {
+        reg.clone()
+    };
+    [reg, inv]
+}
+
 fn vecteur(g: &hdf5::Group, nom: &str) -> Vec<f64> {
     g.dataset(nom)
         .unwrap()
@@ -257,7 +268,7 @@ fn g3_comme_fmi_sur_les_cas_de_p1() {
     use medoxide_ulf::initialisation::{support, vers_reference, zero_remplissage};
     use medoxide_ulf::poids::{poids_zone, PonderationK};
     use medoxide_ulf::sensibilites::{
-        appliquer_profil, gains_globaux, mettre_a_jour, profil_lecture, sensibilites_initiales,
+        appliquer_profil, gains_globaux, mettre_a_jour, profils_lecture, sensibilites_initiales,
     };
 
     let Ok(dossier) = std::env::var("MEDOXIDE_ULF_SR_CAS") else {
@@ -310,12 +321,14 @@ fn g3_comme_fmi_sur_les_cas_de_p1() {
             let repli = (axe >= 0).then_some((axe as usize, ext));
             let temps = vecteur(&g, "temps");
             // G3.0
-            let profil = profil_lecture(&vecteur(&g, "profil_bruit"), 230);
-            let p_ref = vecteur(&g, "profil_lecture");
-            let e = (profil.iter().zip(&p_ref).map(|(a, b)| (a - b).powi(2)).sum::<f64>()
-                / p_ref.iter().map(|b| b * b).sum::<f64>())
-            .sqrt();
-            verifier(format!("{plan} profil de lecture"), e, SEUIL);
+            let profil = profils_lecture(&vecteur(&g, "profil_bruit"), 230);
+            let p_ref = profils_ref(&g);
+            for (a, (p, r)) in ["reg", "inv"].iter().zip(profil.iter().zip(&p_ref)) {
+                let e = (p.iter().zip(r).map(|(a, b)| (a - b).powi(2)).sum::<f64>()
+                    / r.iter().map(|b| b * b).sum::<f64>())
+                .sqrt();
+                verifier(format!("{plan} profil de lecture {a}"), e, SEUIL);
+            }
             let vers_cpu64 = |a: Array3<Complex32>| {
                 let d = a.dim();
                 let v = |f: fn(&Complex32) -> f32| {
@@ -619,7 +632,7 @@ fn plans_initiaux(f: &hdf5::File, device: &Device) -> Vec<medoxide_ulf::multipla
                     complexe(&cplx(&g, "k_reg"), device),
                     complexe(&cplx(&g, "k_inv"), device),
                 ],
-                profil: Some(vecteur(&g, "profil_lecture")),
+                profil: Some(profils_ref(&g)),
             }
         })
         .collect()

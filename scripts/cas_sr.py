@@ -15,7 +15,8 @@ Contenu :
   `n_iter`, `n_cg`, `phase_mm` ;
 - `plans/<p>/` (p = yz, xy, zx) : entrées `k_reg`, `k_inv` (fenêtrés, comme `ctx.k_reg`), `temps` (115), `acq`
   (masque × fenêtre, BR), `b0_br`, `b0_hr` (interpolé à 1 mm), `u_br` (|u| de l'étape 1), `profil_bruit`
-  (`nm.profile`), `profil_lecture` (230, normalisé), attributs `sigma`, `poids` (w_p), `axe_repli` (−1 : aucun) ;
+  (`nm.profile`), `profil_lecture` (230, normalisé ; avec le miroir de inv, M1 : profil de reg, et
+  `profil_lecture_inv` celui de inv), attributs `sigma`, `poids` (w_p), `axe_repli` (−1 : aucun) ;
   recalage `m` (3 × 3), `t` (3), `warp` (coefficients, absent sans déformation) ; poids de zone `w_zone` (BR) ;
   sensibilités initiales `e_reg`, `e_inv` (230³) ; vecteurs de test : `r_direct` = R_p(`u_test`),
   `r_adjoint` = R_pᵀ(`v_test`), `a_direct_reg|inv` = A_{p,a}(`r_direct`), `a_adjoint` = A_pᴴ(`y_test_reg`,
@@ -56,6 +57,12 @@ EXT, PLANCHER = 320, 0.1
 def np32(x):
     x = x.detach().cpu()
     return (x.to(torch.complex64) if x.is_complex() else x.float()).numpy()
+
+
+def profils_lecture(pl):
+    """Profils de lecture (reg, inv) d'un plan : fmi @ 904827d n'en a qu'un, commun aux deux ; avec le correctif du
+    miroir de inv (M1, fmi `ae6d2e7`), un par acquisition (`readout_profiles`)."""
+    return getattr(pl, "readout_profiles", None) or (pl.readout_profile, pl.readout_profile)
 
 
 def installer_etape1(p1):
@@ -133,8 +140,10 @@ def main():
                             "axe_repli": -1 if r.fold_axis is None else r.fold_axis})
             entrees = {"k_reg": pl.y[0], "k_inv": pl.y[1], "temps": pl.ctx.time_array[:, 0, 0], "acq": pl.acq,
                        "b0_br": pl.b0_lr, "b0_hr": upsample_to_1mm(pl.b0_lr), "u_br": pl.u_lr.abs(),
-                       "profil_bruit": pl.nm.profile, "profil_lecture": pl.readout_profile.flatten(),
+                       "profil_bruit": pl.nm.profile, "profil_lecture": profils_lecture(pl)[0].flatten(),
                        "m": r.m, "t": r.t, "w_zone": pl.weight_map, "e_reg": pl.op.e[0], "e_inv": pl.op.e[1]}
+            if hasattr(pl, "readout_profiles"):  # fmi avec le miroir de inv (M1) : un profil par acquisition
+                entrees["profil_lecture_inv"] = pl.readout_profiles[1].flatten()
             if "warp" in reg[pl.name]:
                 entrees["warp"] = torch.tensor(reg[pl.name]["warp"])
             for nom, v in entrees.items():
