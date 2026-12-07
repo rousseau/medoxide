@@ -2506,3 +2506,39 @@ Cause probable, à vérifier : les positions vraies que fmi interpole en `float3
 les coordonnées de `_grid` et de `GnlNative._interp` en `float64` (correctif local de fmi, comme pour G2.1), puis
 comparer à Rust. Si l'écart tombe sous 4e-7, la cause est établie : amender le critère 5 comme G2.1 et le critère 3.
 Sinon, chercher la différence de méthode.
+
+**Diagnostics du critère 6** (décision du 2026-12-07, 10:19 UTC ; calcul `1207-112005-medoxide-g1-c6-diag`, PGX,
+`scripts/g1_diag_c6.py`, paire T0715 a2-read) :
+
+(a) **Sensibilité de la mesure.** Dans le fantôme posé (x ≤ 105 mm), la GNL (l ≥ 2) vaut |d| = 0,93 mm en RMS,
+1,78 mm au P95 et 2,97 mm au plus. On applique cette GNL connue à la référence posée.
+
+| comparaison | blocs | RMS (mm) | P95 (mm) | max (mm) |
+|---|---|---|---|---|
+| référence contre elle-même | 2613 | 0,000 | 0,000 | 0,000 |
+| référence déformée contre référence | 2609 | 0,567 | 1,117 | 2,296 |
+| référence déformée, mesure complète (pose comprise) | 2609 | 0,566 | 1,137 | 2,179 |
+
+La mesure voit la GNL (les blocs de 24 mm en lissent une partie : 0,57 mm pour 0,93 mm en RMS), et la pose rigide ne
+l'absorbe pas. Mais sur les images du 27/11, le RMS sans correction vaut déjà 1,82 mm. Si les deux sources d'erreur
+sont indépendantes, il reste √(1,82² − 0,57²) ≈ 1,73 mm qui ne viennent pas de la GNL. Corriger la GNL au mieux ne
+ferait donc baisser le RMS que d'environ 5 %, au niveau des écarts entre paires et entre images (−1 % à +3 % mesurés).
+
+(b) **Signes des axes** (« two-step » de |u|, l ≥ 2) :
+
+| signes (x, y, z) | sans GNL | +++ | ++− | +−+ | +−− | −++ | −+− | −−+ | −−− |
+|---|---|---|---|---|---|---|---|---|---|
+| RMS (mm) | 1,818 | 1,804 | 1,826 | 1,807 | 1,824 | 1,783 | 1,841 | 1,775 | 1,792 |
+| P95 (mm) | 3,40 | 3,43 | 3,41 | 3,34 | 3,42 | 3,23 | 3,42 | 3,29 | 3,26 |
+
+Les huit combinaisons restent à ±2 % les unes des autres : la mesure ne sépare pas les signes. Les plus bas sont −−+
+et −++ (x négatif), un indice sans plus.
+
+**Lecture.** Le critère 6 n'est pas tenu parce que, sur ces images, la mesure par blocs est dominée par d'autres
+erreurs, d'environ 1,7 mm : B0 résiduel le long de la lecture, contraste IRM 1,5 T contre ULF, voxel de 5 mm selon x.
+Il ne l'est pas parce que la GNL serait mal appliquée. Les données du 27/11 ne permettent pas de trancher, ni sur la
+GNL, ni sur les signes. Voies possibles :
+- les composantes de phase seules (sans le B0 de lecture), comme l'ajustement de Lucile ;
+- les patchs du CT de `gnlcal.features` ;
+- la séance dédiée trois plans du jalon S1, où la SR réduit le B0 résiduel.
+Ces voies sont à décider.
