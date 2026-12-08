@@ -2747,3 +2747,23 @@ calculé dans la même boucle par paquets que l'adjoint (formule et signe vérif
 6. **Durée** : J1 (hors SR) ≤ 30 min sur la RTX libre.
 
 J1 est retenu si 1 à 5 tiennent. Sinon la chaîne J0 reste, et cette section dit pourquoi.
+
+### J1.1 et J1.2 : résultats (2026-12-08)
+
+**J1.1, critère 1 tenu.** `OperateurSr` accepte un champ par acquisition (`avec_b0_par_acquisition`) et rend
+∂L/∂b0_a (`gradient_b0`) par un adjoint pondéré par le temps, comme `OperateurCpr::gradient_direct` de l'étape 1. Contre
+les différences finies centrées en `f64` (champs reg et inv différents, sensibilités, paquets incomplets) : écart relatif
+≤ 1e-4 (`tests/operateur_sr.rs`). Toute la suite de `medoxide-ulf` reste verte.
+
+**J1.2, critère 2 tenu** (module `contrastes`, `tests/contrastes.rs`) :
+- ∂IM/∂b contre les différences finies en `f64` : 7,1e-7 au pire (12 voxels) ;
+- gradient de la perte du recalage, en `f32`, en un point hors des nœuds : écart relatif 6,0e-4 (angles), 7,0e-5
+  (translation), 5,0e-4 (échelles) ;
+- fantôme synthétique à deux contrastes (ordre des intensités changé), perturbation de 5°/3°/2°, (5, −3, 2) mm et
+  échelles (1,03 ; 0,98 ; 1) : déplacement RMS 0,16 mm dans l'objet, angles à 0,04° près, échelles à 0,5 % près
+  (1,025 ; 0,976 ; 0,996).
+
+**Écart à la conception.** L'IM est calculée sur toute la grille de la référence, fond compris. Restreinte à la tête de
+la référence (masque de G6.1), elle était biaisée : son maximum était un mobile rétréci de 2 à 4 % (IM au vrai 1,531 contre
+1,541 au point trouvé, sans flou), et le recalage s'arrêtait à 0,90 mm RMS. Le bord flou de la tête de la référence
+s'appariait alors au fond du mobile. Le critère sur S33b réel reste à mesurer (J1.3 et suivants, sur la RTX).

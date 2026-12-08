@@ -226,12 +226,12 @@ impl Volume {
 
 /// Lecture sur l'hôte dans le type du tenseur, convertie en `f64` sur l'hôte (la conversion en `f64` sur le dispositif
 /// est lente sur Metal).
-fn vecteur(t: Tensor<1>) -> Vec<f64> {
+pub(crate) fn vecteur(t: Tensor<1>) -> Vec<f64> {
     t.into_data().iter::<f64>().collect()
 }
 
 /// Sommes de plusieurs tenseurs, lues en une fois.
-fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
+pub(crate) fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
     let f64_possible = t.first().is_some_and(|x| somme_f64_possible(&x.device()));
     vecteur(Tensor::cat(
         t.into_iter()
@@ -361,7 +361,12 @@ impl Grille {
 /// Positions (indices de `dims_in`) des points de la grille de référence dans le volume natif : x_natif = M⁻¹ (x_ref − t),
 /// indice x_natif / pas + n/2 (`mo_operators._grid` puis `grid_sample` avec `align_corners=True`). Rend aussi
 /// d = x_ref − t, qui sert au gradient par rapport à M⁻¹.
-fn positions(g: &Grille, mi: &[[f64; 3]; 3], t: &[f64], dims_in: [usize; 3]) -> ([Tensor<1>; 3], [Tensor<1>; 3]) {
+pub(crate) fn positions(
+    g: &Grille,
+    mi: &[[f64; 3]; 3],
+    t: &[f64],
+    dims_in: [usize; 3],
+) -> ([Tensor<1>; 3], [Tensor<1>; 3]) {
     let d: [Tensor<1>; 3] = std::array::from_fn(|k| g.colonnes[k].clone().sub_scalar(t[k] as f32));
     let p = std::array::from_fn(|j| {
         let x = d[0].clone() * (mi[j][0] / PAS) as f32
@@ -414,7 +419,7 @@ pub fn ncc(a: &Tensor<1>, b: &Tensor<1>, masque: &Tensor<1>) -> f64 {
 
 /// Gradient de la perte par rapport à M⁻¹ (3 × 3) et à t, depuis dL/dw aux points de la grille : dL/dx = dL/dw ∂w/∂p / pas,
 /// dL/dM⁻¹ = Σ dL/dx dᵀ, dL/dt = −M⁻ᵀ Σ dL/dx.
-fn gradient_transformation(
+pub(crate) fn gradient_transformation(
     dl_dw: &Tensor<1>,
     dw: &[Tensor<1>; 3],
     d: &[Tensor<1>; 3],
@@ -436,17 +441,17 @@ fn gradient_transformation(
 // ---------------------------------------------------------------------------------------------------------------------
 // Matrices de l'hôte
 
-type M3 = [[f64; 3]; 3];
+pub(crate) type M3 = [[f64; 3]; 3];
 
-fn mul(a: &M3, b: &M3) -> M3 {
+pub(crate) fn mul(a: &M3, b: &M3) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
-fn transposee(a: &M3) -> M3 {
+pub(crate) fn transposee(a: &M3) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
 }
 
-fn produit_scalaire(a: &M3, b: &M3) -> f64 {
+pub(crate) fn produit_scalaire(a: &M3, b: &M3) -> f64 {
     (0..3)
         .flat_map(|i| (0..3).map(move |j| (i, j)))
         .map(|(i, j)| a[i][j] * b[i][j])
@@ -499,14 +504,14 @@ fn inverse(p: &M3, angles: &[f64], log_k: f64) -> (M3, [M3; 3], M3) {
 
 /// Adam de `torch.optim.Adam` (β = (0,9 ; 0,999), ε = 1e-8) sur un vecteur de l'hôte, en `f64`.
 #[derive(Clone, Debug)]
-struct AdamHote {
+pub(crate) struct AdamHote {
     m: Vec<f64>,
     v: Vec<f64>,
     pas: i32,
 }
 
 impl AdamHote {
-    fn nouveau(n: usize) -> Self {
+    pub(crate) fn nouveau(n: usize) -> Self {
         Self {
             m: vec![0.0; n],
             v: vec![0.0; n],
@@ -514,7 +519,7 @@ impl AdamHote {
         }
     }
 
-    fn pas(&mut self, x: &mut [f64], g: &[f64], lr: f64) {
+    pub(crate) fn pas(&mut self, x: &mut [f64], g: &[f64], lr: f64) {
         self.pas += 1;
         let bc1 = 1.0 - 0.9f64.powi(self.pas);
         let bc2 = 1.0 - 0.999f64.powi(self.pas);
@@ -570,7 +575,7 @@ pub struct Rigide {
     pub ncc_retournements: f64,
 }
 
-fn masque_seuil(v: &Array3<f32>, device: &Device) -> Tensor<1> {
+pub(crate) fn masque_seuil(v: &Array3<f32>, device: &Device) -> Tensor<1> {
     let max = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let m: Vec<f32> = v.iter().map(|&x| if x > 0.1 * max { 1.0 } else { 0.0 }).collect();
     let n = m.len();
