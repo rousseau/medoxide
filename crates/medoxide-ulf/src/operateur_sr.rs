@@ -124,6 +124,23 @@ impl OperateurSr {
         self
     }
 
+    /// Remplace les champs (reg, inv) : voir [`Self::avec_b0_par_acquisition`].
+    pub fn fixer_b0_par_acquisition(&mut self, reg: Tensor<3>, inv: Tensor<3>) {
+        assert_eq!(reg.dims(), self.dims_hr, "b0 de reg hors de la grille fine");
+        assert_eq!(inv.dims(), self.dims_hr, "b0 de inv hors de la grille fine");
+        self.b0 = [reg, inv];
+    }
+
+    /// Masque × fenêtre × S des échantillons mesurés (grille BR).
+    pub fn acq(&self) -> &Tensor<3> {
+        &self.acq
+    }
+
+    /// Champs (reg, inv) sur la grille fine (Hz), signe de la lecture non compris.
+    pub fn b0(&self) -> &[Tensor<3>; 2] {
+        &self.b0
+    }
+
     /// Sensibilités (reg, inv), si elles sont fixées.
     pub fn sensibilites(&self) -> Option<&[Complexe<3>; 2]> {
         self.sensibilites.as_ref()

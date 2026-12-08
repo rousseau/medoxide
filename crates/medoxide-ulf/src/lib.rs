@@ -6,7 +6,8 @@
 //! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
 //! modèle multi-plans et gradient conjugué ([`multiplan`]), DRUNet ([`drunet`]), PnP-HQS ([`hqs`]), modèle de bruit
 //! ([`bruit`]), chaîne de la SR ([`sr`]) ; non-linéarité des gradients appliquée au volume super-résolu (G1, [`gnl`]).
-//! Reconstruction jointe T1w + T2w (J) : information mutuelle et recalage entre contrastes ([`contrastes`]).
+//! Reconstruction jointe T1w + T2w (J) : information mutuelle et recalage entre contrastes ([`contrastes`]),
+//! champ commun aux contrastes ([`jointe_contrastes`]).
 //! Chaîne complète d'un sujet, des fichiers ISMRMRD aux sorties écrites (S1.1, `medx ulf`) : [`chaine`].
 
 pub mod bruit;
@@ -22,6 +23,7 @@ pub mod hqs;
 pub mod initialisation;
 pub mod inr;
 pub mod jointe;
+pub mod jointe_contrastes;
 pub mod methode_b;
 pub mod multiplan;
 pub mod operateur;

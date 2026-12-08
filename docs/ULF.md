@@ -2767,3 +2767,25 @@ les différences finies centrées en `f64` (champs reg et inv différents, sensi
 la référence (masque de G6.1), elle était biaisée : son maximum était un mobile rétréci de 2 à 4 % (IM au vrai 1,531 contre
 1,541 au point trouvé, sans flou), et le recalage s'arrêtait à 0,90 mm RMS. Le bord flou de la tête de la référence
 s'appariait alors au fond du mobile. Le critère sur S33b réel reste à mesurer (J1.3 et suivants, sur la RTX).
+
+### J1.3 : résultats sur cas synthétique (2026-12-08)
+
+Module `jointe_contrastes` (`ProblemeJ1`, `estimer`) : champ commun f sur une grille grossière centrée sur la référence
+du premier contraste, porté dans chaque plan par un `Reechantillonneur` (recalage du plan composé avec la
+transformation de son contraste vers le premier), plus 9 harmoniques de degré ≤ 2 par acquisition ; Adam sur l'hôte ;
+sensibilités remises à jour à u fixé au départ (comme `b0_single_joint.py`).
+
+**Écart à la conception** : 9 coefficients par acquisition (harmoniques de degré 0 à 2, constante comprise), pas 10 :
+la conception comptait la constante deux fois. Les harmoniques sont évaluées en coordonnées natives du plan (mm / 100),
+comme `sh_basis` de fmi, et non aux positions vraies (sans la GNL) : leurs coefficients étant libres par acquisition,
+le repère ne change que leur valeur, pas l'espace qu'elles engendrent, à la déformation de lecture près.
+
+Cas synthétique (`tests/jointe_contrastes.rs`, `f64`) : deux contrastes × deux plans (le second lu selon un autre axe,
+le second contraste tourné de 1,1° et décalé), mesures simulées avec un champ connu (champ commun non polynomial +
+degré ≤ 2 propre à chaque acquisition), départ dans des champs « étape 1 » faux de 19 Hz RMS :
+- gradient en f et en c contre les différences finies centrées : écart relatif ≤ 1,2e-9 ;
+- 250 pas : erreur des champs posés 18,97 → 1,12 Hz RMS dans l'objet ; attache des quatre plans de 0,73–2,37 (champs
+  faux) à 0,002–0,005.
+
+Le critère 3 de J1 (simulation depuis les volumes J0 de S33b, avec le modèle de bruit) et les critères 4 à 6 demandent les
+données réelles et la RTX : ils viennent avec J1.4 et J1.5.
