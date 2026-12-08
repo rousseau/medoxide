@@ -124,7 +124,7 @@ pub struct Bilan {
     pub secondes_totales: f64,
 }
 
-fn erreur_e(chemin: &Path) -> impl Fn(std::io::Error) -> ErreurSr + '_ {
+pub(crate) fn erreur_e(chemin: &Path) -> impl Fn(std::io::Error) -> ErreurSr + '_ {
     move |e| ErreurSr(format!("{} : {e}", chemin.display()))
 }
 
@@ -198,12 +198,12 @@ fn calculer_etape1(
 }
 
 /// Volume à 1 mm, affine diagonale (repère de la grille de référence, comme fmi).
-fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) -> Result<(), ErreurSr> {
+pub(crate) fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) -> Result<(), ErreurSr> {
     ecrire_nifti_pas(chemin, v, [1.0; 3])
 }
 
 /// Volume de pas `pas` (mm), affine diagonale.
-fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> Result<(), ErreurSr> {
+pub(crate) fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> Result<(), ErreurSr> {
     let mut en_tete = nifti::NiftiHeader::default();
     let affine = std::array::from_fn(|l| {
         std::array::from_fn(|c| {
@@ -222,7 +222,7 @@ fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> R
 }
 
 /// Écrit `sr.tsv` : écarts aux données (par plan et par α), σ, w et gain de chaque plan, ρ, σ_HR, σ_y, durées.
-fn ecrire_table(
+pub(crate) fn ecrire_table(
     chemin: &Path,
     r: &ResultatSr,
     gnl: Option<&GnlVolume>,

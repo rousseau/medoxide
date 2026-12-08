@@ -326,11 +326,25 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
     a_priori: Option<&Drunet>,
     reglages: &ReglagesSr,
     device: &Device,
-    mut suivi: S,
+    suivi: S,
 ) -> Result<ResultatSr, ErreurSr> {
     let t0 = Instant::now();
     let mut pb = assembler(plans, reglages, device)?;
     let secondes_assemblage = t0.elapsed().as_secs_f64();
+    let mut r = reconstruire_assemble(&mut pb, a_priori, reglages, suivi);
+    r.secondes_assemblage = secondes_assemblage;
+    Ok(r)
+}
+
+/// PnP-HQS, volumes et écarts aux données d'un problème déjà assemblé ([`assembler`]), dont les opérateurs ont pu être
+/// modifiés (champs de la reconstruction jointe J1, `jointe_contrastes`). `secondes_assemblage` vaut 0.
+pub fn reconstruire_assemble<S: FnMut(&Iteration)>(
+    pb: &mut Probleme,
+    a_priori: Option<&Drunet>,
+    reglages: &ReglagesSr,
+    mut suivi: S,
+) -> ResultatSr {
+    let secondes_assemblage = 0.0;
     let t1 = Instant::now();
     let mut gains = vec![1.0; pb.plans.len()];
     let (z, u) = pnp_hqs(
@@ -360,7 +374,7 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
         }
         volumes.push((alpha, vers_hote(v)));
     }
-    Ok(ResultatSr {
+    ResultatSr {
         volumes,
         ecarts,
         gains,
@@ -375,7 +389,7 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
         sigma_y: pb.sigma_y,
         secondes_assemblage,
         secondes_hqs,
-    })
+    }
 }
 
 /// Lit un fichier de recalage HDF5 : un groupe par plan avec `m` (3 × 3), `t` (3, mm) et, s'il y a une déformation de

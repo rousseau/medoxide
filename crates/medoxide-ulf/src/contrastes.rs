@@ -264,9 +264,12 @@ pub struct RecalageContrastes {
     pub t: [f64; 3],
     pub angles_deg: [f64; 3],
     pub echelles: [f64; 3],
-    /// IM au départ et à la fin (dernier palier).
+    /// IM au départ (premier palier) et à la fin (dernier palier).
     pub im_depart: f64,
     pub im: f64,
+    /// IM de l'identité au dernier palier, et si l'identité a été gardée (IM finale pas meilleure).
+    pub im_identite: f64,
+    pub identite_gardee: bool,
 }
 
 /// Recale `mobile` (|u| du T2w) sur `reference` (|u| du T1w), deux volumes sur une grille isotrope de pas [`PAS`], dans le
@@ -280,8 +283,10 @@ pub fn recaler_contrastes(
     let (mut angles, mut t, mut log_s) = (vec![0.0; 3], vec![0.0; 3], vec![0.0; 3]);
     let mut im_depart = None;
     let mut im_fin = f64::NAN;
+    let mut im_identite = f64::NAN;
     for &(sigma_mm, n_pas) in &reglages.paliers {
         let palier = Palier::nouveau(reference, mobile, sigma_mm, reglages.classes, device);
+        im_identite = -palier.perte_gradient(&[0.0; 3], &[0.0; 3], &[0.0; 3]).0;
         let (mut adam_a, mut adam_t, mut adam_s) = (AdamHote::nouveau(3), AdamHote::nouveau(3), AdamHote::nouveau(3));
         for _ in 0..n_pas {
             let (perte, ga, gt, gs) = palier.perte_gradient(&angles, &t, &log_s);
@@ -292,6 +297,12 @@ pub fn recaler_contrastes(
         }
         im_fin = -palier.perte_gradient(&angles, &t, &log_s).0;
     }
+    // garde-fou : au dernier palier, l'identité (même séance, tête non déplacée) l'emporte si elle a une IM au moins égale
+    let identite_gardee = im_fin.partial_cmp(&im_identite) != Some(std::cmp::Ordering::Greater);
+    if identite_gardee {
+        (angles, t, log_s) = (vec![0.0; 3], vec![0.0; 3], vec![0.0; 3]);
+        im_fin = im_identite;
+    }
     let (r, _) = rotation(&angles);
     let s: [f64; 3] = std::array::from_fn(|i| log_s[i].exp());
     RecalageContrastes {
@@ -301,5 +312,7 @@ pub fn recaler_contrastes(
         echelles: s,
         im_depart: im_depart.unwrap_or(0.0),
         im: im_fin,
+        im_identite,
+        identite_gardee,
     }
 }

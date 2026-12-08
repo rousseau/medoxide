@@ -2789,3 +2789,28 @@ degré ≤ 2 propre à chaque acquisition), départ dans des champs « étape 1 
 
 Le critère 3 de J1 (simulation depuis les volumes J0 de S33b, avec le modèle de bruit) et les critères 4 à 6 demandent les
 données réelles et la RTX : ils viennent avec J1.4 et J1.5.
+
+### J1.4 et J1.5 : chaîne jointe (2026-12-08)
+
+Module `chaine_jointe` (`executer_jointe`) et exemple `ulf_jointe` : la chaîne part des sorties J0 de chaque contraste
+(recalage des plans, champs de l'étape 1, volume SR `sr_a1`), recale le second contraste sur le premier par IM (J1.2, sur
+des volumes ramenés à 2 mm), estime le champ joint (J1.3), puis refait la SR de chaque contraste avec ses champs J1
+(`sr::reconstruire_assemble`) et applique la GNL au volume final. Sorties : `j1.json`, `champ_j1.nii.gz`,
+`<contraste>/sr_a*.nii.gz`, `sr_a*_gnl.nii.gz`, `sr.tsv`.
+
+```
+cargo run --release --example ulf_jointe -- <sortie> \
+  --tour t1w:<t1w.h5>:<sortie J0 T1w> --tour t2w:<t2w.h5>:<sortie J0 T2w> [--gnl …]
+```
+
+**Écart à la conception** : l'entrée est l'exemple `ulf_jointe`, pas encore une sous-commande `medx ulf --tours` ni
+`scripts/ulf_tour.sh` (à brancher après l'évaluation sur données réelles).
+
+**Garde-fou du recalage entre contrastes.** Sur le fantôme synthétique en blocs du test de bout en bout, l'IM trouvait des
+échelles de 1,10 : un fantôme fait de blocs laisse l'IM presque plate en échelle. `recaler_contrastes` compare donc l'IM
+finale à l'IM de l'identité et garde l'identité si le recalage ne l'améliore pas (`identite_gardee` dans `j1.json` et le
+journal). Sur ce test l'identité n'est pas gardée (0,1268 contre 0,1357 au point trouvé).
+
+**Point à surveiller.** Dans le test de bout en bout, le vrai champ est nul, et J1 baisse pourtant l'attache d'environ 13 % :
+le champ absorbe une part des erreurs de l'image (ici une SR d'une seule itération). Sur données réelles, les critères 4
+(bords) et 5 (attache et plan laissé de côté) diront si ce gain est géométrique ou s'il compense des défauts de la SR.
