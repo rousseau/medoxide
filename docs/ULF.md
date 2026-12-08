@@ -2676,3 +2676,8 @@ il est le même. En revanche, la validation de la GNL ne peut pas mélanger les 
 séquence (T1w `spinloop_t1w_a` d'abord, où la GNL est vue et corrigée), et la séance trois plans du jalon S1 devrait
 jouer la même séquence dans les trois plans. Pour la T2w, il faudrait mesurer les moments de phase joués et la
 réponse en courant de Foucault des lobes courts avant de conclure.
+
+**Point du 2026-12-08 (07:55 UTC), information mutuelle : résultats partiels**, détail dans fmi `im/robustesse`
+(`jungle/francois/im_robustesse/README.md`). Sur six paires de même contraste, l'IM divise la dispersion du B0 entre
+graines par 2,7 en médiane (rapport 0,37), mais l'augmente sur sub000-xy (1,15) et subB-xy (2,78). L'écart aux données
+reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas encore calculés : verdict dans environ un jour.
