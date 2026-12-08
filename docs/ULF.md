@@ -2681,3 +2681,69 @@ réponse en courant de Foucault des lobes courts avant de conclure.
 (`jungle/francois/im_robustesse/README.md`). Sur six paires de même contraste, l'IM divise la dispersion du B0 entre
 graines par 2,7 en médiane (rapport 0,37), mais l'augmente sur sub000-xy (1,15) et subB-xy (2,78). L'écart aux données
 reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas encore calculés : verdict dans environ un jour.
+
+## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
+
+Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait
+la super-résolution. Choix du même jour : couplage par la géométrie (champ et poses communs, l'IM comme mesure de l'accord
+entre contrastes) plus un terme faible sur les bords des images ; développement directement dans medoxide ; on commence par
+l'étage géométrique (J1) sans attendre le verdict d'E83. Cette section ne porte que sur **J1** ; le couplage des images
+(J2) aura sa propre conception.
+
+### Données
+
+Un tour de Spinloop à deux contrastes : pour chaque contraste c ∈ {T1w, T2w}, une paire (reg, inv) dans chacune des trois
+orientations, soit 12 acquisitions, dans une même séance, sans repositionnement. Données de développement : fantôme S33b
+(T1w et T2w, vérité IRM 1,5 T) et cerveau sub-004 du 2026-12-08. Les deux contrastes sont exportés comme deux tours
+(`ulf_tour.sh`), chacun avec ses fichiers ISMRMRD, son étape 1, son recalage et sa SR (« J0 », la chaîne actuelle).
+
+### Ce que J1 estime
+
+À images fixées (les volumes u_T1 et u_T2 de J0, grille de référence de chaque contraste), J1 ajuste :
+- **un champ d'aimant f commun aux 12 acquisitions**, dans le repère de la référence T1w, sur une grille grossière (≈ 4 mm)
+  interpolée trilinéairement, départ = moyenne des champs de l'étape 1 ramenés dans ce repère, prolongée hors de l'objet ;
+- par acquisition a, **10 coefficients** : une constante et 9 harmoniques solides de degré ≤ 2 (dérive thermique,
+  champ concomitant de la lecture, saut de porteuse entre les demi-paires) : b_a = f ∘ T_p + Σ_k c_{a,k} Y_k ;
+- **la transformation T2w → T1w** : rigide plus une échelle par axe (6 + 3 paramètres). L'échelle porte l'écart de
+  géométrie propre à la séquence vu sur le fantôme (T1w et T2w n'ont pas la même échelle résiduelle) ; elle est estimée
+  par **IM globale** entre |u_T1| et |u_T2| (histogramme joint doux, fenêtres de Parzen, 32 classes), seule mesure
+  qui convient à deux contrastes, puis affinée par l'attache.
+
+Coût : la somme des attaches pondérées de la SR (G4 : Σ_p w_p ‖K_p (y_a − A_{p,a}(b_a) R_p u_c)‖²) sur les 12 acquisitions,
+plus un faible laplacien de f − f₀ (comme `b0_single_joint.py` de fmi, qui fait la même chose sur un seul contraste et
+sert de référence de méthode). Adam, ≈ 120 pas.
+
+**GNL.** Le déplacement de la GNL est le même pour les 12 acquisitions (G1) : toutes les images et le champ peuvent donc
+vivre dans le même repère déformé, comme aujourd'hui, sans erreur de modèle ; la GNL reste appliquée une fois à la fin, aux
+deux volumes. Seule la base Y_k est évaluée aux positions vraies (r = q − d(r), point fixe), pour que « degré ≤ 2 » ait un
+sens physique.
+
+**Ce qui manque dans le code.** `OperateurSr` fige b0 à la construction et n'a pas de gradient par rapport à lui. J1 a
+besoin de ∂L/∂b0(r) : pour chaque échantillon de lecture i, la phase exp(−2iπ b0 tᵢ) multiplie u avant la DFT, donc
+∂L/∂b0(r) = Σᵢ 4π tᵢ · Im[ conj(u_i(r)) · (A_iᴴ K r_i)(r) ] (u_i : u déphasé à tᵢ ; r_i : résidu de l'échantillon i),
+calculé dans la même boucle par paquets que l'adjoint (formule et signe vérifiés par le critère 1). Gradient analytique, comme `recalage` (pas d'autodiff de Burn).
+
+### Découpage
+
+- J1.1 : gradient de l'attache par rapport à b0 dans `operateur_sr` ;
+- J1.2 : IM globale et son gradient, recalage T2w → T1w (rigide + échelles) ;
+- J1.3 : champ commun + coefficients par acquisition, boucle d'Adam (module `jointe_contrastes`) ;
+- J1.4 : SR de chaque contraste avec les champs de J1 (chaîne existante, étape 1 remplacée), GNL, sorties ;
+- J1.5 : commande (`medx ulf --tours t1w,t2w`) et `ulf_tour.sh`.
+
+### Critères (écrits avant le code, à valider)
+
+1. **Gradient b0** : contre les différences finies centrées, en `f64`, sur un petit cas : erreur relative ≤ 1e-4.
+2. **IM** : gradient contre différences finies ≤ 1e-4 ; sur S33b, recalage T2w → T1w retrouvé à 0,5 mm et 0,5° près
+   après une perturbation connue (5 mm, 5°, 3 % d'échelle).
+3. **Simulation** : 12 acquisitions simulées depuis les volumes J0 de S33b avec un champ connu (moyenne des champs de
+   l'étape 1 + un gradient selon y de la taille de celui mesuré par la paire de contrôle de la séance + coefficients
+   connus) et le modèle de bruit ; J1 retrouve le champ à ≤ 15 Hz RMS dans l'objet, la pente selon y à 10 % près, et
+   fait mieux que les champs de l'étape 1 par paire.
+4. **Fantôme S33b, réel** : P95 des bords des plans lus selon y ≤ 3,5 mm pour chaque contraste (≈ 5,5 avec J0) ; plan
+   lu selon z pas pire que J0 de plus de 0,2 mm ; écart aux données de chaque acquisition ≤ 1,02 × J0 ; plan laissé dehors
+   ≤ 1,00 × J0. Mesures par les outils de fmi (bords, déformation contre la vérité, plan laissé dehors).
+5. **Cerveau sub-004, réel** : écart aux données ≤ 1,02 × J0 et plan laissé dehors ≤ 1,00 × J0, pour chaque contraste.
+6. **Durée** : J1 (hors SR) ≤ 30 min sur la RTX libre.
+
+J1 est retenu si 1 à 5 tiennent. Sinon la chaîne J0 reste, et cette section dit pourquoi.
