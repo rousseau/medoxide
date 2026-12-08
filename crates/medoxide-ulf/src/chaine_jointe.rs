@@ -122,10 +122,17 @@ pub fn executer_jointe(
     let mut problemes = Vec::new();
     let mut volumes = Vec::new();
     for tour in tours {
-        let recalages = lire_recalage(&tour.j0.join(contrat::ULF_RECALAGE))?;
+        // J0 : sortie de `ulf_sr` (recalage, volumes) avec `etape1/` dedans, ou dossier d'un calcul de
+        // `scripts/ulf_tour.sh` (`sr/` et `etape1/` côte à côte)
+        let sr_j0 = if tour.j0.join("sr").join(contrat::ULF_RECALAGE).is_file() {
+            tour.j0.join("sr")
+        } else {
+            tour.j0.clone()
+        };
+        let recalages = lire_recalage(&sr_j0.join(contrat::ULF_RECALAGE))?;
         let etape1 = tour.j0.join(contrat::ulf_etape1("x")).parent().unwrap().to_path_buf();
         let plans = plans_depuis_dossiers(&tour.ismrmrd, recalages.clone(), &etape1)?;
-        let u = lire_volume(&tour.j0.join(contrat::ULF_VOLUMES[0].1))?;
+        let u = lire_volume(&sr_j0.join(contrat::ULF_VOLUMES[0].1))?;
         let pb = assembler(&plans, &options.sr, device)?;
         if pb.init.dims() != [u.dim().0, u.dim().1, u.dim().2] {
             return Err(ErreurSr(format!(

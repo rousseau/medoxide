@@ -2,7 +2,7 @@
 //! chaque contraste, champ commun (J1) puis SR de chaque contraste avec ces champs.
 //!
 //!     cargo run --release -p medoxide-ulf --example ulf_jointe [--features cuda] -- <dossier de sortie> \
-//!         --tour t1w:<dossier ISMRMRD>:<sortie de ulf_sr> --tour t2w:<dossier ISMRMRD>:<sortie de ulf_sr> \
+//!         --tour t1w:<dossier ISMRMRD>:<sortie de ulf_sr ou calcul de ulf_tour.sh> --tour t2w:<dossier ISMRMRD>:<sortie de ulf_sr ou calcul de ulf_tour.sh> \
 //!         [--sans-a-priori] [--dispositif cpu|wgpu|cuda] [--iterations n] [--pas-j1 n] [--pas-champ-mm x] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
 //!          [--gnl-sans-lineaire]]
