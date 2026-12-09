@@ -136,6 +136,8 @@ pub struct ReglagesSr {
     pub plancher_poids: Option<f64>,
     /// Volumes rendus : u + α (z − u).
     pub alphas: Vec<f64>,
+    /// Acquisitions écartées de l'attache : (plan, 0 pour reg ou 1 pour inv). Elles servent encore aux sensibilités.
+    pub exclues: Vec<(String, usize)>,
 }
 
 impl Default for ReglagesSr {
@@ -145,6 +147,7 @@ impl Default for ReglagesSr {
             extension: 320,
             plancher_poids: Some(0.1),
             alphas: vec![1.0, 0.5],
+            exclues: Vec::new(),
         }
     }
 }
@@ -222,6 +225,11 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     let dtype = DType::F32;
     let cpu = Device::flex();
     let mut tries: Vec<&PlanEntree> = plans.iter().collect();
+    for (nom, a) in &reglages.exclues {
+        if *a > 1 || !tries.iter().any(|p| &p.nom == nom) {
+            return erreur(format!("acquisition écartée inconnue : {nom}:{a}"));
+        }
+    }
     for p in &tries {
         if !PLANS.contains(&p.nom.as_str()) {
             return erreur(format!("plan inconnu : {} (attendus : {})", p.nom, PLANS.join(", ")));
@@ -275,7 +283,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         let acq = reel_vers(&bruit.acq(), device, dtype);
         let op = OperateurSr::new(dims_hr, &e.temps, b0_hr, acq.clone(), device, dtype)
             .avec_sensibilites(c0[0].clone(), c0[1].clone());
-        let k = reglages.plancher_poids.map(|plancher| {
+        let mut k = reglages.plancher_poids.map(|plancher| {
             PonderationK::new(
                 &poids_zone(&p.recalage, dims_br, pas_br, plancher),
                 dims_br,
@@ -283,6 +291,17 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 dtype,
             )
         });
+        let fixes: [f64; 2] = std::array::from_fn(|a| {
+            if reglages.exclues.contains(&(p.nom.clone(), a)) {
+                0.0
+            } else {
+                1.0
+            }
+        });
+        if fixes != [1.0; 2] {
+            let base = k.unwrap_or_else(|| PonderationK::uniforme(dims_br, device, dtype));
+            k = Some(base.avec_fixes(fixes));
+        }
         let r = Reechantillonneur::avec_replis(&p.recalage, dims_ref, dims_hr, &replis, device, dtype);
         // initialisation : zéro-remplissage de |u| (calculé en f64 comme `m0_zero_fill_1mm`), ramené dans la référence
         let zf = zero_remplissage(&reel_vers(&p.u.mapv(|z| z.norm()), &cpu, DType::F64), dims_hr)
