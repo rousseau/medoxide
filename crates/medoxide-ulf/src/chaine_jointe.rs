@@ -153,7 +153,13 @@ pub fn executer_jointe(
     let reference = vers_2mm(&volumes[0].mapv(f32::abs));
     let mut recalages_c = vec![(tours[0].nom.clone(), None)];
     for (tour, v) in tours.iter().zip(&volumes).skip(1) {
-        let r = recaler_contrastes(&reference, &vers_2mm(&v.mapv(f32::abs)), &options.contrastes, device);
+        // sur le CPU : quelques Go de tenseurs (voxels × classes) que la réserve du GPU garderait ensuite pour J1
+        let r = recaler_contrastes(
+            &reference,
+            &vers_2mm(&v.mapv(f32::abs)),
+            &options.contrastes,
+            &Device::flex(),
+        );
         journal(format!(
             "recalage {} → {} : IM {:.4} → {:.4} (identité {:.4}{}), angles {:?}°, échelles {:?}, t {:?} mm",
             tour.nom,
