@@ -5,7 +5,7 @@
 //!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
 //!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
-//!          [--gnl-sans-lineaire]]
+//!          [--gnl-sans-lineaire]] [--robuste c [--robuste-debut k]]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
 //! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
@@ -20,6 +20,8 @@
 //!   `--gnl-sha256` refuse un autre fichier que celui désigné ; signes des axes du modèle contre ceux joués (défaut
 //!   1,1,1), centre du champ de vue dans la machine (mm, défaut l'isocentre), limite de confiance le long du tunnel
 //!   (mm, valeur de la machine : jamais dans le dépôt), `--gnl-sans-lineaire` retire les termes l = 1.
+//! - `--robuste c` : attache robuste aux résidus (Cauchy d'échelle c, [`medoxide_ulf::robuste`]), dès l'itération
+//!   `--robuste-debut` (défaut 4) ; facteurs finaux dans `facteurs_robustes.h5`.
 //!
 //! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320 pour des plans de 230 mm, sinon le
 //! plus grand champ de vue des plans le long de chaque axe, x au moins 320 ; pas de 1 mm, affine diagonale comme
@@ -61,6 +63,7 @@ struct Options {
     gnl_centre: [f64; 3],
     gnl_limite_x: Option<f64>,
     gnl_sans_lineaire: bool,
+    robuste: Option<medoxide_ulf::robuste::ReglagesRobustes>,
 }
 
 fn trois(texte: &str) -> [f64; 3] {
@@ -87,6 +90,7 @@ fn options() -> Options {
         gnl_centre: [0.0; 3],
         gnl_limite_x: None,
         gnl_sans_lineaire: false,
+        robuste: None,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -102,6 +106,14 @@ fn options() -> Options {
             "--gnl-centre" => o.gnl_centre = trois(&args.next().expect("x,y,z")),
             "--gnl-limite-x" => o.gnl_limite_x = Some(args.next().expect("mm").parse().expect("nombre")),
             "--gnl-sans-lineaire" => o.gnl_sans_lineaire = true,
+            "--robuste" => {
+                let r = o.robuste.get_or_insert_with(Default::default);
+                r.c = args.next().expect("c (Cauchy)").parse().expect("nombre");
+            }
+            "--robuste-debut" => {
+                let r = o.robuste.get_or_insert_with(Default::default);
+                r.debut = args.next().expect("itération").parse().expect("entier");
+            }
             _ => panic!("option inconnue : {a}"),
         }
     }
@@ -173,6 +185,23 @@ fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) {
         .unwrap_or_else(|e| panic!("{} : {e}", chemin.display()));
 }
 
+/// Fichier des facteurs de l'attache robuste (un groupe par plan, jeux `reg` et `inv`, grille mesurée).
+const FACTEURS_ROBUSTES: &str = "facteurs_robustes.h5";
+
+/// Écrit les facteurs de l'attache robuste ([`FACTEURS_ROBUSTES`]).
+fn ecrire_facteurs_robustes(chemin: &Path, facteurs: &[(String, [ndarray::Array3<f32>; 2])]) {
+    let ecrire = || -> hdf5::Result<()> {
+        let f = hdf5::File::create(chemin)?;
+        for (plan, [reg, inv]) in facteurs {
+            let g = f.create_group(plan)?;
+            g.new_dataset_builder().with_data(reg).create("reg")?;
+            g.new_dataset_builder().with_data(inv).create("inv")?;
+        }
+        Ok(())
+    };
+    ecrire().unwrap_or_else(|e| panic!("{} : {e}", chemin.display()));
+}
+
 fn main() {
     let o = options();
     std::fs::create_dir_all(&o.sortie).unwrap();
@@ -200,6 +229,7 @@ fn main() {
     if let Some(n) = o.iterations {
         reglages.hqs.n_iter = n;
     }
+    reglages.hqs.robuste = o.robuste.clone();
     let plans: Vec<PlanEntree> = if recalage_calcule(&o) {
         let provisoire: BTreeMap<String, Recalage> = noms_des_plans(&o)
             .into_iter()
@@ -237,10 +267,27 @@ fn main() {
     } else {
         plans_depuis_fichiers(&o.ismrmrd, &o.recalage, &dossier_etape1).unwrap_or_else(|e| panic!("{e}"))
     };
+    if let Some(rr) = &reglages.hqs.robuste {
+        println!(
+            "attache robuste : Cauchy c = {}, dès l'itération {}, lissage {} voxel(s)",
+            rr.c, rr.debut, rr.lissage_vox
+        );
+    }
     let t_sr = Instant::now();
     let r = reconstruire(&plans, a_priori.as_ref(), &reglages, &device, |it| {
+        let robuste = if it.attenues.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", part < 1/2 (reg, inv) {:?}",
+                it.attenues
+                    .iter()
+                    .map(|[a, b]| [(a * 1e4).round() / 1e4, (b * 1e4).round() / 1e4])
+                    .collect::<Vec<_>>()
+            )
+        };
         println!(
-            "itération {:2} : σ_k {:.3}, gains {:?} ({:.0} s)",
+            "itération {:2} : σ_k {:.3}, gains {:?}{robuste} ({:.0} s)",
             it.k,
             it.sigma_k,
             it.gains.iter().map(|g| (g * 1e3).round() / 1e3).collect::<Vec<_>>(),
@@ -248,6 +295,9 @@ fn main() {
         )
     })
     .unwrap_or_else(|e| panic!("{e}"));
+    if !r.facteurs_robustes.is_empty() {
+        ecrire_facteurs_robustes(&o.sortie.join(FACTEURS_ROBUSTES), &r.facteurs_robustes);
+    }
     let mut bilans = Vec::new();
     for (alpha, v) in &r.volumes {
         ecrire_nifti(&o.sortie.join(format!("sr_a{alpha}.nii.gz")), v);
@@ -270,6 +320,14 @@ fn main() {
     if let Some(m) = &gnl {
         writeln!(t, "gnl_sha256\t\t\t{}", m.sha256).unwrap();
         writeln!(t, "gnl_sans_lineaire\t\t\t{}", o.gnl_sans_lineaire as u8).unwrap();
+    }
+    if let Some(rr) = &reglages.hqs.robuste {
+        writeln!(
+            t,
+            "robuste_cauchy_c\t\t\t{}\nrobuste_debut\t\t\t{}\nrobuste_lissage_vox\t\t\t{}",
+            rr.c, rr.debut, rr.lissage_vox
+        )
+        .unwrap();
     }
     for (alpha, b) in &bilans {
         writeln!(
