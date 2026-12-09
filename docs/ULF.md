@@ -2681,3 +2681,18 @@ réponse en courant de Foucault des lobes courts avant de conclure.
 (`jungle/francois/im_robustesse/README.md`). Sur six paires de même contraste, l'IM divise la dispersion du B0 entre
 graines par 2,7 en médiane (rapport 0,37), mais l'augmente sur sub000-xy (1,15) et subB-xy (2,78). L'écart aux données
 reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas encore calculés : verdict dans environ un jour.
+
+**Verdict du 2026-12-09 (11:15 UTC), information mutuelle : non retenue, pas de portage.** Détail dans fmi
+`im/robustesse` (`jungle/francois/im_robustesse/README.md`, commit a178c1b). Toutes les paires sont calculées sur
+5 graines ; verdict appliqué tel qu'écrit avant les calculs :
+- (a) rapport médian des dispersions IM / LNCC de 0,418 sur les 9 paires de même contraste : tenu. Mais l'IM ne gagne
+  qu'en yz (0,24 à 0,42) et perd sur toutes les paires xy et zx (1,15 à 2,88). Sans t2wa16, dont la dispersion IM
+  (0,005 Hz, calcul RTX où la graine ne change presque rien) est suspecte, le rapport médian vaut 0,785 ;
+- (b) écart aux données de l'IM de 0,884 à 1,018 fois celui de la LNCC : tenu. Plan laissé dehors en cours sur la
+  RTX (`1209-110915-fridge-magnet-imaging-im-loo`), sans effet sur le verdict ;
+- (c) paire mixte (T1w reg + T2w inv) : l'IM met le B0 à **2,25 pixels de lecture** de la référence T1+T1
+  (< 0,5 demandé), plus loin que la LNCC (1,33). **Non tenu.**
+
+L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'environ +240 Hz : l'hypothèse « la LNCC
+échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
+`medx ulf`.
