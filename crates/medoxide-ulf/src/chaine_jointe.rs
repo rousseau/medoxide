@@ -23,7 +23,7 @@ use ndarray::Array3;
 use crate::chaine::{affine_reference, ecrire_nifti, ecrire_nifti_pas, ecrire_table, erreur_e, GnlVolume};
 use crate::contrastes::{recaler_contrastes, RecalageContrastes, ReglagesContrastes};
 use crate::drunet::Drunet;
-use crate::jointe_contrastes::{estimer, Contraste, ReglagesJ1, ResultatJ1};
+use crate::jointe_contrastes::{estimer_suivi, Contraste, ReglagesJ1, ResultatJ1};
 use crate::recalage::flou_f32;
 use crate::sr::{
     assembler, lire_recalage, plans_depuis_dossiers, reconstruire_assemble, ErreurSr, ReglagesSr, ResultatSr,
@@ -204,7 +204,15 @@ pub fn executer_jointe(
             }
         })
         .collect();
-    let j1 = estimer(&mut contrastes, &options.j1, device);
+    let t_j1 = Instant::now();
+    let j1 = estimer_suivi(&mut contrastes, &options.j1, device, |pas, total| {
+        if pas % 10 == 0 {
+            journal(format!(
+                "J1, pas {pas} : attache {total:.4} ({:.0} s)",
+                t_j1.elapsed().as_secs_f64()
+            ));
+        }
+    });
     let secondes_j1 = t.elapsed().as_secs_f64();
     liberer(device);
     let mut q = 0;

@@ -413,6 +413,16 @@ impl ProblemeJ1 {
 /// Ajuste le champ commun aux plans de tous les contrastes, images fixées ([`ProblemeJ1`], puis Adam). Les opérateurs
 /// ressortent avec les champs de J1.
 pub fn estimer(contrastes: &mut [Contraste], reglages: &ReglagesJ1, device: &Device) -> ResultatJ1 {
+    estimer_suivi(contrastes, reglages, device, |_, _| {})
+}
+
+/// [`estimer`], avec `suivi(pas, attache totale)` appelé après chaque pas.
+pub fn estimer_suivi<S: FnMut(usize, f64)>(
+    contrastes: &mut [Contraste],
+    reglages: &ReglagesJ1,
+    device: &Device,
+    mut suivi: S,
+) -> ResultatJ1 {
     let pb = ProblemeJ1::nouveau(contrastes, reglages, device);
     let (mut f, mut coeffs) = pb.depart();
     pb.poser(contrastes, &f, &coeffs);
@@ -422,9 +432,10 @@ pub fn estimer(contrastes: &mut [Contraste], reglages: &ReglagesJ1, device: &Dev
         .map(|_| AdamHote::nouveau(2 * N_HARMONIQUES))
         .collect();
     let mut historique = Vec::with_capacity(reglages.n_pas);
-    for _ in 0..reglages.n_pas {
+    for pas in 0..reglages.n_pas {
         let (total, g_f, g_cs) = pb.perte_gradient(contrastes, &f, &coeffs);
         historique.push(total);
+        suivi(pas, total);
         adam_f.pas(&mut f, &g_f, reglages.lr_hz);
         for ((c, gc), adam) in coeffs.iter_mut().zip(&g_cs).zip(adam_c.iter_mut()) {
             let mut x: Vec<f64> = c[0].iter().chain(&c[1]).copied().collect();
