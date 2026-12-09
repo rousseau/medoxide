@@ -94,7 +94,11 @@ fn tf_axe(a: &mut Array3<Complex64>, axe: usize, inverse: bool, centree: bool) {
 /// par exemple).
 pub fn iso2mm(u: &Array3<Complex64>) -> Array3<f32> {
     let (n, n1, n2) = u.dim();
-    assert!(n1 <= n && n2 <= n, "plan {:?} : axes 1 et 2 plus fins que la lecture", u.dim());
+    assert!(
+        n1 <= n && n2 <= n,
+        "plan {:?} : axes 1 et 2 plus fins que la lecture",
+        u.dim()
+    );
     let mut k = u.clone();
     for axe in 0..3 {
         tf_axe(&mut k, axe, false, true);
