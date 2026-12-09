@@ -88,19 +88,20 @@ fn tf_axe(a: &mut Array3<Complex64>, axe: usize, inverse: bool, centree: bool) {
     }
 }
 
-/// |u| sur la grille isotrope (`mo_register.iso2mm`) : u natif (n, n, n₂) → (n, n, n) par zéro-remplissage centré de
-/// l'axe 2 dans l'espace de Fourier (TF centrée non normalisée, inverse divisée par n³), en `f64`, puis `f32`.
+/// |u| sur la grille isotrope (`mo_register.iso2mm`) : u natif (n, n₁, n₂) → (n, n, n) par zéro-remplissage centré
+/// des axes 1 et 2 dans l'espace de Fourier (TF centrée non normalisée, inverse divisée par n³), en `f64`, puis `f32`.
+/// Les trois axes ont le même champ de vue (matrice réduite sur les axes 1 et 2, n₁, n₂ ≤ n : une T2w en 115 × 97 × 45
+/// par exemple).
 pub fn iso2mm(u: &Array3<Complex64>) -> Array3<f32> {
     let (n, n1, n2) = u.dim();
-    assert_eq!(n, n1, "plan non carré : {:?}", u.dim());
-    assert!(n2 <= n);
+    assert!(n1 <= n && n2 <= n, "plan {:?} : axes 1 et 2 plus fins que la lecture", u.dim());
     let mut k = u.clone();
     for axe in 0..3 {
         tf_axe(&mut k, axe, false, true);
     }
     let mut kh = Array3::from_elem((n, n, n), Complex64::new(0.0, 0.0));
-    let debut = n / 2 - n2 / 2;
-    kh.slice_mut(ndarray::s![.., .., debut..debut + n2]).assign(&k);
+    let (d1, d2) = (n / 2 - n1 / 2, n / 2 - n2 / 2);
+    kh.slice_mut(ndarray::s![.., d1..d1 + n1, d2..d2 + n2]).assign(&k);
     for axe in 0..3 {
         tf_axe(&mut kh, axe, true, true);
     }
