@@ -2682,6 +2682,21 @@ réponse en courant de Foucault des lobes courts avant de conclure.
 graines par 2,7 en médiane (rapport 0,37), mais l'augmente sur sub000-xy (1,15) et subB-xy (2,78). L'écart aux données
 reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas encore calculés : verdict dans environ un jour.
 
+**Verdict du 2026-12-09 (11:15 UTC), information mutuelle : non retenue, pas de portage.** Détail dans fmi
+`im/robustesse` (`jungle/francois/im_robustesse/README.md`, commit a178c1b). Toutes les paires sont calculées sur
+5 graines ; verdict appliqué tel qu'écrit avant les calculs :
+- (a) rapport médian des dispersions IM / LNCC de 0,418 sur les 9 paires de même contraste : tenu. Mais l'IM ne gagne
+  qu'en yz (0,24 à 0,42) et perd sur toutes les paires xy et zx (1,15 à 2,88). Sans t2wa16, dont la dispersion IM
+  (0,005 Hz, calcul RTX où la graine ne change presque rien) est suspecte, le rapport médian vaut 0,785 ;
+- (b) écart aux données de l'IM de 0,884 à 1,018 fois celui de la LNCC : tenu. Plan laissé dehors en cours sur la
+  RTX (`1209-110915-fridge-magnet-imaging-im-loo`), sans effet sur le verdict ;
+- (c) paire mixte (T1w reg + T2w inv) : l'IM met le B0 à **2,25 pixels de lecture** de la référence T1+T1
+  (< 0,5 demandé), plus loin que la LNCC (1,33). **Non tenu.**
+
+L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'environ +240 Hz : l'hypothèse « la LNCC
+échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
+`medx ulf`.
+
 ## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
 
 Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait
@@ -2789,6 +2804,12 @@ degré ≤ 2 propre à chaque acquisition), départ dans des champs « étape 1 
 
 Le critère 3 de J1 (simulation depuis les volumes J0 de S33b, avec le modèle de bruit) et les critères 4 à 6 demandent les
 données réelles et la RTX : ils viennent avec J1.4 et J1.5.
+
+**Lien avec le verdict E83 (2026-12-09).** Le verdict « IM non retenue » porte sur l'estimation du B0 d'une paire
+(étape 1, paire mixte T1w reg + T2w inv). J1.2 se sert de l'IM pour autre chose : le recalage rigide + échelles entre
+deux volumes SR de contrastes différents, usage classique de l'IM ; le champ de J1.3 reste estimé par l'attache aux
+données, pas par l'IM. Sur S33b réel (RTX, 2026-12-09) : IM 0,439 à l'identité → 0,517 au recalage, échelles
+(0,986 ; 0,983 ; 1,052).
 
 ### J1.4 et J1.5 : chaîne jointe (2026-12-08)
 
