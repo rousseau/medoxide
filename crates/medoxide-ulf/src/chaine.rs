@@ -287,6 +287,24 @@ pub fn lire_orientation(texte: &str) -> Result<[char; 3], ErreurSr> {
     Ok(o)
 }
 
+/// Fichier des facteurs de l'attache robuste (un groupe par plan, jeux `reg` et `inv`, grille mesurée).
+pub const FACTEURS_ROBUSTES: &str = "facteurs_robustes.h5";
+
+/// Écrit les facteurs de l'attache robuste ([`FACTEURS_ROBUSTES`]).
+pub(crate) fn ecrire_facteurs_robustes(
+    chemin: &Path,
+    facteurs: &[(String, [ndarray::Array3<f32>; 2])],
+) -> Result<(), ErreurSr> {
+    let ctx = |e: hdf5::Error| ErreurSr(format!("{} : {e}", chemin.display()));
+    let f = hdf5::File::create(chemin).map_err(ctx)?;
+    for (plan, [reg, inv]) in facteurs {
+        let g = f.create_group(plan).map_err(ctx)?;
+        g.new_dataset_builder().with_data(reg).create("reg").map_err(ctx)?;
+        g.new_dataset_builder().with_data(inv).create("inv").map_err(ctx)?;
+    }
+    Ok(())
+}
+
 /// Écrit `sr.tsv` : écarts aux données (par plan et par α), σ, w et gain de chaque plan, ρ, σ_HR, σ_y, durées.
 pub(crate) fn ecrire_table(
     chemin: &Path,
@@ -376,6 +394,16 @@ fn provenance(
                 (
                     "alphas",
                     Json::Liste(options.sr.alphas.iter().map(|a| Json::Nombre(*a)).collect()),
+                ),
+                (
+                    "robust",
+                    options.sr.hqs.robuste.as_ref().map_or(Json::Null, |r| {
+                        Json::objet([
+                            ("cauchy_c", Json::Nombre(r.c)),
+                            ("from_iteration", Json::Entier(r.debut as i64)),
+                            ("smoothing_voxels", Json::Nombre(r.lissage_vox)),
+                        ])
+                    }),
                 ),
                 ("deformation", Json::Bool(options.deformation)),
                 ("stage1", options.etape1.as_deref().map_or(Json::Null, chemin)),
@@ -550,15 +578,35 @@ pub fn executer(
 
     // super-résolution
     let t_sr = Instant::now();
-    let r = reconstruire(&plans, modele, reglages, device, |it| {
+    if let Some(rr) = &reglages.hqs.robuste {
         journal(format!(
-            "itération {:2} : σ_k {:.3}, gains {:?} ({:.0} s)",
+            "attache robuste : Cauchy c = {}, dès l'itération {}, lissage {} voxel(s)",
+            rr.c, rr.debut, rr.lissage_vox
+        ));
+    }
+    let r = reconstruire(&plans, modele, reglages, device, |it| {
+        let robuste = if it.attenues.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", part < 1/2 (reg, inv) {:?}",
+                it.attenues
+                    .iter()
+                    .map(|[a, b]| [(a * 1e4).round() / 1e4, (b * 1e4).round() / 1e4])
+                    .collect::<Vec<_>>()
+            )
+        };
+        journal(format!(
+            "itération {:2} : σ_k {:.3}, gains {:?}{robuste} ({:.0} s)",
             it.k,
             it.sigma_k,
             it.gains.iter().map(|g| (g * 1e3).round() / 1e3).collect::<Vec<_>>(),
             t_sr.elapsed().as_secs_f64()
         ))
     })?;
+    if !r.facteurs_robustes.is_empty() {
+        ecrire_facteurs_robustes(&sortie.join(FACTEURS_ROBUSTES), &r.facteurs_robustes)?;
+    }
     let affine = {
         let (n0, n1, n2) = r.volumes[0].1.dim();
         let centre = options.gnl_volume.as_ref().map_or([0.0; 3], |g| g.geometrie.centre_mm);

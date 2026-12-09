@@ -148,6 +148,9 @@ pub struct ResultatSr {
     pub gains: Vec<f64>,
     /// (plan, σ_p, w_p).
     pub poids: Vec<(String, f64, f64)>,
+    /// Attache robuste : facteurs (reg, inv) de chaque plan sur la grille mesurée, recalculés sur le z final ; vide sans
+    /// attache robuste.
+    pub facteurs_robustes: Vec<(String, [Array3<f32>; 2])>,
     pub rapport_hr: f64,
     pub sigma_hr: f64,
     pub sigma_y: f64,
@@ -364,6 +367,18 @@ pub fn reconstruire_assemble<S: FnMut(&Iteration)>(
         },
     );
     let secondes_hqs = t1.elapsed().as_secs_f64();
+    let facteurs_robustes = match &reglages.hqs.robuste {
+        Some(rr) => pb
+            .noms
+            .iter()
+            .zip(&pb.plans)
+            .map(|(n, p)| {
+                let [f0, f1] = crate::robuste::facteurs_plan(&p.op, &p.r.direct(&z), &p.y, rr);
+                (n.clone(), [vers_hote(f0), vers_hote(f1)])
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let mut volumes = Vec::new();
     let mut ecarts = Vec::new();
     for &alpha in &reglages.alphas {
@@ -384,6 +399,7 @@ pub fn reconstruire_assemble<S: FnMut(&Iteration)>(
             .zip(&pb.sigmas)
             .map(|(n, s)| (n.clone(), *s, pb.sigma_ref / s))
             .collect(),
+        facteurs_robustes,
         rapport_hr: pb.rapport_hr,
         sigma_hr: pb.sigma_hr,
         sigma_y: pb.sigma_y,
