@@ -118,48 +118,30 @@ pub fn executer_jointe(
     }
     std::fs::create_dir_all(sortie).map_err(erreur_e(sortie))?;
 
-    // entrées de chaque contraste et volume de J0
-    let mut problemes = Vec::new();
+    // volumes de J0 (le dossier J0 : sortie de `ulf_sr` avec `etape1/` dedans, ou dossier d'un calcul de
+    // `scripts/ulf_tour.sh`, `sr/` et `etape1/` côte à côte)
+    let dossiers_sr: Vec<PathBuf> = tours
+        .iter()
+        .map(|tour| {
+            if tour.j0.join("sr").join(contrat::ULF_RECALAGE).is_file() {
+                tour.j0.join("sr")
+            } else {
+                tour.j0.clone()
+            }
+        })
+        .collect();
     let mut volumes = Vec::new();
-    for tour in tours {
-        // J0 : sortie de `ulf_sr` (recalage, volumes) avec `etape1/` dedans, ou dossier d'un calcul de
-        // `scripts/ulf_tour.sh` (`sr/` et `etape1/` côte à côte)
-        let sr_j0 = if tour.j0.join("sr").join(contrat::ULF_RECALAGE).is_file() {
-            tour.j0.join("sr")
-        } else {
-            tour.j0.clone()
-        };
-        let recalages = lire_recalage(&sr_j0.join(contrat::ULF_RECALAGE))?;
-        let etape1 = tour.j0.join(contrat::ulf_etape1("x")).parent().unwrap().to_path_buf();
-        let plans = plans_depuis_dossiers(&tour.ismrmrd, recalages.clone(), &etape1)?;
-        let u = lire_volume(&sr_j0.join(contrat::ULF_VOLUMES[0].1))?;
-        let pb = assembler(&plans, &options.sr, device)?;
-        if pb.init.dims() != [u.dim().0, u.dim().1, u.dim().2] {
-            return Err(ErreurSr(format!(
-                "{} : volume de J0 {:?}, grille de référence {:?}",
-                tour.nom,
-                u.dim(),
-                pb.init.dims()
-            )));
-        }
-        let recs = pb.noms.iter().map(|n| recalages[n].clone()).collect::<Vec<_>>();
-        journal(format!("{} : plans {:?}", tour.nom, pb.noms));
-        problemes.push((pb, recs));
-        volumes.push(u);
+    for d in &dossiers_sr {
+        volumes.push(lire_volume(&d.join(contrat::ULF_VOLUMES[0].1))?);
     }
 
-    // J1.2 : chaque contraste recalé sur le premier (IM, grilles de 2 mm)
+    // J1.2 : chaque contraste recalé sur le premier (IM, grilles de 2 mm), avant d'assembler les problèmes : ses
+    // tenseurs (voxels × classes) prennent quelques Go, rendus au dispositif avant la suite
     let t = Instant::now();
     let reference = vers_2mm(&volumes[0].mapv(f32::abs));
     let mut recalages_c = vec![(tours[0].nom.clone(), None)];
     for (tour, v) in tours.iter().zip(&volumes).skip(1) {
-        // sur le CPU : quelques Go de tenseurs (voxels × classes) que la réserve du GPU garderait ensuite pour J1
-        let r = recaler_contrastes(
-            &reference,
-            &vers_2mm(&v.mapv(f32::abs)),
-            &options.contrastes,
-            &Device::flex(),
-        );
+        let r = recaler_contrastes(&reference, &vers_2mm(&v.mapv(f32::abs)), &options.contrastes, device);
         journal(format!(
             "recalage {} → {} : IM {:.4} → {:.4} (identité {:.4}{}), angles {:?}°, échelles {:?}, t {:?} mm",
             tour.nom,
@@ -173,6 +155,27 @@ pub fn executer_jointe(
             r.t
         ));
         recalages_c.push((tour.nom.clone(), Some(r)));
+    }
+    liberer(device);
+
+    // entrées de chaque contraste
+    let mut problemes = Vec::new();
+    for ((tour, sr_j0), u) in tours.iter().zip(&dossiers_sr).zip(&volumes) {
+        let recalages = lire_recalage(&sr_j0.join(contrat::ULF_RECALAGE))?;
+        let etape1 = tour.j0.join(contrat::ulf_etape1("x")).parent().unwrap().to_path_buf();
+        let plans = plans_depuis_dossiers(&tour.ismrmrd, recalages.clone(), &etape1)?;
+        let pb = assembler(&plans, &options.sr, device)?;
+        if pb.init.dims() != [u.dim().0, u.dim().1, u.dim().2] {
+            return Err(ErreurSr(format!(
+                "{} : volume de J0 {:?}, grille de référence {:?}",
+                tour.nom,
+                u.dim(),
+                pb.init.dims()
+            )));
+        }
+        let recs = pb.noms.iter().map(|n| recalages[n].clone()).collect::<Vec<_>>();
+        journal(format!("{} : plans {:?}", tour.nom, pb.noms));
+        problemes.push((pb, recs));
     }
     let secondes_recalage = t.elapsed().as_secs_f64();
 
@@ -201,6 +204,7 @@ pub fn executer_jointe(
         .collect();
     let j1 = estimer(&mut contrastes, &options.j1, device);
     let secondes_j1 = t.elapsed().as_secs_f64();
+    liberer(device);
     let mut q = 0;
     for c in &contrastes {
         for p in &c.noms_plans {
@@ -260,6 +264,7 @@ pub fn executer_jointe(
             t_sr.elapsed().as_secs_f64(),
         )?;
         srs.push((c.nom, r));
+        liberer(device);
     }
 
     let secondes_totales = t0.elapsed().as_secs_f64();
@@ -329,4 +334,10 @@ pub fn executer_jointe(
         secondes_j1,
         secondes_totales,
     })
+}
+
+/// Rend au dispositif la mémoire que sa réserve garde après les calculs terminés (GPU de 11 Go).
+fn liberer(device: &Device) {
+    let _ = device.sync();
+    device.memory_cleanup();
 }
