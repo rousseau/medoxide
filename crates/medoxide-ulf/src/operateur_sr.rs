@@ -43,6 +43,10 @@ fn en_lot(m: &Complexe<2>, b: usize) -> Complexe<3> {
     )
 }
 
+/// Variable d'environnement : nombre d'éléments visé par tenseur intermédiaire (défaut 24 millions). Plus petit, la
+/// mémoire du dispositif baisse au prix de plus de noyaux (reconstruction jointe sur un GPU de 11 Go).
+pub const VAR_PAQUET: &str = "MEDOXIDE_ULF_PAQUET_ELEMENTS";
+
 /// A_{p,a} d'un plan, pour ses deux acquisitions, sur le dispositif.
 #[derive(Clone, Debug)]
 pub struct OperateurSr {
@@ -84,8 +88,12 @@ impl OperateurSr {
         );
         assert_eq!(b0.dims(), dims_hr, "b0 hors de la grille fine");
         let echelle = (dims_br.iter().product::<usize>() as f64 / dims_hr.iter().product::<usize>() as f64).sqrt();
-        // paquet : environ 24 millions d'éléments par tenseur intermédiaire (m × N_x N_y N_z)
-        let paquet = (24_000_000 / dims_hr.iter().product::<usize>()).clamp(1, dims_br[0]);
+        // paquet : environ 24 millions d'éléments par tenseur intermédiaire (m × N_x N_y N_z), ou `VAR_PAQUET`
+        let budget = std::env::var(VAR_PAQUET)
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(24_000_000);
+        let paquet = (budget / dims_hr.iter().product::<usize>()).clamp(1, dims_br[0]);
         Self {
             dims_hr,
             dims_br,

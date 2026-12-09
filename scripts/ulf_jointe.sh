@@ -11,6 +11,8 @@
 # script attend (jusqu'à 12 h). Le premier contraste d'un sujet est la référence. Les sujets passent l'un après l'autre,
 # sorties dans $SORTIE/<sujet>/.
 #
+# ULF_JOINTE_PAQUETS (défaut « 8000000 3000000 1000000 ») : tailles des tenseurs intermédiaires essayées l'une après
+# l'autre (MEDOXIDE_ULF_PAQUET_ELEMENTS) tant que le GPU manque de mémoire.
 # ULF_JOINTE_ATTENTE_MIN (défaut 0) : avant chaque sujet, attendre que la machine n'ait aucun autre calcul (session tmux
 # job-*) pendant autant de minutes de suite : un seul calcul de tour tient dans la mémoire du GPU.
 set -euo pipefail
@@ -95,7 +97,19 @@ for sujet_spec in "$@"; do
     done
     attendre_gpu
     mkdir -p "$SORTIE/$sujet"
-    "$X/ulf_jointe" "$SORTIE/$sujet" "${TOURS[@]}" --dispositif "$DISPOSITIF" "${A_PRIORI[@]}" "${GNL[@]}" 2>&1 \
-        | tee "$SORTIE/$sujet/journal.txt" | grep -v "SR, itération" || { echo "ÉCHEC ulf_jointe $sujet"; echec=1; }
+    # mémoire du GPU : paquets plus petits à chaque échec par manque de mémoire
+    ok=0
+    for budget in ${ULF_JOINTE_PAQUETS:-8000000 3000000 1000000}; do
+        echo "$(date -u +%FT%TZ) ulf_jointe $sujet, paquets de $budget éléments"
+        if MEDOXIDE_ULF_PAQUET_ELEMENTS=$budget "$X/ulf_jointe" "$SORTIE/$sujet" "${TOURS[@]}" \
+            --dispositif "$DISPOSITIF" "${A_PRIORI[@]}" "${GNL[@]}" > "$SORTIE/$sujet/journal.txt" 2>&1; then
+            ok=1
+        fi
+        grep -v "SR, itération" "$SORTIE/$sujet/journal.txt" | tail -40
+        [ "$ok" = 1 ] && break
+        grep -q "out of device memory" "$SORTIE/$sujet/journal.txt" || break
+        mv "$SORTIE/$sujet/journal.txt" "$SORTIE/$sujet/journal-echec-$budget.txt"
+    done
+    [ "$ok" = 1 ] || { echo "ÉCHEC ulf_jointe $sujet"; echec=1; }
 done
 exit $echec
