@@ -15,6 +15,7 @@ pub mod drunet;
 pub mod entrees;
 pub mod etape1;
 pub mod gnl;
+pub mod gnl_rp;
 pub mod hqs;
 pub mod initialisation;
 pub mod inr;

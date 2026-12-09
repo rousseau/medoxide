@@ -2009,6 +2009,192 @@ pools de CubeCL gardent ce que l'étape 1 a alloué. Contournement : deux appels
 `1203-175159-medoxide-s11-c2`). Sur la PGX (128 Go) et sur Metal, la question ne se pose pas. Suite possible :
 `medx ulf` qui lance l'étape 1 dans un processus fils.
 
+## G1 : GNL (non-linéarité des gradients), conception (2026-12-04)
+
+Rien n'est codé. La GNL entre dans la chaîne de `medx ulf`. Le modèle est celui de Lucile, v2-final : un fichier JSON
+privé, harmoniques solides réelles l ≤ 4, R0 = 160 mm, repère des voies de gradient. Il n'est **jamais** dans le dépôt
+ni dans un message : medoxide lit un chemin donné (`--gnl <modele.json>` ou `MEDOXIDE_ULF_GNL`), et seule son empreinte
+SHA-256 va dans `provenance.json`.
+
+### Références
+
+- **Modèle et évaluation** : fmi `main`, `jungle/lucile/distortion_correction/gnl_clean/`. `gnlcal/harmonics.py` définit
+  S_lm(r) = (|r|/R0)^l Y_lm(θ, φ) avec les harmoniques sphériques réelles orthonormées (m > 0 : √2 (−1)^m Re Y_l^m ;
+  m < 0 : √2 (−1)^m Im Y_l^|m| ; S_1,−1 ∝ y, S_10 ∝ z, S_11 ∝ x). Le déplacement est d_k(r) = Σ c[k][lm] S_lm(r), en mm,
+  pris à la position vraie r ; la position encodée est q = r + d(r).
+- **Correction par paire** (« two-step ») : `gnlcal/correct.py`, `run_correction.py`. L'image de la paire, B0 retiré et
+  GNL encore présente sur la grille encodée q, est ramenée par out(r) = I(q(r)) · det ∇q, avec q = r + d(r), une seule
+  interpolation B-spline cubique (`scipy.ndimage.map_coordinates`, ordre 3).
+- **GNL dans R_p** (variante A de G0) : fmi `g0/sr-gnl` @ `bea9a12`, `jungle/francois/super_resolution/mo_gnl.py`. R_p lit
+  u (positions vraies) en chaque voxel natif q par r(q) = G⁻¹(q), avec G(r) = r + d(r) inversé par Newton (jacobien par
+  différences centrées, h = 0,5 mm) sur une grille grossière de 4 mm. Le déplacement r − q et le poids
+  1 / det ∇G(r(q)) sont ensuite interpolés de façon trilinéaire. Le poids est nul là où det ∇G ≤ 0,1 ou là où Newton
+  ne converge pas (au-delà de x ≈ +105 mm). L'option `x_max` ramène la correction à zéro (raccord cosinus).
+
+### Décisions (François, 2026-12-04)
+
+1. **Les deux.** La variante A de G0 entre dans R_p de la SR : l'attache reste aux k-spaces bruts. Le « two-step » de
+   Lucile sert de sortie de contrôle par plan, en parité avec `run_correction.py`.
+2. **l ≥ 2 seulement dans R_p.** Les termes l = 1 ne sont pas appliqués ; κ du recalage G6 les absorbe, comme dans G0
+   (κ ≈ moment de phase joué ×1,107 de la TSE de Magripy, `oxide/claude/ulf-modele-direct-unifie.md`). `l_min` reste
+   un réglage (défaut 2).
+3. **Validation sur les séances fantôme Spinloop** (Garage, postérieures à la calibration du 29/10), contre le CT de
+   référence (`garage:spinloop/exams/references/promri-170-90/ground-truth-2026-07/`), sans attendre les séances
+   TSEv2 du 2/11. **Voir « Données de validation » plus bas : aucune séance du 9 au 12/11 ne s'y prête.**
+
+### Remise à l'échelle des termes l = 1 : pas nécessaire, mais il reste une question d'échelle
+
+Avec l ≥ 2 seulement, la partie linéaire du modèle n'est pas appliquée : il n'y a rien à ramener à l'échelle de l'état
+calibré. Il reste un effet du second ordre. Les termes l ≥ 2 sont évalués aux positions natives nominales, et ces
+positions dépendent de l'échelle d'encodage de la séquence.
+- Pour la TSEv2 de Magripy, qui a servi à l'ajustement, le moment de phase joué vaut 1,107 fois le moment demandé.
+- Pour Spinloop, il vaut le moment demandé à 0,2 % près (`docs/machine/phase-moment-report.md`).
+
+Le modèle est ajusté en positions vraies : l'effet ne porte que sur le point où d est lu, pas sur ses coefficients. Il
+reste borné par |∇d| × (κ − 1) × |r|. Il sera mesuré (critère 2) et noté.
+
+### Conception
+
+- **Module `gnl`** dans `medoxide-ulf`. `ModeleGnl` (lecture du JSON, contrôle du repère, `l_min`), évaluation des S_lm
+  en `f64` sur l'hôte (polynômes homogènes de degré ≤ 4 : formules fermées, ou récurrence des fonctions de Legendre
+  associées), `deplacement(r)`, jacobien.
+- **R_p.** `GnlNative` comme dans G0 : inversion de G par Newton sur une grille grossière de 4 mm qui couvre la grille
+  native, puis interpolation trilinéaire du déplacement et du poids. C'est le point d'insertion prévu dans le calcul des
+  coordonnées sources de R_p depuis G2. L'adjoint suit sans changement (même interpolation, même poids).
+- **Contrôle « two-step »** : pour chaque plan, u de l'étape 1 ramenée par q = r + d(r), B-spline cubique, × det ∇q.
+  Sortie `gnl/<plan>.nii.gz` de `medx ulf --gnl`, avec le déplacement `gnl/<plan>_d_mm.nii.gz`. `l_min` est réglable pour
+  la parité (1 comme `run_correction.py`, 2 comme R_p).
+- **`medx ulf --gnl <modele.json> [--gnl-lmin 2] [--gnl-xmax <mm>]`** ; `provenance.json` reçoit l'empreinte du modèle,
+  `l_min` et `x_max`, jamais les coefficients.
+- **Lecture du JSON.** Le workspace n'a pas de lecteur JSON (`medoxide_core::json` ne fait qu'écrire). Deux voies :
+  `serde_json` en dépendance directe (il est déjà dans `Cargo.lock`, tiré par Burn), ou un petit lecteur dans
+  `medoxide_core::json`. **Décision (François, 2026-12-04, 21:34 UTC) : `serde_json`** en dépendance directe de
+  `medoxide-ulf` (déjà dans `Cargo.lock` par Burn).
+
+### Critères (écrits avant le code)
+
+1. **Harmoniques** : S_lm de Rust contre `harmonics.solid_harmonics` (scipy) sur 2000 points tirés dans une boule de
+   200 mm (cas versionné, `scripts/cas_gnl.py`), l ≤ 4 : écart ≤ 1e-12 relatif en `f64`. d(r) du modèle v2-final : ≤ 1e-12 mm près.
+2. **Carte de déplacement et inversion** : sur la grille native de chaque plan de sub000 (géométrie seule),
+   déplacement r(q) − q de `GnlNative` contre celui de `mo_gnl.GnlNative.displace` (fmi `g0/sr-gnl`) : ≤ 1e-6 mm
+   (max) ; poids ≤ 1e-6 relatif ; mêmes voxels à poids nul. Rapporté sans seuil : l'effet d'une erreur d'échelle
+   d'encodage de 10,7 % (κ − 1) sur d, dans la région de la tête (x ≤ 105 mm).
+3. **R_p avec GNL** : contre `FoldedResampler` de fmi `g0/sr-gnl` (même recalage, l_min = 2), direct et adjoint
+   ≤ 1e-5 relatif (seuil de G2.1) ; produit scalaire ≤ 1e-12 en `f64`.
+4. **Contrôle « two-step »** : à u de l'étape 1 identique, image ramenée contre `correct.correct_volume` (two-step) :
+   seuil fixé après une mesure `f32` / `f64` de la référence elle-même (attendu : ≤ 1e-5 relatif dans l'objet).
+5. **SR avec GNL** : sur sub000 (données antérieures à la calibration, comme G0), `ulf_sr` / `medx ulf --gnl` avec le
+   recalage de fmi contre `mo_sr1mm --gnl` de G0 : critère de G4.4 (enveloppe des ré-exécutions de fmi). Isole le
+   portage de la question de validité des données.
+6. **Validation géométrique** : erreur aux patchs du CT, comme dans `correction_results.ipynb`, sur une séance
+   postérieure à la calibration ; **en attente de données** (plus bas).
+7. **Plates-formes** : tests sans données privées (S_lm contre des formules cartésiennes, inversion sur un modèle
+   synthétique, R_p avec un champ synthétique, produit scalaire) sur les trois architectures.
+
+### Données de validation : aucune séance multi-plans reg/inv du 9 au 12/11
+
+Inventaire des `raw.h5` de `garage:spinloop/exams/phantom/promri-170-90` (en-têtes ISMRMRD : matrice, `axes`,
+`read_sign`), du 9 au 12/11 :
+- les acquisitions 3D (115 × 115 × 45 ou 230 × 115 × 45) sont toutes dans le seul plan `yzx`, et toutes en lecture
+  normale (`read_sign` = 1) : ce sont des répétitions, pas des paires reg/inv ;
+- les seules paires de polarités opposées sont `x-read-pos` / `x-read-neg` : 115 × 32 × 16, axes `xyz`, basse
+  résolution, un plan.
+
+Il n'y a donc ni paire reg/inv en 3D, ni trois plans : ni l'étape 1 (qui veut une paire), ni la SR (qui veut trois
+plans) ne tournent sur ces séances. Plus tard, le 27/11 (séances `T0715`, `T0753`, `T0824`, `T1143` / `T1217`), il y a
+des paires 3D reg/inv 230 × 115 × 45 (lecture suréchantillonnée ×2), dans le seul plan `yzx`. Elles permettraient une
+validation par plan (étape 1, contrôle « two-step », erreur aux patchs du CT), pas la SR. Le choix est posé à François.
+
+**Décision (François, 2026-12-04, 21:34 UTC) : (a) + (b).** Tout de suite, validation plan par plan sur les paires 3D
+reg/inv `yzx` du 27/11 : étape 1, contrôle « two-step », erreur aux patchs du CT. La validation de la SR avec GNL se
+fera sur une séance fantôme Spinloop dédiée, trois plans en reg/inv : celle du jalon S1, à préparer côté Spinloop.
+Le critère 6 se lit donc par plan pour l'instant.
+
+## G1 : résultats (2026-12-04, en cours)
+
+**Critère 1, harmoniques : tenu** (`tests/gnl.rs`, cas `tests/donnees/gnl_harmoniques.h5` écrit par
+`scripts/cas_gnl.py` avec fmi `main`) : écart relatif L2 à `solid_harmonics` 6,8e-16 sur 2000 points, l ≤ 4, origine
+comprise. Évaluation par la récurrence cartésienne (sans angles), contrôlée aussi contre les formules de l ≤ 2 (1e-15),
+le laplacien nul et l'homogénéité de degré l. Le déplacement d(r) du modèle v2-final attend la lecture du JSON
+(décision sur `serde_json`).
+
+**Critère 2, G⁻¹ sur la grille native : tenu** (calcul `1204-223957-medoxide-g1-c2`, RTX ; cas
+`scripts/cas_gnl_native.py`, fmi `g0/sr-gnl` @ bea9a12, en `float64`, modèle v2-final, l_min = 2 ; fichiers de cas
+privés, hors du dépôt). Grilles natives étendues de G0 (yz 230 × 230 × 320, xy 230³, zx 230 × 320 × 230), un point sur
+cinq :
+
+| | yz | xy | zx | seuil |
+|---|---|---|---|---|
+| position vraie, écart max (mm), sans x_max | 5,6e-8 | 3,2e-14 | 5,6e-8 | 1e-6 |
+| idem, x_max = 105 mm (raccord 20 mm) | 1,1e-13 | 3,2e-14 | 1,1e-13 | 1e-6 |
+| poids, écart relatif max (sans x_max ; avec) | 2,2e-13 ; 1,1e-14 | 1,5e-13 ; 6,8e-15 | 2,2e-13 ; 1,1e-14 | 1e-6 |
+| poids nuls différents | 0 | 0 | 0 | 0 |
+| grille grossière sans antécédent fiable | 0,39 % | 0 | 0,39 % | |
+
+L'écart de 5,6e-8 mm est la tolérance de Newton (1e-6 mm) traversée dans un ordre d'opérations différent, aux points
+proches de la zone non inversible. Inversion : 3 à 4 s par plan sur un cœur.
+
+**Échelle d'encodage (rapporté sans seuil).** Sur une boule de 100 mm (x ≤ 105 mm), le modèle donne |d| (l ≥ 2) de
+1,29 mm en médiane et de 7,9 mm au plus. Si les positions natives nominales sont fausses de 10,7 %, d change :
+- sur l'axe y seul : 0,11 mm en médiane, 0,53 mm au P95, 0,94 mm au plus ;
+- sur l'axe z seul : 0,14 / 0,73 / 1,31 mm ;
+- sur les trois axes : 0,45 / 1,31 / 2,91 mm.
+
+Pour les séances Spinloop (moment de phase à 0,2 %), les positions nominales sont justes : la remise à l'échelle n'est
+pas nécessaire, comme décidé. Pour les données de la TSE de Magripy (sub000, subB, comme dans G0), d est lu à des
+positions de phase fausses de 10,7 %. C'est une erreur de l'ordre du demi-millimètre, que la variante A de G0 avait
+aussi ; le critère 5 la reproduit à l'identique.
+
+**Critère 3, R_p avec GNL : non tenu tel qu'écrit, tenu au seuil amendé de G2.1** (calcul
+`1204-224828-medoxide-g1-c3b`, RTX, CPU ; cas `scripts/cas_gnl_rp.py`, `FoldedResampler(..., gnl=GnlNative(...))` de
+fmi `g0/sr-gnl` en `float32`, recalage de fmi de sub000, grille de référence étendue à 320, l_min = 2, sans x_max ;
+fichier de cas privé) :
+
+| | yz | xy | zx | seuil écrit | seuil amendé de G2.1 |
+|---|---|---|---|---|---|
+| direct (L2 relatif) | 4,6e-6 | 5,7e-6 | 5,6e-6 | 1e-5 | 5e-5 |
+| adjoint | 1,19e-5 | 1,18e-5 | 1,45e-5 | 1e-5 | 5e-5 |
+| produit scalaire, `f64` (modèle synthétique, `rp_gnl_produit_scalaire`) | ≤ 1e-12 | | | 1e-12 | |
+
+Le critère renvoyait au « seuil de G2.1 » en recopiant sa valeur d'origine (1e-5). G2.1 a été amendé à 5e-5 le 30/11
+pour la même cause : fmi calcule les coordonnées de `grid_sample` en `float32`, alors que Rust les calcule en `f64`
+(sans GNL, R_p était à 1,5–2,1e-5 de fmi). Avec la GNL, la position vraie interpolée par `GnlNative` passe aussi par le
+`float32` de PyTorch dans fmi. **Amendement proposé** : seuil du critère 3 = celui de G2.1 amendé (5e-5), produit
+scalaire inchangé.
+**Décision (François, 2026-12-05, 06:54 UTC) : amendement accepté.** Critère 3 tenu au seuil de 5e-5 (direct 5,7e-6,
+adjoint 1,5e-5 au plus).
+
+**Critère 4, contrôle « two-step » : tenu.** `gnl::corriger_two_step` : q = r + d(r) en chaque voxel, det ∇q par
+`numpy.gradient`, B-spline cubique de `scipy.ndimage.map_coordinates(order=3, mode="constant")` reproduite (préfiltre
+de bord en miroir, coefficients prolongés en miroir, zéro hors de [0, n − 1]). Les deux calculs sont en `f64` : la
+mesure `f32` / `f64` prévue pour fixer le seuil n'a pas lieu d'être.
+- B-spline seule contre scipy, 500 points dedans et dehors : 1,1e-15.
+- Cas synthétique versionné (`scripts/cas_gnl_two_step.py synthetique`, modèle synthétique) : image 7,8e-16 (l_min = 1)
+  et 7,5e-16 (l_min = 2), det ∇q 3e-15.
+- Étape 1 de sub000, plan yz, modèle réel, l_min = 1 comme `run_correction.py` (calcul `1205-075756-medoxide-g1-c4`,
+  cas privé) : 1,0e-15, en 0,2 s.
+
+**`medx ulf --gnl <modele.json> [--gnl-lmin 2] [--gnl-xmax <mm>]`** (ou `MEDOXIDE_ULF_GNL`) : la GNL entre dans R_p de
+toutes les SR de la chaîne (finale et intermédiaires du recalage) ; chaque plan reçoit le contrôle `gnl/<plan>.nii.gz`
+(module de l'étape 1 corrigée, ordre x, y, z du repère des gradients, pas natifs). Sortie facultative de la table du
+contrat (`requise: false`). La GNL exclut la déformation de lecture (refus sans `--no-deformation`). `provenance.json` :
+chemin et SHA-256 du modèle, `l_min`, `x_max`, durée du contrôle ; jamais les coefficients (test
+`la_chaine_avec_gnl_ecrit_le_controle_two_step`).
+
+**Critère 6 par plan : mesure précisée avant le calcul (2026-12-05).** Le notebook de Lucile ne chiffre pas d'erreur
+aux patchs ; son README compare les images corrigées à l'IRM 1,5 T posée (NCC, Dice). Mesure retenue, celle de
+`mo_phantom_deformation.py` de G0 (blocs) adaptée à un seul plan :
+- **Images.** Pour chaque paire 3D reg/inv `yzx` du 27/11 : |u| de l'étape 1 (B0 retiré, GNL présente) et |u| corrigée
+  par le « two-step » (l_min = 2), rééchantillonnées à 1 mm dans le repère des gradients (B-spline cubique).
+- **Référence.** L'IRM 1,5 T du fantôme sur la grille du CT (`phantom_MRI04_iso1mm_N4.nii.gz`, vérité terrain
+  2026-07). Elle est posée sur chaque image par un recalage rigide (48 permutations signées essayées par corrélation,
+  puis affinage SimpleITK), dans la région x ≤ 105 mm.
+- **Blocs.** Blocs de 24 mm tous les 8 mm dans le fantôme ; décalage par corrélation croisée (recherche ± 12 mm,
+  affinage parabolique) ; on garde les blocs structurés (pic de NCC > 0,6), comme G0.
+- **Ce qu'on rapporte.** RMS, P95 et maximum de |d| sur les blocs x ≤ 105 mm, avant et après la GNL, par paire.
+- **Critère.** Le RMS après la GNL est plus petit qu'avant sur chaque paire. Les chiffres sont rapportés tels quels.
+  L'erreur résiduelle mêle B0 et recalage rigide ; il n'y a pas de seuil absolu, faute de référence de dispersion.
+
 
 ## Tour de Spinloop et G1 (GNL) : conception et critères (2026-12-03)
 
@@ -2240,3 +2426,273 @@ PGX (blocs de 16 lignes, autre GPU). Durées : Rust 140 à 143 s par plan, fmi 3
 avec la dispersion CUDA / CPU, sont tenus (6 sur 6 : perte ≤ 5,3e-7, gradient ≤ 6,8e-5). Les sorties de la PGX
 d'avant le miroir s'écartent des transformations finales de Rust de 0,23 mm (yz), 0,49 mm (xy) et 0,15 mm (zx) au
 plus. C'est l'effet du miroir sur la déformation, rapporté sans seuil.
+
+## G1 : suite (2026-12-05 au 2026-12-07)
+
+**Après la fusion de `main` (#33, G1 « tour de Spinloop » : GNL appliquée au volume super-résolu).** Le modèle de GNL
+est celui de `gnl.rs` de `main` : convention de l'ADR 0035, signes des axes, empreinte. Le code de la variante A
+(inversion de G, `GnlNative`, R_p avec GNL, « two-step », B-spline cubique) passe dans `gnl_rp.rs` et s'appuie sur ce
+modèle ; `l_min` = 2 s'y obtient par `sans_lineaire`. Les deux corrections coexistent dans la chaîne :
+- `--gnl` (R_p et contrôle par plan) ;
+- `gnl_volume` (volume super-résolu, `ulf_sr --gnl` de `main`).
+
+**Décision (François, 2026-12-07, 09:29 UTC)** : garder les deux corrections, en options séparées de la chaîne.
+
+Critères relancés après ce déplacement (calcul `1207-102527-medoxide-g1-c234`, RTX) :
+- **critère 1** : harmoniques de `main` à 7,3e-16 de fmi ;
+- **critère 2** : G⁻¹ natif à au plus 9,3e-8 mm (seuil 1e-6), poids à 2,8e-13 ;
+- **critère 3** : R_p direct à au plus 5,7e-6, adjoint à au plus 1,45e-5 (seuil 5e-5) ;
+- **critère 4** : « two-step » réel à 1,1e-15.
+
+Les quatre restent tenus.
+
+**Critère 5, SR de sub000 avec GNL contre G0 : non tenu tel qu'écrit** (calcul `1205-080659-medoxide-g1-sr`, PGX,
+CUDA). `medx ulf --stage1 --registration --gnl --gnl-lmin 2 --gnl-xmax 105` a été comparé à `mo_sr1mm --gnl` de G0
+(calcul `1125-225405`, RTX), avec l'étape 1 de P1, `registration_fine` et le même a priori.
+- Volume à α = 1 : 1,67e-5 en L2 relatif, pour un seuil de G4.4 de 4,44e-6 (3 × la dispersion de fmi sans GNL).
+- Écarts aux données (Rust) : 1,5024 / 1,8137 / 1,5367 (yz / xy / zx, α = 1).
+- Cause probable, à vérifier avant tout amendement : la même que pour le critère 3. fmi calcule en `float32` les
+  positions vraies que `GnlNative` interpole (R_p avec GNL à 1,2–1,5e-5 de fmi en adjoint), et le PnP-HQS les traverse
+  à chaque itération. L'enveloppe de G4.4 a été mesurée sans GNL.
+- À décider : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0), ou porter le seuil à celui que donnent
+  les écarts de R_p.
+- **Décision (François, 2026-12-07, 09:29 UTC)** : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0
+  sur la RTX), recalculer le seuil comme pour G4.4 (3 × le plus grand écart entre exécutions), puis conclure.
+
+**Critère 6 par plan : étape 1 et « two-step » faits, mesure contre l'IRM 1,5 T à lancer** (calcul
+`1205-080606-medoxide-g1-plans3`, PGX ; la RTX manquait de mémoire, partagée avec un autre `ulf_sr`). Les cinq paires
+3D `yzx` du 27/11 ont été lues : plan dérivé de `axes`, lecture inversée retournée comme l'écrivain de fmi. Étape 1 :
+3400 à 5150 s par paire sur un GB10 partagé (grille de lecture de 230 points, suréchantillonnée ×2) ; « two-step » en
+0,3 à 0,5 s.
+
+**Critère 6 par plan : non tenu** (calcul `1207-103850-medoxide-g1-c6-blocs`, PGX, `scripts/g1_eval_plans.py` ; images
+du calcul `1205-080606-medoxide-g1-plans3` ; référence : IRM 1,5 T `phantom_MRI04_iso1mm_N4`). Déplacements de blocs,
+x ≤ 105 mm :
+
+| paire (27/11) | blocs avant / après | RMS avant → après (mm) | P95 avant → après (mm) | critère |
+|---|---|---|---|---|
+| T0715 a2-read | 2145 / 2149 | 1,818 → 1,802 | 3,40 → 3,41 | tenu |
+| T0753 o1-t1w | 2113 / 2130 | 1,786 → 1,799 | 3,28 → 3,13 | non tenu |
+| T0753 o1-t2w | 2149 / 2161 | 2,383 → 2,414 | 4,52 → 4,53 | non tenu |
+| T0824 t1-o1-t2w | 2154 / 2195 | 2,331 → 2,336 | 4,34 → 4,38 | non tenu |
+| T1143/T1217 t2wa16 | 618 / 656 | 3,043 → 3,122 | 5,34 → 5,38 | non tenu |
+
+La correction ne change le RMS que de −1 % à +3 %, alors que |d| (l ≥ 2) vaut 1,3 mm en médiane dans la tête : la
+mesure ne voit pas la GNL, dans un sens comme dans l'autre. Hypothèses, non vérifiées :
+1. **Signes des axes.** Le modèle est appliqué avec les signes (1, 1, 1), et la convention des axes des séances Spinloop
+   antérieures au contrat multiplane-1 (axes, `phase_sign`) n'est pas établie (ADR 0035 : `signes`).
+2. **Sensibilité de la mesure.** Les erreurs propres à la mesure (B0 résiduel, contraste IRM 1,5 T contre ULF, pose
+   rigide, voxel de 5 mm selon x) sont peut-être de l'ordre de |d|.
+
+Diagnostics proposés, sans toucher au critère : appliquer une GNL connue à la référence elle-même pour vérifier que la
+mesure la retrouve ; puis essayer les 8 combinaisons de signes sur une paire.
+
+**Critère 5 avec le seuil mesuré : non tenu** (décision du 7/12 ; deux ré-exécutions de G0 avec GNL, calcul
+`1207-103834-fridge-magnet-imaging-g1-c5-g0x2`, RTX, mêmes entrées que `1125-225405`).
+
+| | écart relatif L2, volume α = 1 |
+|---|---|
+| fmi : G0 − exécution 1 / G0 − exécution 2 / exécution 1 − exécution 2 | 1,34e-7 / 1,25e-7 / 1,27e-7 |
+| seuil (3 × le plus grand, règle de G4.4) | 4,0e-7 |
+| Rust (`1205-080659-medoxide-g1-sr`) − G0 / exécution 1 / exécution 2 | 1,673e-5 / 1,674e-5 / 1,673e-5 |
+
+Écarts aux données (α = 1, yz / xy / zx) : Rust 1,5024 / 1,8137 / 1,5367, contre 1,5028 / 1,8143 / 1,5364 pour fmi, soit
+au plus 0,04 %. Avec GNL, fmi est reproductible à 1e-7 près ; l'écart de Rust (1,7e-5) est donc systématique, et non un
+bruit de GPU. Sans GNL, le même portage était à 2,4e-6 de fmi (G5.3) : la GNL ajoute environ 1,6e-5.
+
+Cause probable, à vérifier : les positions vraies que fmi interpole en `float32` (`GnlNative.displace` puis
+`grid_sample`), contre `f64` dans Rust. R_p avec GNL est à 5,7e-6 en direct et 1,45e-5 en adjoint du R_p de fmi
+(critère 3), et les douze itérations PnP-HQS traversent R_p et son adjoint. **Diagnostic proposé** : refaire G0 avec
+les coordonnées de `_grid` et de `GnlNative._interp` en `float64` (correctif local de fmi, comme pour G2.1), puis
+comparer à Rust. Si l'écart tombe sous 4e-7, la cause est établie : amender le critère 5 comme G2.1 et le critère 3.
+Sinon, chercher la différence de méthode.
+
+**Diagnostics du critère 6** (décision du 2026-12-07, 10:19 UTC ; calcul `1207-112005-medoxide-g1-c6-diag`, PGX,
+`scripts/g1_diag_c6.py`, paire T0715 a2-read) :
+
+(a) **Sensibilité de la mesure.** Dans le fantôme posé (x ≤ 105 mm), la GNL (l ≥ 2) vaut |d| = 0,93 mm en RMS,
+1,78 mm au P95 et 2,97 mm au plus. On applique cette GNL connue à la référence posée.
+
+| comparaison | blocs | RMS (mm) | P95 (mm) | max (mm) |
+|---|---|---|---|---|
+| référence contre elle-même | 2613 | 0,000 | 0,000 | 0,000 |
+| référence déformée contre référence | 2609 | 0,567 | 1,117 | 2,296 |
+| référence déformée, mesure complète (pose comprise) | 2609 | 0,566 | 1,137 | 2,179 |
+
+La mesure voit la GNL (les blocs de 24 mm en lissent une partie : 0,57 mm pour 0,93 mm en RMS), et la pose rigide ne
+l'absorbe pas. Mais sur les images du 27/11, le RMS sans correction vaut déjà 1,82 mm. Si les deux sources d'erreur
+sont indépendantes, il reste √(1,82² − 0,57²) ≈ 1,73 mm qui ne viennent pas de la GNL. Corriger la GNL au mieux ne
+ferait donc baisser le RMS que d'environ 5 %, au niveau des écarts entre paires et entre images (−1 % à +3 % mesurés).
+
+(b) **Signes des axes** (« two-step » de |u|, l ≥ 2) :
+
+| signes (x, y, z) | sans GNL | +++ | ++− | +−+ | +−− | −++ | −+− | −−+ | −−− |
+|---|---|---|---|---|---|---|---|---|---|
+| RMS (mm) | 1,818 | 1,804 | 1,826 | 1,807 | 1,824 | 1,783 | 1,841 | 1,775 | 1,792 |
+| P95 (mm) | 3,40 | 3,43 | 3,41 | 3,34 | 3,42 | 3,23 | 3,42 | 3,29 | 3,26 |
+
+Les huit combinaisons restent à ±2 % les unes des autres : la mesure ne sépare pas les signes. Les plus bas sont −−+
+et −++ (x négatif), un indice sans plus.
+
+**Lecture.** Le critère 6 n'est pas tenu parce que, sur ces images, la mesure par blocs est dominée par d'autres
+erreurs, d'environ 1,7 mm : B0 résiduel le long de la lecture, contraste IRM 1,5 T contre ULF, voxel de 5 mm selon x.
+Il ne l'est pas parce que la GNL serait mal appliquée. Les données du 27/11 ne permettent pas de trancher, ni sur la
+GNL, ni sur les signes. Voies possibles :
+- les composantes de phase seules (sans le B0 de lecture), comme l'ajustement de Lucile ;
+- les patchs du CT de `gnlcal.features` ;
+- la séance dédiée trois plans du jalon S1, où la SR réduit le B0 résiduel.
+Ces voies sont à décider.
+
+**Critère 6, nouvelle mesure (décision de François, 2026-12-07, 11:15 UTC ; écrite avant le calcul).** (1) Tout de
+suite, sur les paires du 27/11 : composantes de phase seules, patchs du CT comme l'ajustement de Lucile
+(`gnlcal.features`, fmi `main`). (2) Validation finale sur la séance fantôme trois plans du jalon S1.
+
+Mesure (1), `scripts/g1_patchs_ct.py`, par paire :
+- **Volumes.** u de l'étape 1 (complexe, B0 retiré, GNL présente), mis dans l'ordre (x, y, z) ; u corrigée par le
+  « two-step » (`correct_volume`, l ≥ 2, en `float64` : identique à `gnl_rp` à 1e-15). Ce sont les analogues des
+  volumes `corrected_<lecture>` de `group_volumes`.
+- **Pose et patchs.** Le CT seuillé (vérité terrain 2026-07) donne le gabarit d'eau et les patchs
+  (`ct_template_and_features`, réglages `ct` et `matching` de `config.json` de Lucile). Le fantôme est posé
+  rigidement sur chaque volume, séparément (`find_pose`, 48 orientations, score par patchs). Les patchs sont mesurés à
+  deux niveaux (`measure_volume`, `match_readout` = None comme pour un volume corrigé de B0).
+- **Composantes retenues.** On ne garde que les composantes des patchs le long des deux axes de phase (pas la lecture,
+  où le B0 résiduel domine), patchs acceptés (`reason` = 0), x ≤ 105 mm. Résidu = position mesurée − position du CT
+  posé.
+- **Critère.** Sur chaque paire, le RMS des composantes de phase après la GNL est au plus 0,85 fois celui d'avant
+  (réduction d'au moins 15 %). Ce seuil vient d'un ordre de grandeur posé avant la mesure : |d| ≈ 0,5 mm par
+  composante dans le fantôme, et un résidu de l'ordre de 0,6 mm par composante dans la validation de Lucile.
+- **Rapporté sans seuil.** Nombre de patchs, RMS avant et après, corrélation entre le résidu avant correction et la
+  prédiction d du modèle aux mêmes points.
+
+**Diagnostic f64 du critère 5** (décision du 2026-12-07, 11:14 UTC). G0 a été refait sur la PGX avec le R_p de fmi en
+`float64` (`scripts/fmi_rp_f64.py` sur une copie de fmi @ bea9a12 : grille, poids de la GNL, `grid_sample` direct et
+adjoint ; sorties ramenées en `float32`). Mêmes entrées que G0.
+
+| comparaison (volume, α = 1, L2 relatif) | écart |
+|---|---|
+| fmi R_p `f64` − G0 (R_p `f32`) | 4,46e-5 |
+| Rust − fmi R_p `f64` | 4,32e-5 |
+| Rust − G0 | 1,67e-5 |
+| ré-exécutions de G0 entre elles (même arithmétique) | 1,3e-7 |
+
+Écarts aux données de fmi en `f64` : 1,5029 / 1,8144 / 1,5362 (α = 1), à 0,01 % de G0.
+
+**Lecture.** L'écart ne tombe pas sous 4e-7, et il ne s'explique pas par un passage de fmi en `f64` qui rapprocherait
+fmi de Rust. Le seul changement de précision de R_p déplace fmi lui-même de 4,5e-5, soit trois fois plus que l'écart
+de Rust à G0. Le résultat de la SR avec GNL est donc sensible, à quelques 1e-5 près, à l'arrondi de R_p : le PnP-HQS et
+le DRUNet amplifient les écarts au fil des douze itérations. Les ré-exécutions de fmi (1,3e-7) ne mesurent que la
+reproductibilité à arithmétique identique, pas cette sensibilité. Rust, qui garde ses poids d'interpolation en `f32`,
+est entre les deux variantes de fmi (1,7e-5 de l'une, 4,3e-5 de l'autre).
+
+Aucune différence de méthode n'apparaît : les écarts aux données concordent à 0,04 %, et les critères 2 à 4 tiennent
+opérateur par opérateur. **Amendement proposé** : seuil du critère 5 = l'écart de fmi à lui-même quand seule la
+précision de R_p change, 4,5e-5, au lieu de la dispersion des ré-exécutions. Rust (1,67e-5) le tient.
+**Décision (François, 2026-12-07, 14:18 UTC) : amendement accepté.** Critère 5 tenu au seuil de 4,5e-5 (Rust à
+1,67e-5 de G0).
+
+**Critère 6, mesure par les patchs du CT (composantes de phase) : non tenu, tenu sur 1 paire sur 5** (calcul
+`1207-121900-medoxide-g1-c6-patchs`, PGX, `scripts/g1_patchs_ct.py`) :
+
+| paire (27/11) | patchs avant / après | RMS phase avant → après (mm) | rapport | corrélation résidu–d avant / après | critère (≤ 0,85) |
+|---|---|---|---|---|---|
+| T0715 a2-read | 1305 / 1294 | 2,146 → 1,710 | 0,797 | +0,61 / +0,32 | tenu |
+| T0753 o1-t1w | 1282 / 1291 | 1,940 → 1,774 | 0,914 | +0,42 / +0,03 | non tenu |
+| T0753 o1-t2w | 928 / 928 | 3,410 → 3,946 | 1,157 | −0,40 / −0,54 | non tenu |
+| T0824 t1-o1-t2w | 967 / 956 | 3,282 → 3,841 | 1,170 | −0,43 / −0,57 | non tenu |
+| T1143/T1217 t2wa16 | 305 / 262 | 6,873 → 5,931 | 0,863 | −0,55 / −0,65 | non tenu |
+
+**Lecture.** Les deux paires T1w se comportent comme on l'attend si la GNL est juste. Avant la correction, le résidu
+suit la prédiction d du modèle (corrélation +0,61 et +0,42). Après, cette corrélation tombe (+0,32 et +0,03), et le
+RMS baisse de 20 % et de 9 %. Les trois paires T2w montrent l'inverse : le résidu est anticorrélé à d (−0,40 à −0,55),
+la correction l'aggrave, et le RMS de départ est grand (3,3 à 6,9 mm).
+
+Hypothèse, non vérifiée : sur les T2w, la pose de 48 orientations tombe sur le demi-tour autour de x. Le README de
+Lucile le signale : le fantôme est presque symétrique par un demi-tour autour de x, le score ne sépare pas 0° de 180°,
+et la rotation doit être donnée. Un demi-tour change le signe des composantes de phase du résidu, ce qui donne une
+anticorrélation. **Diagnostic proposé** : imposer aux paires T2w la pose (orientation, miroir) trouvée sur la paire
+T1w de la même séance, puis remesurer, sans toucher au critère.
+
+## Information mutuelle pour le B0 de l'étape 1 (E83, 2026-12-07)
+
+Demande de François du 2026-12-07 : remplacer la LNCC par l'information mutuelle (IM) dans la fonction de coût, et
+vérifier si c'est plus robuste. Robin a fait des essais : IM locale dans les seuls termes B0, carnets
+`jungle/robin/RoRecon/5_*_MI*` de fmi. Décision de François (14:19 UTC) : la robustesse est mesurée d'abord en Python,
+dans fmi ; on ne porte en Rust que si le verdict est positif. Protocole et verdict écrits avant les calculs : fmi,
+branche `im/robustesse`, `jungle/francois/im_robustesse/README.md`.
+
+Dans medoxide-ulf, la LNCC sert aux termes `b0` de la méthode B et de l'étage joint (`pertes.rs`), et à l'ancrage
+`image` de l'étage joint. Le recalage G6 utilise une NCC globale, et la SR l'attache aux k-spaces. Le portage éventuel
+porterait sur les deux termes `b0` (option `--cout lncc|im` de `medx ulf`) ; l'IM dérivable est à écrire en Burn
+(histogramme joint doux, sans dépendance nouvelle).
+
+**Diagnostic de pose du critère 6** (décision du 2026-12-07, 14:19 UTC ; calcul `1207-152025-medoxide-g1-c6-pose`,
+PGX). Les paires T2w reçoivent l'orientation (rotation, miroir) trouvée sur la paire T1w de T0753, avec une recherche
+réduite à ± 10° autour de x. Seule T0753 o1-t2w est de la même séance ; T0824 et T1143 sont des séances voisines.
+
+| paire | RMS phase avant → après (mm) | rapport | corrélation résidu–d avant / après |
+|---|---|---|---|
+| T0753 o1-t2w | 3,318 → 3,847 | 1,159 | −0,44 / −0,57 |
+| T0824 t1-o1-t2w | 3,145 → 3,805 | 1,210 | −0,44 / −0,58 |
+| T1143/T1217 t2wa16 | 7,583 → 7,006 | 0,924 | −0,52 / −0,58 |
+
+Avec la pose imposée, les résultats ne changent presque pas : **l'hypothèse du demi-tour est écartée.** Les T2w restent
+anticorrélées à d, alors que les T1w sont corrélées. Sur les T2w, l'image se comporte donc comme si la GNL y jouait avec
+le signe opposé, ou comme si un autre déplacement, anticorrélé à d, s'y ajoutait. Pistes, non vérifiées :
+- un signe de codage de phase propre à la séquence T2w (`phase_sign`, axes) ;
+- une inversion reg/inv dans ces séances ;
+- un B0 résiduel corrélé à d.
+
+À examiner sur les en-têtes et les tables d'événements de Spinloop, avant toute conclusion sur la GNL des T2w.
+
+**En-têtes Spinloop des paires du 27/11, en lecture seule** (décision du 2026-12-07, 16:47 UTC). Sources : les
+`raw.h5`, `sequence.seq` ([DEFINITIONS]), `plan.json`, `calibration.toml` et `timing.json` de T0715 (a2-read),
+T0753 (o1-t1w, o1-t2w), T0824 (t1-o1-t2w), T1143 et T1217 (t2wa16).
+
+| | T1w (T0715 a2-read, T0753 o1-t1w) | T2w (T0753 o1-t2w, T0824, T1143/T1217) |
+|---|---|---|
+| `axes`, `PhaseSign`, `phase_sign` | yzx, 1, 1 | yzx, 1, 1 |
+| `read_sign` reg / inv, `ReadPolarity` | 1 / −1, 1 | 1 / −1, 1 |
+| FOV (m), suréchantillonnage de lecture, dwell | 0,23 × 0,46 × 0,23, ×2, 25 µs | identiques |
+| ordre reg/inv | `-pos` = reg, `-neg` = inv (`interleaved_pair` pos/neg pour T0753) | identique |
+| séquence | `spinloop_t1w_a`, `PhaseLobes long`, train de 8, espacement 15,04 ms, TE 15 ms, TR 0,6 s | `spinloop_t2w_a`, `PhaseLobes short`, train de 32, espacement 11,6 ms, TE effectif 104 ms, TR 2,7 s |
+| calibration | même état (`dac_full_scale_mT_per_m`, gains) ; shim et porteuse de la séance | idem (shim à 0,015 mT/m près de la T1w de T0753) |
+
+Aucun signe de codage propre à la T2w n'apparaît dans les métadonnées. Axes, signes de phase et de lecture, champ de
+vue, polarité et ordre reg/inv sont identiques aux T1w. Ce qui diffère, c'est la séquence :
+- lobes de codage de phase courts (« short ») au lieu de longs ;
+- train de 32 échos au lieu de 8, à 11,6 ms d'espacement ;
+- TE effectif de 104 ms.
+
+L'anticorrélation des T2w avec d ne vient donc pas d'une convention d'écriture, ni d'une inversion reg/inv.
+Hypothèses, non vérifiées :
+- des courants de Foucault ou des champs concomitants propres aux lobes de phase courts du long train T2w, qui
+  déplaceraient l'image dans les directions de phase avec une structure spatiale proche de celle de la GNL ;
+- une fidélité de codage de phase différente entre les deux séquences (moments joués), que le rapport de moments de
+  phase de Spinloop (`docs/machine/phase-moment-report.md`) mesure pour la TSE de Magripy, pas encore pour
+  `spinloop_t2w_a`.
+
+**Conséquence pour le contrat multiplane-1 et la séance trois plans.** Pas de champ d'en-tête à ajouter pour le signe :
+il est le même. En revanche, la validation de la GNL ne peut pas mélanger les séquences : à valider séquence par
+séquence (T1w `spinloop_t1w_a` d'abord, où la GNL est vue et corrigée), et la séance trois plans du jalon S1 devrait
+jouer la même séquence dans les trois plans. Pour la T2w, il faudrait mesurer les moments de phase joués et la
+réponse en courant de Foucault des lobes courts avant de conclure.
+
+**Point du 2026-12-08 (07:55 UTC), information mutuelle : résultats partiels**, détail dans fmi `im/robustesse`
+(`jungle/francois/im_robustesse/README.md`). Sur six paires de même contraste, l'IM divise la dispersion du B0 entre
+graines par 2,7 en médiane (rapport 0,37), mais l'augmente sur sub000-xy (1,15) et subB-xy (2,78). L'écart aux données
+reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas encore calculés : verdict dans environ un jour.
+
+**Verdict du 2026-12-09 (11:15 UTC), information mutuelle : non retenue, pas de portage.** Détail dans fmi
+`im/robustesse` (`jungle/francois/im_robustesse/README.md`, commit a178c1b). Toutes les paires sont calculées sur
+5 graines ; verdict appliqué tel qu'écrit avant les calculs :
+- (a) rapport médian des dispersions IM / LNCC de 0,418 sur les 9 paires de même contraste : tenu. Mais l'IM ne gagne
+  qu'en yz (0,24 à 0,42) et perd sur toutes les paires xy et zx (1,15 à 2,88). Sans t2wa16, dont la dispersion IM
+  (0,005 Hz, calcul RTX où la graine ne change presque rien) est suspecte, le rapport médian vaut 0,785 ;
+- (b) écart aux données de l'IM de 0,884 à 1,018 fois celui de la LNCC : tenu. Plan laissé dehors en cours sur la
+  RTX (`1209-110915-fridge-magnet-imaging-im-loo`), sans effet sur le verdict ;
+- (c) paire mixte (T1w reg + T2w inv) : l'IM met le B0 à **2,25 pixels de lecture** de la référence T1+T1
+  (< 0,5 demandé), plus loin que la LNCC (1,33). **Non tenu.**
+
+L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'environ +240 Hz : l'hypothèse « la LNCC
+échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
+`medx ulf`.

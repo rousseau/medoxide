@@ -191,6 +191,7 @@ fn la_chaine_ecrit_les_sorties_declarees_et_la_provenance() {
         deformation: false,
         etape1: Some(etape1.clone()),
         recalage: Some(recalage.clone()),
+        gnl: None,
         gnl_volume: None,
     };
     let lancement = Lancement {
@@ -339,5 +340,83 @@ fn la_chaine_avec_gnl_volume_ecrit_les_volumes_corriges() {
     assert!(table.contains(&format!("gnl_sha256\t\t\t{sha}")) && table.contains("gnl_jacobien_min"));
     let prov = std::fs::read_to_string(sortie.join("provenance.json")).unwrap();
     assert!(prov.contains(&sha) && !prov.contains("gnl_coefficients"));
+    std::fs::remove_dir_all(&dossier).unwrap();
+}
+
+/// Avec `--gnl` (modèle synthétique écrit en JSON, l_min = 2) : contrôle « two-step » de chaque plan écrit, empreinte
+/// du modèle dans la provenance (pas ses coefficients), et la GNL refusée avec la déformation de lecture.
+#[test]
+fn la_chaine_avec_gnl_ecrit_le_controle_two_step() {
+    use medoxide_ulf::chaine::OptionsGnl;
+    let dossier = std::env::temp_dir().join(format!("medoxide-ulf-chaine-gnl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dossier);
+    let (ismrmrd, etape1, recalage) = preparer(&dossier);
+    let lm: Vec<(usize, i64)> = (1..=3usize)
+        .flat_map(|l| (-(l as i64)..=l as i64).map(move |m| (l, m)))
+        .collect();
+    let c = |g: f64| -> Vec<String> {
+        (0..lm.len())
+            .map(|i| format!("{}", 0.5 * ((i as f64 + g) * 1.3).sin()))
+            .collect()
+    };
+    let json = format!(
+        r#"{{"frame": "scanner gradient frame: x, y, z = gradient channels; B0 along y", "r0_mm": 160.0, "l_max": 3,
+           "lm": [{}], "gnl_coefficients_mm": {{"x": [{}], "y": [{}], "z": [{}]}}}}"#,
+        lm.iter()
+            .map(|(l, m)| format!("[{l}, {m}]"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        c(0.1).join(", "),
+        c(0.7).join(", "),
+        c(1.9).join(", ")
+    );
+    let modele = dossier.join("modele.json");
+    std::fs::write(&modele, json).unwrap();
+    let sortie = dossier.join("sortie");
+    let mut options = OptionsChaine {
+        sr: reglages(),
+        deformation: false,
+        etape1: Some(etape1),
+        recalage: Some(recalage),
+        gnl: Some(OptionsGnl {
+            fichier: modele.clone(),
+            l_min: 2,
+            x_max: None,
+        }),
+        ..OptionsChaine::default()
+    };
+    let device = Device::flex();
+    let b = executer(
+        &ismrmrd,
+        &sortie,
+        &options,
+        None,
+        &device,
+        &Lancement::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert!(b.secondes_two_step.is_some());
+    let mut attendu = declarees();
+    attendu.extend(PLANS.iter().map(|p| format!("gnl/{p}.nii.gz")));
+    attendu.sort();
+    assert_eq!(fichiers(&sortie), attendu);
+    assert!(b.sr.volumes.iter().all(|(_, v)| v.iter().all(|x| x.is_finite())));
+    let prov = std::fs::read_to_string(sortie.join("provenance.json")).unwrap();
+    let h = medoxide_ulf::drunet::sha256(&modele).unwrap();
+    assert!(prov.contains(&h) && prov.contains("\"l_min\": 2") && !prov.contains("gnl_coefficients"));
+    // déformation de lecture et GNL : refusé quand le recalage est à calculer
+    options.recalage = None;
+    options.deformation = true;
+    assert!(executer(
+        &ismrmrd,
+        &dossier.join("s2"),
+        &options,
+        None,
+        &device,
+        &Lancement::default(),
+        |_| {}
+    )
+    .is_err());
     std::fs::remove_dir_all(&dossier).unwrap();
 }
