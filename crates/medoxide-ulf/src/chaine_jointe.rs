@@ -20,7 +20,7 @@ use medoxide_core::contrat;
 use medoxide_core::json::Json;
 use ndarray::Array3;
 
-use crate::chaine::{ecrire_nifti, ecrire_nifti_pas, ecrire_table, erreur_e, GnlVolume};
+use crate::chaine::{affine_reference, ecrire_nifti, ecrire_nifti_pas, ecrire_table, erreur_e, GnlVolume};
 use crate::contrastes::{recaler_contrastes, RecalageContrastes, ReglagesContrastes};
 use crate::drunet::Drunet;
 use crate::jointe_contrastes::{estimer, Contraste, ReglagesJ1, ResultatJ1};
@@ -44,6 +44,8 @@ pub struct OptionsJointe {
     pub j1: ReglagesJ1,
     pub contrastes: ReglagesContrastes,
     pub gnl_volume: Option<GnlVolume>,
+    /// Voir [`crate::chaine::OptionsChaine::orientation`].
+    pub orientation: Option<[char; 3]>,
 }
 
 /// Bilan de la chaîne jointe.
@@ -222,6 +224,12 @@ pub fn executer_jointe(
         [j1.pas_mm; 3],
     )?;
 
+    let affine = {
+        let (n0, n1, n2) = volumes[0].dim();
+        let centre = options.gnl_volume.as_ref().map_or([0.0; 3], |g| g.geometrie.centre_mm);
+        affine_reference([n0, n1, n2], centre, options.orientation)?
+    };
+
     // J1.4 : SR de chaque contraste avec les champs de J1
     let mut srs = Vec::new();
     for ((pb, _), c) in problemes.iter_mut().zip(contrastes) {
@@ -240,7 +248,7 @@ pub fn executer_jointe(
         });
         for (alpha, v) in &r.volumes {
             if let Some((_, n)) = contrat::ULF_VOLUMES.iter().find(|(a, _)| a == alpha) {
-                ecrire_nifti(&dossier.join(n), v)?;
+                ecrire_nifti(&dossier.join(n), v, &affine)?;
             }
         }
         let mut bilans_gnl = Vec::new();
@@ -248,7 +256,7 @@ pub fn executer_jointe(
             for (alpha, v) in &r.volumes {
                 if let Some((_, n)) = contrat::ULF_VOLUMES_GNL.iter().find(|(a, _)| a == alpha) {
                     let (corrige, b) = crate::gnl::corriger_volume(v, &g.modele, &g.geometrie);
-                    ecrire_nifti(&dossier.join(n), &corrige)?;
+                    ecrire_nifti(&dossier.join(n), &corrige, &affine)?;
                     bilans_gnl.push((*alpha, b));
                 }
             }

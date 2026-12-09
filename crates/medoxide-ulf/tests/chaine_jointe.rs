@@ -207,3 +207,23 @@ fn la_chaine_jointe_ecrit_ses_sorties_et_ne_degrade_pas_l_attache() {
     assert!(r.angles_deg.iter().all(|a| a.abs() < 1.0), "angles {:?}", r.angles_deg);
     let _ = std::fs::remove_dir_all(&dossier);
 }
+
+#[test]
+fn affine_reference_oriente_et_centre() {
+    use medoxide_ulf::chaine::{affine_reference, lire_orientation};
+    // sans orientation : identité
+    let a = affine_reference([10, 10, 10], [1.0, 2.0, 3.0], None).unwrap();
+    assert_eq!(a[0][0], 1.0);
+    assert_eq!(a[0][3], 0.0);
+    // P, L, I : indice 0 vers l'arrière (A négatif), 1 vers la gauche (R négatif), 2 vers le bas (S négatif)
+    let o = lire_orientation("PLI").unwrap();
+    let a = affine_reference([10, 20, 30], [1.0, 2.0, 3.0], Some(o)).unwrap();
+    assert_eq!([a[0][1], a[1][0], a[2][2]], [-1.0, -1.0, -1.0]);
+    // le voxel central (5, 10, 15) est à la position de la machine (y, z, x) = (2, 3, 1) le long des axes 0, 1, 2
+    let ras = |i: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|l| a[l][0] * i[0] + a[l][1] * i[1] + a[l][2] * i[2] + a[l][3])
+    };
+    assert_eq!(ras([5.0, 10.0, 15.0]), [-3.0, -2.0, -1.0]);
+    assert!(lire_orientation("PPI").is_err());
+    assert!(lire_orientation("PL").is_err());
+}

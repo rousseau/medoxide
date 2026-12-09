@@ -5,7 +5,7 @@
 //!         --tour t1w:<dossier ISMRMRD>:<sortie de ulf_sr ou calcul de ulf_tour.sh> --tour t2w:<dossier ISMRMRD>:<sortie de ulf_sr ou calcul de ulf_tour.sh> \
 //!         [--sans-a-priori] [--dispositif cpu|wgpu|cuda] [--iterations n] [--pas-j1 n] [--pas-champ-mm x] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
-//!          [--gnl-sans-lineaire]]
+//!          [--gnl-sans-lineaire]] [--orientation PLI]
 //!
 //! Le premier `--tour` est la référence. Options de la GNL : celles de `ulf_sr`. Sorties :
 //! [`medoxide_ulf::chaine_jointe::executer_jointe`].
@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use burn::prelude::*;
-use medoxide_ulf::chaine::{APriori, GnlVolume};
+use medoxide_ulf::chaine::{lire_orientation, APriori, GnlVolume};
 use medoxide_ulf::chaine_jointe::{executer_jointe, OptionsJointe, TourJ0};
 use medoxide_ulf::drunet::VAR_A_PRIORI;
 use medoxide_ulf::gnl::{GeometrieReference, ModeleGnl};
@@ -65,6 +65,10 @@ fn main() {
             "--gnl-centre" => centre = trois(&args.next().expect("x,y,z")),
             "--gnl-limite-x" => limite = Some(args.next().expect("mm").parse().expect("nombre")),
             "--gnl-sans-lineaire" => sans_lin = true,
+            "--orientation" => {
+                let t = args.next().expect("trois lettres (ex. PLI)");
+                options.orientation = Some(lire_orientation(&t).unwrap_or_else(|e| panic!("{e}")));
+            }
             _ => panic!("option inconnue : {a}"),
         }
     }
