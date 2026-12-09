@@ -11,7 +11,7 @@
 # script attend (jusqu'à 12 h). Le premier contraste d'un sujet est la référence. Les sujets passent l'un après l'autre,
 # sorties dans $SORTIE/<sujet>/.
 #
-# ULF_JOINTE_ORIENTATION (ex. PLI) : affine RAS+ des volumes (`ulf_jointe --orientation`).
+# ULF_JOINTE_ORIENTATION (défaut PLI ; « aucune » : identité) : affine RAS+ des volumes (`ulf_jointe --orientation`).
 # ULF_JOINTE_PAQUETS (défaut « 8000000 3000000 1000000 ») : tailles des tenseurs intermédiaires essayées l'une après
 # l'autre (MEDOXIDE_ULF_PAQUET_ELEMENTS) tant que le GPU manque de mémoire.
 # ULF_JOINTE_ATTENTE_MIN (défaut 0) : avant chaque sujet, attendre que le GPU n'ait aucun processus de calcul
@@ -74,7 +74,7 @@ dernier_j0() {  # <dossier Garage> : dernier calcul fini (sr/recalage.h5), atten
 }
 
 ORIENTATION=()
-[ -n "${ULF_JOINTE_ORIENTATION:-}" ] && ORIENTATION=(--orientation "$ULF_JOINTE_ORIENTATION")
+[ "${ULF_JOINTE_ORIENTATION:-PLI}" != aucune ] && ORIENTATION=(--orientation "${ULF_JOINTE_ORIENTATION:-PLI}")
 
 echec=0
 for sujet_spec in "$@"; do
