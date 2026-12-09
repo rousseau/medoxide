@@ -51,6 +51,8 @@ pub struct PonderationK {
     w2: Tensor<3>,
     /// W² f_a de chaque acquisition.
     w2_acq: [Tensor<3>; 2],
+    /// Poids fixe de chaque acquisition (0 : écartée de l'attache), appliqué par-dessus les facteurs.
+    fixes: [f64; 2],
 }
 
 impl PonderationK {
@@ -61,6 +63,7 @@ impl PonderationK {
         Self {
             w2_acq: [w2.clone(), w2.clone()],
             w2,
+            fixes: [1.0; 2],
         }
     }
 
@@ -69,12 +72,26 @@ impl PonderationK {
         Self::new(&vec![1.0; dims.iter().product()], dims, device, dtype)
     }
 
-    /// Remplace les facteurs f_a des deux acquisitions (grille BR) ; W² reste celui de la construction.
+    /// Remplace les facteurs f_a des deux acquisitions (grille BR) ; W² et les poids fixes restent.
     pub fn avec_facteurs(&self, f: [Tensor<3>; 2]) -> Self {
         let [f0, f1] = f;
         Self {
             w2: self.w2.clone(),
-            w2_acq: [self.w2.clone() * f0, self.w2.clone() * f1],
+            w2_acq: [
+                self.w2.clone() * f0 * self.fixes[0],
+                self.w2.clone() * f1 * self.fixes[1],
+            ],
+            fixes: self.fixes,
+        }
+    }
+
+    /// Poids fixes des deux acquisitions (0 : l'acquisition est écartée de l'attache, par exemple un volume entier
+    /// abîmé) ; les facteurs sont remis à 1, et ceux de [`Self::avec_facteurs`] seront multipliés par ces poids.
+    pub fn avec_fixes(&self, fixes: [f64; 2]) -> Self {
+        Self {
+            w2: self.w2.clone(),
+            w2_acq: [self.w2.clone() * fixes[0], self.w2.clone() * fixes[1]],
+            fixes,
         }
     }
 

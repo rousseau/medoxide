@@ -6,6 +6,8 @@
 #       '[ULF_TOUR_GNL="--gnl-sha256 … --gnl-signes …"] [ULF_ROBUSTE_C=2] bash scripts/ulf_sr_robuste.sh \
 #        garage:<bucket>/<nom>/tour garage:<bucket>/<nom>/calculs/<calcul du tour>/sortie [cuda|wgpu]'
 #
+# ULF_SR_MODES (défaut « moindres_carres robuste ») : les SR à faire, parmi moindres_carres, robuste, exclue ;
+# ULF_SR_EXCLURE (ex. « zx:reg ») : l'acquisition que le mode exclue écarte de l'attache (`ulf_sr --exclure`).
 # Entrées : le dossier Garage du tour (`ismrmrd/`, `gnl/`) et la sortie du calcul `ulf_tour.sh` (`etape1/<plan>.h5`,
 # `sr/recalage.h5`). Sorties dans $SORTIE : `moindres_carres/` et `robuste/` (volumes, `sr.tsv`, journal ; `robuste/`
 # a aussi `facteurs_robustes.h5`).
@@ -40,9 +42,10 @@ if [ -n "${ULF_TOUR_GNL:-}" ]; then
     # shellcheck disable=SC2206 # options séparées par des espaces
     GNL=(--gnl "$(ls "$ENTREES"/tour/gnl/*.json)" $ULF_TOUR_GNL)
 fi
-for mode in moindres_carres robuste; do
+for mode in ${ULF_SR_MODES:-moindres_carres robuste}; do
     ROBUSTE=()
     [ "$mode" = robuste ] && ROBUSTE=(--robuste "${ULF_ROBUSTE_C:-2}")
+    [ "$mode" = exclue ] && ROBUSTE=(--exclure "${ULF_SR_EXCLURE:?ULF_SR_EXCLURE pour le mode exclue}")
     mkdir -p "$SORTIE/$mode"
     echo "== $mode"
     "$X/ulf_sr" "$ENTREES/tour/ismrmrd" "$ENTREES/recalage.h5" "$SORTIE/$mode" --etape1 "$ENTREES/etape1" \

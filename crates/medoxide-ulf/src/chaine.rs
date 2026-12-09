@@ -405,6 +405,17 @@ fn provenance(
                         ])
                     }),
                 ),
+                (
+                    "excluded_acquisitions",
+                    Json::Liste(
+                        options
+                            .sr
+                            .exclues
+                            .iter()
+                            .map(|(p, a)| Json::Texte(format!("{p}:{}", if *a == 0 { "reg" } else { "inv" })))
+                            .collect(),
+                    ),
+                ),
                 ("deformation", Json::Bool(options.deformation)),
                 ("stage1", options.etape1.as_deref().map_or(Json::Null, chemin)),
                 ("registration", options.recalage.as_deref().map_or(Json::Null, chemin)),
@@ -578,6 +589,12 @@ pub fn executer(
 
     // super-résolution
     let t_sr = Instant::now();
+    for (p, a) in &reglages.exclues {
+        journal(format!(
+            "acquisition écartée de l'attache : {p} {}",
+            if *a == 0 { "reg" } else { "inv" }
+        ));
+    }
     if let Some(rr) = &reglages.hqs.robuste {
         journal(format!(
             "attache robuste : Cauchy c = {}, dès l'itération {}, lissage {} voxel(s)",

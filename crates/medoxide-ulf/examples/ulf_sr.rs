@@ -5,7 +5,7 @@
 //!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
 //!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
-//!          [--gnl-sans-lineaire]] [--orientation PLI] [--robuste c [--robuste-debut k]]
+//!          [--gnl-sans-lineaire]] [--orientation PLI] [--robuste c [--robuste-debut k]] [--exclure plan:reg|inv]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
 //! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
@@ -22,6 +22,8 @@
 //!   (mm, valeur de la machine : jamais dans le dépôt), `--gnl-sans-lineaire` retire les termes l = 1.
 //! - `--robuste c` : attache robuste aux résidus (Cauchy d'échelle c, [`medoxide_ulf::robuste`]), dès l'itération
 //!   `--robuste-debut` (défaut 4) ; facteurs finaux dans `facteurs_robustes.h5`.
+//! - `--exclure plan:reg|inv` (répétable) : écarte cette acquisition de l'attache (poids nul ; elle sert encore aux
+//!   sensibilités), par exemple un volume abîmé par un repliement.
 //! - `--orientation` : vers où croît chaque indice de la grille de référence (lettres R, L, A, P, S, I) ; les volumes
 //!   portent alors une affine RAS+ (sans elle : identité).
 //!
@@ -55,6 +57,7 @@ struct Options {
     gnl_sans_lineaire: bool,
     orientation: Option<[char; 3]>,
     robuste: Option<medoxide_ulf::robuste::ReglagesRobustes>,
+    exclues: Vec<(String, usize)>,
 }
 
 fn trois(texte: &str) -> [f64; 3] {
@@ -83,6 +86,7 @@ fn options() -> Options {
         gnl_sans_lineaire: false,
         orientation: None,
         robuste: None,
+        exclues: Vec::new(),
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -101,6 +105,16 @@ fn options() -> Options {
             "--robuste" => {
                 let r = o.robuste.get_or_insert_with(Default::default);
                 r.c = args.next().expect("c (Cauchy)").parse().expect("nombre");
+            }
+            "--exclure" => {
+                let t = args.next().expect("plan:reg ou plan:inv");
+                let (plan, a) = t.split_once(':').expect("plan:reg ou plan:inv");
+                let a = match a {
+                    "reg" => 0,
+                    "inv" => 1,
+                    _ => panic!("--exclure {t} : reg ou inv"),
+                };
+                o.exclues.push((plan.to_string(), a));
             }
             "--robuste-debut" => {
                 let r = o.robuste.get_or_insert_with(Default::default);
@@ -158,6 +172,7 @@ fn main() {
         options.sr.hqs.n_iter = n;
     }
     options.sr.hqs.robuste = o.robuste.clone();
+    options.sr.exclues = o.exclues.clone();
     let lancement = Lancement {
         outil: "ulf_sr".into(),
         version: env!("CARGO_PKG_VERSION").into(),
