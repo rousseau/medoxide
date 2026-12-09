@@ -13,8 +13,8 @@
 #
 # ULF_JOINTE_PAQUETS (défaut « 8000000 3000000 1000000 ») : tailles des tenseurs intermédiaires essayées l'une après
 # l'autre (MEDOXIDE_ULF_PAQUET_ELEMENTS) tant que le GPU manque de mémoire.
-# ULF_JOINTE_ATTENTE_MIN (défaut 0) : avant chaque sujet, attendre que la machine n'ait aucun autre calcul (session tmux
-# job-*) pendant autant de minutes de suite : un seul calcul de tour tient dans la mémoire du GPU.
+# ULF_JOINTE_ATTENTE_MIN (défaut 0) : avant chaque sujet, attendre que le GPU n'ait aucun processus de calcul
+# (nvidia-smi) pendant autant de minutes de suite : un seul calcul de tour tient dans sa mémoire.
 set -euo pipefail
 DISPOSITIF=${1:?cuda, wgpu ou cpu}
 shift
@@ -24,7 +24,6 @@ ATTENTE_MIN=${ULF_JOINTE_ATTENTE_MIN:-0}
 S=$PWD
 ENTREES=$(mktemp -d "${TMPDIR:-/tmp}/ulf-jointe-XXXXXX")
 trap 'rm -rf "$ENTREES"; rm -f "${MEDOXIDE_ULF_A_PRIORI:-/nonexistent}"' EXIT
-MOI=$(tmux display-message -p '#S' 2>/dev/null || echo "")
 
 if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then
     export PATH="$HOME/.local/bin:$PATH"
@@ -50,7 +49,8 @@ attendre_gpu() {  # aucun autre calcul pendant ATTENTE_MIN minutes de suite
     local calme=0
     echo "$(date -u +%FT%TZ) attente : aucun autre calcul pendant $ATTENTE_MIN min"
     while [ "$calme" -lt "$ATTENTE_MIN" ]; do
-        autres=$(tmux ls -F '#S' 2>/dev/null | grep '^job-' | grep -vx "$MOI" || true)
+        # occupé : un processus calcule sur le GPU (une session job-* qui dort ne compte pas)
+        autres=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null || true)
         if [ -n "$autres" ]; then calme=0; else calme=$((calme + 1)); fi
         sleep 60
     done
@@ -59,6 +59,8 @@ attendre_gpu() {  # aucun autre calcul pendant ATTENTE_MIN minutes de suite
 
 dernier_j0() {  # <dossier Garage> : dernier calcul fini (sr/recalage.h5), attend jusqu'à 12 h
     local fin=$((SECONDS + 12 * 3600)) id
+    # tour jamais envoyé : aucun J0 ne viendra, échec tout de suite
+    [ -n "$(rclone lsf "$1/tour/tour.json" 2>/dev/null)" ] || { echo "pas de tour dans $1" >&2; return 1; }
     while :; do
         id=""
         for d in $(rclone lsf --dirs-only "$1/calculs" 2>/dev/null | sort -r); do
