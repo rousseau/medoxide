@@ -11,6 +11,8 @@
 # script attend (jusqu'à 12 h). Le premier contraste d'un sujet est la référence. Les sujets passent l'un après l'autre,
 # sorties dans $SORTIE/<sujet>/.
 #
+# ULF_JOINTE_OPTIONS : options de plus pour `ulf_jointe` (ex. « --pas-j1 0 » : témoin, SR avec les champs de l'étape 1 ;
+# « --depart-j1 projete » : premier départ de J1 ; « --lr-j1 3:0.3 »).
 # ULF_JOINTE_ORIENTATION (défaut PLI ; « aucune » : identité) : affine RAS+ des volumes (`ulf_jointe --orientation`).
 # ULF_JOINTE_PAQUETS (défaut « 8000000 3000000 1000000 ») : tailles des tenseurs intermédiaires essayées l'une après
 # l'autre (MEDOXIDE_ULF_PAQUET_ELEMENTS) tant que le GPU manque de mémoire.
@@ -105,10 +107,11 @@ for sujet_spec in "$@"; do
     mkdir -p "$SORTIE/$sujet"
     # mémoire du GPU : paquets plus petits à chaque échec par manque de mémoire
     ok=0
+    # shellcheck disable=SC2086 # ULF_JOINTE_OPTIONS : options séparées par des espaces
     for budget in ${ULF_JOINTE_PAQUETS:-8000000 3000000 1000000}; do
         echo "$(date -u +%FT%TZ) ulf_jointe $sujet, paquets de $budget éléments"
         if MEDOXIDE_ULF_PAQUET_ELEMENTS=$budget "$X/ulf_jointe" "$SORTIE/$sujet" "${TOURS[@]}" \
-            --dispositif "$DISPOSITIF" "${A_PRIORI[@]}" "${GNL[@]}" "${ORIENTATION[@]}" > "$SORTIE/$sujet/journal.txt" 2>&1; then
+            --dispositif "$DISPOSITIF" "${A_PRIORI[@]}" "${GNL[@]}" "${ORIENTATION[@]}" ${ULF_JOINTE_OPTIONS:-} > "$SORTIE/$sujet/journal.txt" 2>&1; then
             ok=1
         fi
         grep -v "SR, itération" "$SORTIE/$sujet/journal.txt" | tail -40

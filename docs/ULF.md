@@ -2880,3 +2880,18 @@ finale perd plus que J1 ne gagne : vérifier que la SR jointe garde le recalage 
 paramètres figés au mauvais point. (c) Pas d'Adam plus petit ou décroissant, et plus de pas, pour supprimer l'oscillation
 sur sub-004. (d) Échelles de l'IM bornées par un a priori (SuperSynth ou l'échelle mesurée sur fantôme). J2 attend que J1
 batte J0 au moins sur S33b.
+
+### J1, départ corrigé (2026-12-10)
+
+Validé par François après le bilan ci-dessus : J1 part désormais **exactement** des champs de l'étape 1. Chaque
+acquisition garde son champ de l'étape 1 comme terme fixe, et J1 n'y ajoute qu'une correction commune lisse (grille de
+4 mm) et ses 9 harmoniques, qui partent de 0 : b_a = b_a⁽¹⁾ + F_p f + Σ_k c_{a,k} Y_k (`DepartJ1::Etape1`, par défaut).
+L'ancien départ projeté reste disponible (`--depart-j1 projete`). Le pas d'Adam décroît en cosinus de 3 à 0,3 Hz
+(`--lr-j1 3:0.3`), et J1 rend le meilleur point visité (`best_step` dans `j1.json`) : sa perte ne peut plus finir
+au-dessus du départ. Sur le cas synthétique, l'erreur des champs passe de 18,97 à 4,81 Hz RMS.
+
+**Témoin.** Sur S33b, l'attache à image fixée de J1 était proche de l'étape 1 (± 2 %), alors que la SR finale perdait
+14 à 24 %. L'écart vient donc peut-être de la SR refaite dans `ulf_jointe` (sensibilités remises à jour à u de J0,
+assemblage) plutôt que des champs. `--pas-j1 0` refait la SR jointe avec les champs de l'étape 1 inchangés : si elle
+perd déjà contre J0, le défaut est dans cette SR, pas dans J1. Ordre des passages sur la PGX : témoin S33b, puis J1
+corrigé S33b.

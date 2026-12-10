@@ -225,7 +225,10 @@ pub fn executer_jointe(
             q += 1;
         }
     }
-    journal(format!("J1 : {:.0} s", secondes_j1));
+    journal(format!(
+        "J1 : {:.0} s, départ {:?}, meilleur point au pas {}",
+        secondes_j1, options.j1.depart, j1.meilleur_pas
+    ));
     ecrire_nifti_pas(
         &sortie.join("champ_j1.nii.gz"),
         &j1.champ.mapv(|v| v as f32),
@@ -330,6 +333,14 @@ pub fn executer_jointe(
             ),
         ),
         ("loss", nombres(&j1.historique)),
+        ("best_step", Json::Nombre(j1.meilleur_pas as f64)),
+        (
+            "start",
+            Json::texte(match options.j1.depart {
+                crate::jointe_contrastes::DepartJ1::Etape1 => "stage1",
+                crate::jointe_contrastes::DepartJ1::Projete => "projected",
+            }),
+        ),
         ("field_step_mm", Json::Nombre(j1.pas_mm)),
         (
             "durations_s",

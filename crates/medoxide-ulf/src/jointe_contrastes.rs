@@ -20,6 +20,14 @@
 //!   fixé au départ (comme `b0_single_joint.py`) ; n_p : énergie du bruit attendue du plan (2 σ_ref² × nombre
 //!   d'échantillons mesurés), pour que l'attache se lise en multiples du bruit.
 //!
+//! Départ ([`DepartJ1`]) : par défaut ([`DepartJ1::Etape1`]), les champs de l'étape 1 b_a⁽¹⁾ restent un terme fixe
+//! propre à chaque acquisition, b_a = b_a⁽¹⁾ + F_p f + Σ_k c_{a,k} Y_k, avec f et c partant de 0 et f₀ = 0 : J1 part
+//! exactement des champs de l'étape 1 et n'y ajoute qu'une correction commune lisse. [`DepartJ1::Projete`] (premier
+//! essai, 2026-12-09) : sans terme fixe, f₀ = moyenne des champs de l'étape 1 et c = moindres carrés du reste ; ce départ
+//! était plus loin des données que l'étape 1 sur tous les plans réels (docs/ULF.md).
+//!
+//! Optimisation : Adam, pas décroissant en cosinus de `lr_hz` à `lr_final_hz`, et retour au meilleur point visité.
+//!
 //! Gradients : ∂L/∂b_a par [`OperateurSr::gradient_b0`] (J1.1), puis ∂L/∂c_{a,k} = Σ ∂L/∂b_a Y_k et
 //! ∂L/∂f = F_pᵀ (∂L/∂b_reg + ∂L/∂b_inv). Adam sur l'hôte, en `f64`.
 
@@ -53,14 +61,26 @@ pub struct Contraste {
     pub sigma_ref: f64,
 }
 
+/// Départ de J1.3 (voir l'en-tête du module).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepartJ1 {
+    /// Champs de l'étape 1 gardés en terme fixe, correction commune partant de 0.
+    Etape1,
+    /// Champ commun projeté depuis les champs de l'étape 1 (sans terme fixe).
+    Projete,
+}
+
 /// Réglages de J1.3.
 #[derive(Clone, Debug)]
 pub struct ReglagesJ1 {
     /// Pas (mm) de la grille grossière du champ commun.
     pub pas_mm: f64,
     pub n_pas: usize,
-    /// Pas d'Adam (Hz), champ et coefficients (`LR_HZ` de fmi).
+    /// Pas d'Adam (Hz), champ et coefficients (`LR_HZ` de fmi), au premier pas, puis décroissance en cosinus jusqu'à
+    /// `lr_final_hz` au dernier.
     pub lr_hz: f64,
+    pub lr_final_hz: f64,
+    pub depart: DepartJ1,
     /// Poids du laplacien de f − f₀ (`LAMBDA_LAP`) et de la norme des coefficients (`BETA`).
     pub lambda_laplacien: f64,
     pub beta: f64,
@@ -75,6 +95,8 @@ impl Default for ReglagesJ1 {
             pas_mm: 4.0,
             n_pas: 120,
             lr_hz: 3.0,
+            lr_final_hz: 0.3,
+            depart: DepartJ1::Etape1,
             lambda_laplacien: 1e-6,
             beta: 1e-6,
             lissage_sensibilites_mm: 4.0,
@@ -101,9 +123,14 @@ pub struct ResultatJ1 {
     pub attache_fin: Vec<f64>,
     /// Perte totale à chaque pas.
     pub historique: Vec<f64>,
+    /// Pas du meilleur point visité (celui rendu ; `n_pas` : le point final).
+    pub meilleur_pas: usize,
 }
 
 type M3 = [[f64; 3]; 3];
+
+/// Coefficients (reg, inv) des harmoniques de chaque plan.
+type Coefficients = Vec<[Vec<f64>; 2]>;
 
 fn mul(a: &M3, b: &M3) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
@@ -184,6 +211,8 @@ struct PlanJ1 {
     contraste: usize,
     plan: usize,
     champ: Reechantillonneur,
+    /// Terme fixe (reg, inv) : champs de l'étape 1 ([`DepartJ1::Etape1`]), ou `None`.
+    fixe: Option<[Tensor<3>; 2]>,
     v: Complexe<3>,
     n: f64,
     dims: [usize; 3],
@@ -254,10 +283,12 @@ impl ProblemeJ1 {
                 let v = p.r.direct(&c.u);
                 let v = Complexe::new(v.clone(), v.zeros_like());
                 let n_mes = sommes(vec![aplatir(p.op.acq().clone().greater_elem(0.0).float().cast(dtype))])[0];
+                let fixe = (reglages.depart == DepartJ1::Etape1).then(|| p.op.b0().clone());
                 pjs.push(PlanJ1 {
                     contraste: ci,
                     plan: pi,
                     champ,
+                    fixe,
                     v,
                     n: 2.0 * c.sigma_ref.powi(2) * n_mes,
                     dims,
@@ -268,6 +299,19 @@ impl ProblemeJ1 {
             .iter()
             .map(|pj| attache_plan(&contrastes[pj.contraste].plans[pj.plan], pj, false).0)
             .collect();
+        if reglages.depart == DepartJ1::Etape1 {
+            let zero = vec![0.0; N_HARMONIQUES];
+            return Self {
+                coeffs0: pjs.iter().map(|_| [zero.clone(), zero.clone()]).collect(),
+                pjs,
+                dims_g,
+                f0: Array3::zeros(tuple(dims_g)),
+                reglages: reglages.clone(),
+                device: device.clone(),
+                dtype,
+                attache_etape1,
+            };
+        }
         let (mut num, mut den) = (Array3::<f64>::zeros(tuple(dims_g)), Array3::<f64>::zeros(tuple(dims_g)));
         let mut objets: Vec<Tensor<3>> = Vec::new();
         for pj in &pjs {
@@ -323,8 +367,13 @@ impl ProblemeJ1 {
             Tensor::<1>::from_data(TensorData::new(f.to_vec(), [n_g]), (&self.device, self.dtype)).reshape(self.dims_g);
         for (pj, c) in self.pjs.iter().zip(coeffs) {
             let fh = pj.champ.direct(&ft);
-            let [b0, b1]: [Tensor<3>; 2] =
-                std::array::from_fn(|a| fh.clone() + combinaison(&c[a], pj.dims, &self.device, self.dtype));
+            let [b0, b1]: [Tensor<3>; 2] = std::array::from_fn(|a| {
+                let b = fh.clone() + combinaison(&c[a], pj.dims, &self.device, self.dtype);
+                match &pj.fixe {
+                    Some(f) => b + f[a].clone(),
+                    None => b,
+                }
+            });
             contrastes[pj.contraste].plans[pj.plan]
                 .op
                 .fixer_b0_par_acquisition(b0, b1);
@@ -431,19 +480,28 @@ pub fn estimer_suivi<S: FnMut(usize, f64)>(
     let mut adam_c: Vec<AdamHote> = (0..coeffs.len())
         .map(|_| AdamHote::nouveau(2 * N_HARMONIQUES))
         .collect();
-    let mut historique = Vec::with_capacity(reglages.n_pas);
-    for pas in 0..reglages.n_pas {
+    let mut historique = Vec::with_capacity(reglages.n_pas + 1);
+    let mut meilleur: Option<(f64, usize, Vec<f64>, Coefficients)> = None;
+    for pas in 0..=reglages.n_pas {
         let (total, g_f, g_cs) = pb.perte_gradient(contrastes, &f, &coeffs);
         historique.push(total);
         suivi(pas, total);
-        adam_f.pas(&mut f, &g_f, reglages.lr_hz);
+        if meilleur.as_ref().is_none_or(|m| total < m.0) {
+            meilleur = Some((total, pas, f.clone(), coeffs.clone()));
+        }
+        if pas == reglages.n_pas {
+            break;
+        }
+        let lr = pas_cosinus(reglages, pas);
+        adam_f.pas(&mut f, &g_f, lr);
         for ((c, gc), adam) in coeffs.iter_mut().zip(&g_cs).zip(adam_c.iter_mut()) {
             let mut x: Vec<f64> = c[0].iter().chain(&c[1]).copied().collect();
-            adam.pas(&mut x, gc, reglages.lr_hz);
+            adam.pas(&mut x, gc, lr);
             c[0] = x[..N_HARMONIQUES].to_vec();
             c[1] = x[N_HARMONIQUES..].to_vec();
         }
     }
+    let (_, meilleur_pas, f, coeffs) = meilleur.unwrap();
     pb.poser(contrastes, &f, &coeffs);
     let attache_fin = pb.attaches(contrastes);
     ResultatJ1 {
@@ -461,7 +519,18 @@ pub fn estimer_suivi<S: FnMut(usize, f64)>(
         attache_depart,
         attache_fin,
         historique,
+        meilleur_pas,
     }
+}
+
+/// Pas d'Adam au pas `k` : cosinus de `lr_hz` (k = 0) à `lr_final_hz` (k = n_pas − 1).
+fn pas_cosinus(r: &ReglagesJ1, k: usize) -> f64 {
+    let t = if r.n_pas > 1 {
+        k as f64 / (r.n_pas - 1) as f64
+    } else {
+        0.0
+    };
+    r.lr_final_hz + 0.5 * (r.lr_hz - r.lr_final_hz) * (1.0 + (std::f64::consts::PI * t).cos())
 }
 
 /// Volume aplati.

@@ -291,6 +291,8 @@ fn champ_commun_retrouve_sur_donnees_simulees() {
         r.attache_etape1, r.attache_depart, r.attache_fin
     );
     assert!(apres <= 0.5 * avant, "{avant:.2} → {apres:.2} Hz");
+    // départ par défaut : exactement les champs de l'étape 1
+    assert_eq!(r.attache_depart, r.attache_etape1);
     let somme = |v: &[f64]| v.iter().sum::<f64>();
     assert!(somme(&r.attache_fin) < somme(&r.attache_etape1));
 }

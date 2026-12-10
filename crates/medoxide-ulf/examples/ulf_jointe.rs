@@ -4,6 +4,7 @@
 //!     cargo run --release -p medoxide-ulf --example ulf_jointe [--features cuda] -- <dossier de sortie> \
 //!         --tour t1w:<dossier ISMRMRD>:<sortie de ulf_sr ou calcul de ulf_tour.sh> --tour t2w:<dossier ISMRMRD>:<sortie de ulf_sr ou calcul de ulf_tour.sh> \
 //!         [--sans-a-priori] [--dispositif cpu|wgpu|cuda] [--iterations n] [--pas-j1 n] [--pas-champ-mm x] \
+//!         [--depart-j1 etape1|projete] [--lr-j1 début:fin] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
 //!          [--gnl-sans-lineaire]] [--orientation PLI]
 //!
@@ -17,6 +18,7 @@ use medoxide_ulf::chaine::{lire_orientation, APriori, GnlVolume};
 use medoxide_ulf::chaine_jointe::{executer_jointe, OptionsJointe, TourJ0};
 use medoxide_ulf::drunet::VAR_A_PRIORI;
 use medoxide_ulf::gnl::{GeometrieReference, ModeleGnl};
+use medoxide_ulf::jointe_contrastes::DepartJ1;
 
 fn trois(texte: &str) -> [f64; 3] {
     let v: Vec<f64> = texte.split(',').map(|x| x.trim().parse().expect("nombre")).collect();
@@ -58,6 +60,19 @@ fn main() {
             "--dispositif" => nom_dispositif = args.next().expect("cpu, wgpu ou cuda"),
             "--iterations" => options.sr.hqs.n_iter = args.next().expect("n").parse().expect("entier"),
             "--pas-j1" => options.j1.n_pas = args.next().expect("n").parse().expect("entier"),
+            "--depart-j1" => {
+                options.j1.depart = match args.next().expect("etape1 ou projete").as_str() {
+                    "etape1" => DepartJ1::Etape1,
+                    "projete" => DepartJ1::Projete,
+                    d => panic!("--depart-j1 {d} : etape1 ou projete"),
+                }
+            }
+            "--lr-j1" => {
+                let v = args.next().expect("début:fin (Hz)");
+                let (d, f) = v.split_once(':').expect("--lr-j1 début:fin");
+                options.j1.lr_hz = d.parse().expect("nombre");
+                options.j1.lr_final_hz = f.parse().expect("nombre");
+            }
             "--pas-champ-mm" => options.j1.pas_mm = args.next().expect("mm").parse().expect("nombre"),
             "--gnl" => gnl = Some(args.next().expect("modèle GNL").into()),
             "--gnl-sha256" => gnl_sha = Some(args.next().expect("empreinte")),
