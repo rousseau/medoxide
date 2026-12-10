@@ -2895,3 +2895,28 @@ au-dessus du départ. Sur le cas synthétique, l'erreur des champs passe de 18,9
 assemblage) plutôt que des champs. `--pas-j1 0` refait la SR jointe avec les champs de l'étape 1 inchangés : si elle
 perd déjà contre J0, le défaut est dans cette SR, pas dans J1. Ordre des passages sur la PGX : témoin S33b, puis J1
 corrigé S33b.
+
+**Résultats du 10 déc. (S33b, PGX, c7086f6).** Le témoin (`--pas-j1 0`) redonne, à 1e-4 près, une J0 refaite au même
+code (`ulf_sr` avec le recalage et l'étape 1 des J0 du 5 déc.). L'écart du 9 déc. ne venait donc pas de la jointe, mais
+du code : les J0 du 5 déc. (0ea9141) n'avaient pas le modèle de bruit en miroir (M1). Avec M1, σ monte de 3 à 4 % et
+l'écart aux données de +0,2 à +0,4 en T1w et d'environ +0,08 en T2w. **La base de J1 est la J0 refaite au code actuel**,
+jamais un calcul d'un autre code.
+
+| contraste | plan | J0 actuelle | J1 corrigé | J1 / J0 |
+|---|---|---|---|---|
+| T1w | yz | 1,872 | 1,860 | 0,994 |
+| T1w | zx | 1,830 | 1,817 | 0,993 |
+| T1w | yx | 2,026 | 2,014 | 0,994 |
+| T2w | yz | 1,163 | 1,159 | 0,997 |
+| T2w | zx | 1,122 | 1,117 | 0,996 |
+| T2w | yx | 1,136 | 1,135 | 0,999 |
+
+(écart aux données à α = 1 ; à α = 0,5, mêmes rapports.) Attache de J1 à image fixée : −1,7 à −3,3 % par plan ; perte
+24,95 → 24,34, pic à 72,8 au pas 2 (pas de départ de 3 Hz trop grand), repassée sous le départ vers le pas 40, meilleur
+point au dernier pas (120). Correction commune : 3,5 Hz RMS dans l'objet, 8,6 Hz au plus. Durée de J1 : 5 996 s sur la
+PGX (GPU partagé).
+
+**Verdict provisoire.** Critère 4, attache : tenu (≤ 1,02 × J0 ; J1 fait même un peu mieux sur les 6 plans). Le gain
+reste faible (−0,6 % en T1w, −0,1 à −0,4 % en T2w) : c'est la mesure des bords des plans lus selon y (outils de fmi) qui
+dira si la correction commune est géométrique. Restent à faire : bords S33b, plan laissé dehors, puis sub-004 (critère 5)
+avec ce départ, et un pas de départ plus petit (1 Hz) pour supprimer le pic.
