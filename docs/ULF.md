@@ -2696,3 +2696,227 @@ reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas enco
 L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'environ +240 Hz : l'hypothèse « la LNCC
 échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
 `medx ulf`.
+
+## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
+
+Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait
+la super-résolution. Choix du même jour : couplage par la géométrie (champ et poses communs, l'IM comme mesure de l'accord
+entre contrastes) plus un terme faible sur les bords des images ; développement directement dans medoxide ; on commence par
+l'étage géométrique (J1) sans attendre le verdict d'E83. Cette section ne porte que sur **J1** ; le couplage des images
+(J2) aura sa propre conception.
+
+### Données
+
+Un tour de Spinloop à deux contrastes : pour chaque contraste c ∈ {T1w, T2w}, une paire (reg, inv) dans chacune des trois
+orientations, soit 12 acquisitions, dans une même séance, sans repositionnement. Données de développement : fantôme S33b
+(T1w et T2w, vérité IRM 1,5 T) et cerveau sub-004 du 2026-12-08. Les deux contrastes sont exportés comme deux tours
+(`ulf_tour.sh`), chacun avec ses fichiers ISMRMRD, son étape 1, son recalage et sa SR (« J0 », la chaîne actuelle).
+
+### Ce que J1 estime
+
+À images fixées (les volumes u_T1 et u_T2 de J0, grille de référence de chaque contraste), J1 ajuste :
+- **un champ d'aimant f commun aux 12 acquisitions**, dans le repère de la référence T1w, sur une grille grossière (≈ 4 mm)
+  interpolée trilinéairement, départ = moyenne des champs de l'étape 1 ramenés dans ce repère, prolongée hors de l'objet ;
+- par acquisition a, **10 coefficients** : une constante et 9 harmoniques solides de degré ≤ 2 (dérive thermique,
+  champ concomitant de la lecture, saut de porteuse entre les demi-paires) : b_a = f ∘ T_p + Σ_k c_{a,k} Y_k ;
+- **la transformation T2w → T1w** : rigide plus une échelle par axe (6 + 3 paramètres). L'échelle porte l'écart de
+  géométrie propre à la séquence vu sur le fantôme (T1w et T2w n'ont pas la même échelle résiduelle) ; elle est estimée
+  par **IM globale** entre |u_T1| et |u_T2| (histogramme joint doux, fenêtres de Parzen, 32 classes), seule mesure
+  qui convient à deux contrastes, puis affinée par l'attache.
+
+Coût : la somme des attaches pondérées de la SR (G4 : Σ_p w_p ‖K_p (y_a − A_{p,a}(b_a) R_p u_c)‖²) sur les 12 acquisitions,
+plus un faible laplacien de f − f₀ (comme `b0_single_joint.py` de fmi, qui fait la même chose sur un seul contraste et
+sert de référence de méthode). Adam, ≈ 120 pas.
+
+**GNL.** Le déplacement de la GNL est le même pour les 12 acquisitions (G1) : toutes les images et le champ peuvent donc
+vivre dans le même repère déformé, comme aujourd'hui, sans erreur de modèle ; la GNL reste appliquée une fois à la fin, aux
+deux volumes. Seule la base Y_k est évaluée aux positions vraies (r = q − d(r), point fixe), pour que « degré ≤ 2 » ait un
+sens physique.
+
+**Ce qui manque dans le code.** `OperateurSr` fige b0 à la construction et n'a pas de gradient par rapport à lui. J1 a
+besoin de ∂L/∂b0(r) : pour chaque échantillon de lecture i, la phase exp(−2iπ b0 tᵢ) multiplie u avant la DFT, donc
+∂L/∂b0(r) = Σᵢ 4π tᵢ · Im[ conj(u_i(r)) · (A_iᴴ K r_i)(r) ] (u_i : u déphasé à tᵢ ; r_i : résidu de l'échantillon i),
+calculé dans la même boucle par paquets que l'adjoint (formule et signe vérifiés par le critère 1). Gradient analytique, comme `recalage` (pas d'autodiff de Burn).
+
+### Découpage
+
+- J1.1 : gradient de l'attache par rapport à b0 dans `operateur_sr` ;
+- J1.2 : IM globale et son gradient, recalage T2w → T1w (rigide + échelles) ;
+- J1.3 : champ commun + coefficients par acquisition, boucle d'Adam (module `jointe_contrastes`) ;
+- J1.4 : SR de chaque contraste avec les champs de J1 (chaîne existante, étape 1 remplacée), GNL, sorties ;
+- J1.5 : commande (`medx ulf --tours t1w,t2w`) et `ulf_tour.sh`.
+
+### Critères (écrits avant le code, à valider)
+
+1. **Gradient b0** : contre les différences finies centrées, en `f64`, sur un petit cas : erreur relative ≤ 1e-4.
+2. **IM** : gradient contre différences finies ≤ 1e-4 ; sur S33b, recalage T2w → T1w retrouvé à 0,5 mm et 0,5° près
+   après une perturbation connue (5 mm, 5°, 3 % d'échelle).
+3. **Simulation** : 12 acquisitions simulées depuis les volumes J0 de S33b avec un champ connu (moyenne des champs de
+   l'étape 1 + un gradient selon y de la taille de celui mesuré par la paire de contrôle de la séance + coefficients
+   connus) et le modèle de bruit ; J1 retrouve le champ à ≤ 15 Hz RMS dans l'objet, la pente selon y à 10 % près, et
+   fait mieux que les champs de l'étape 1 par paire.
+4. **Fantôme S33b, réel** : P95 des bords des plans lus selon y ≤ 3,5 mm pour chaque contraste (≈ 5,5 avec J0) ; plan
+   lu selon z pas pire que J0 de plus de 0,2 mm ; écart aux données de chaque acquisition ≤ 1,02 × J0 ; plan laissé dehors
+   ≤ 1,00 × J0. Mesures par les outils de fmi (bords, déformation contre la vérité, plan laissé dehors).
+5. **Cerveau sub-004, réel** : écart aux données ≤ 1,02 × J0 et plan laissé dehors ≤ 1,00 × J0, pour chaque contraste.
+6. **Durée** : J1 (hors SR) ≤ 30 min sur la RTX libre.
+
+J1 est retenu si 1 à 5 tiennent. Sinon la chaîne J0 reste, et cette section dit pourquoi.
+
+### J1.1 et J1.2 : résultats (2026-12-08)
+
+**J1.1, critère 1 tenu.** `OperateurSr` accepte un champ par acquisition (`avec_b0_par_acquisition`) et rend
+∂L/∂b0_a (`gradient_b0`) par un adjoint pondéré par le temps, comme `OperateurCpr::gradient_direct` de l'étape 1. Contre
+les différences finies centrées en `f64` (champs reg et inv différents, sensibilités, paquets incomplets) : écart relatif
+≤ 1e-4 (`tests/operateur_sr.rs`). Toute la suite de `medoxide-ulf` reste verte.
+
+**J1.2, critère 2 tenu** (module `contrastes`, `tests/contrastes.rs`) :
+- ∂IM/∂b contre les différences finies en `f64` : 7,1e-7 au pire (12 voxels) ;
+- gradient de la perte du recalage, en `f32`, en un point hors des nœuds : écart relatif 6,0e-4 (angles), 7,0e-5
+  (translation), 5,0e-4 (échelles) ;
+- fantôme synthétique à deux contrastes (ordre des intensités changé), perturbation de 5°/3°/2°, (5, −3, 2) mm et
+  échelles (1,03 ; 0,98 ; 1) : déplacement RMS 0,16 mm dans l'objet, angles à 0,04° près, échelles à 0,5 % près
+  (1,025 ; 0,976 ; 0,996).
+
+**Écart à la conception.** L'IM est calculée sur toute la grille de la référence, fond compris. Restreinte à la tête de
+la référence (masque de G6.1), elle était biaisée : son maximum était un mobile rétréci de 2 à 4 % (IM au vrai 1,531 contre
+1,541 au point trouvé, sans flou), et le recalage s'arrêtait à 0,90 mm RMS. Le bord flou de la tête de la référence
+s'appariait alors au fond du mobile. Le critère sur S33b réel reste à mesurer (J1.3 et suivants, sur la RTX).
+
+### J1.3 : résultats sur cas synthétique (2026-12-08)
+
+Module `jointe_contrastes` (`ProblemeJ1`, `estimer`) : champ commun f sur une grille grossière centrée sur la référence
+du premier contraste, porté dans chaque plan par un `Reechantillonneur` (recalage du plan composé avec la
+transformation de son contraste vers le premier), plus 9 harmoniques de degré ≤ 2 par acquisition ; Adam sur l'hôte ;
+sensibilités remises à jour à u fixé au départ (comme `b0_single_joint.py`).
+
+**Écart à la conception** : 9 coefficients par acquisition (harmoniques de degré 0 à 2, constante comprise), pas 10 :
+la conception comptait la constante deux fois. Les harmoniques sont évaluées en coordonnées natives du plan (mm / 100),
+comme `sh_basis` de fmi, et non aux positions vraies (sans la GNL) : leurs coefficients étant libres par acquisition,
+le repère ne change que leur valeur, pas l'espace qu'elles engendrent, à la déformation de lecture près.
+
+Cas synthétique (`tests/jointe_contrastes.rs`, `f64`) : deux contrastes × deux plans (le second lu selon un autre axe,
+le second contraste tourné de 1,1° et décalé), mesures simulées avec un champ connu (champ commun non polynomial +
+degré ≤ 2 propre à chaque acquisition), départ dans des champs « étape 1 » faux de 19 Hz RMS :
+- gradient en f et en c contre les différences finies centrées : écart relatif ≤ 1,2e-9 ;
+- 250 pas : erreur des champs posés 18,97 → 1,12 Hz RMS dans l'objet ; attache des quatre plans de 0,73–2,37 (champs
+  faux) à 0,002–0,005.
+
+Le critère 3 de J1 (simulation depuis les volumes J0 de S33b, avec le modèle de bruit) et les critères 4 à 6 demandent les
+données réelles et la RTX : ils viennent avec J1.4 et J1.5.
+
+**Lien avec le verdict E83 (2026-12-09).** Le verdict « IM non retenue » porte sur l'estimation du B0 d'une paire
+(étape 1, paire mixte T1w reg + T2w inv). J1.2 se sert de l'IM pour autre chose : le recalage rigide + échelles entre
+deux volumes SR de contrastes différents, usage classique de l'IM ; le champ de J1.3 reste estimé par l'attache aux
+données, pas par l'IM. Sur S33b réel (RTX, 2026-12-09) : IM 0,439 à l'identité → 0,517 au recalage, échelles
+(0,986 ; 0,983 ; 1,052).
+
+### J1.4 et J1.5 : chaîne jointe (2026-12-08)
+
+Module `chaine_jointe` (`executer_jointe`) et exemple `ulf_jointe` : la chaîne part des sorties J0 de chaque contraste
+(recalage des plans, champs de l'étape 1, volume SR `sr_a1`), recale le second contraste sur le premier par IM (J1.2, sur
+des volumes ramenés à 2 mm), estime le champ joint (J1.3), puis refait la SR de chaque contraste avec ses champs J1
+(`sr::reconstruire_assemble`) et applique la GNL au volume final. Sorties : `j1.json`, `champ_j1.nii.gz`,
+`<contraste>/sr_a*.nii.gz`, `sr_a*_gnl.nii.gz`, `sr.tsv`.
+
+```
+cargo run --release --example ulf_jointe -- <sortie> \
+  --tour t1w:<t1w.h5>:<sortie J0 T1w> --tour t2w:<t2w.h5>:<sortie J0 T2w> [--gnl …]
+```
+
+**Écart à la conception** : l'entrée est l'exemple `ulf_jointe`, pas encore une sous-commande `medx ulf --tours` ni
+`scripts/ulf_tour.sh` (à brancher après l'évaluation sur données réelles).
+
+**Garde-fou du recalage entre contrastes.** Sur le fantôme synthétique en blocs du test de bout en bout, l'IM trouvait des
+échelles de 1,10 : un fantôme fait de blocs laisse l'IM presque plate en échelle. `recaler_contrastes` compare donc l'IM
+finale à l'IM de l'identité et garde l'identité si le recalage ne l'améliore pas (`identite_gardee` dans `j1.json` et le
+journal). Sur ce test l'identité n'est pas gardée (0,1268 contre 0,1357 au point trouvé).
+
+**Point à surveiller.** Dans le test de bout en bout, le vrai champ est nul, et J1 baisse pourtant l'attache d'environ 13 % :
+le champ absorbe une part des erreurs de l'image (ici une SR d'une seule itération). Sur données réelles, les critères 4
+(bords) et 5 (attache et plan laissé de côté) diront si ce gain est géométrique ou s'il compense des défauts de la SR.
+
+### J1 : résultats sur données réelles (2026-12-10)
+
+Deux passages de `scripts/ulf_jointe.sh` sur la PGX (la RTX, 11 Go, ne tient pas deux contrastes assemblés en même
+temps) : fantôme S33b (J0 = sorties `ulf_tour.sh` T1w et T2w du 5 déc.) et cerveau sub-004 (`vol1208`, J0 du 9 déc.).
+Orientation PLI, GNL appliquée au volume final.
+
+**Recalage T2w → T1w (J1.2).** S33b : IM 0,439 (identité) → 0,517, échelles (0,986 ; 0,983 ; 1,052). sub-004 : échelles
+(1,097 ; 1,080 ; 1,034), alors qu'un recalage indépendant (SuperSynth) donne environ (1,06 ; 1,05 ; 1,06) : l'IM
+surestime l'échelle sur les deux premiers axes.
+
+**Champ joint (J1.3), attache par plan, S33b** (étape 1 par paire / départ J1 / fin J1) :
+
+| contraste | plan | étape 1 | départ | fin |
+|---|---|---|---|---|
+| T1w | yz | 5,69 | 6,25 | 5,58 |
+| T1w | zx | 6,40 | 7,62 | 6,43 |
+| T1w | yx | 7,33 | 7,86 | 7,14 |
+| T2w | yz | 1,90 | 2,02 | 1,88 |
+| T2w | zx | 1,81 | 2,06 | 1,89 |
+| T2w | yx | 1,82 | 1,91 | 1,80 |
+
+Le champ commun fait mieux que les champs par paire sur 4 plans sur 6. Sur sub-004 il fait moins bien sur les 6 plans ;
+l'attache oscille fortement au début (12,6 → 55) avant de redescendre à 11,97 en fin de course (Adam, 120 pas).
+
+**SR finale, écart aux données (critère 4 et 5, J1 contre J0)** :
+
+| cas | contraste | J1 / J0 |
+|---|---|---|
+| S33b | T1w | 1,85/1,83/2,00 contre 1,51/1,61/1,62 (+14 à +24 %) |
+| S33b | T2w | 1,16/1,13/1,14 contre 1,06/1,06/1,05 (+6 à +10 %) |
+| sub-004 | T1w | +2 à +5 % sur les trois plans |
+| sub-004 | T2w | −1 % (yz), −3 % (zx), +0,7 % (yx) |
+
+**Verdict des critères.** 1 et 2 tiennent (synthétique). 3 (simulation) n'a pas tourné. 4 : échoue sur l'attache
+(≥ 1,06 × J0, seuil 1,02) ; bords et plan laissé dehors pas encore mesurés. 5 : échoue en T1w, tient en T2w sur deux plans
+sur trois. 6 : J1 seul a pris 12 846 s sur sub-004 (PGX partagée, en `f64`), loin des 30 min ; non mesuré sur la RTX libre.
+**J1 n'est donc pas retenu en l'état : la chaîne J0 reste.**
+
+**Pistes, dans l'ordre.** (a) Le départ de J1 est pire que l'étape 1 sur tous les plans : partir des champs de l'étape 1
+(champ commun = leur moyenne, harmoniques par acquisition = l'écart à cette moyenne) au lieu d'un champ projeté. (b) La SR
+finale perd plus que J1 ne gagne : vérifier que la SR jointe garde le recalage par plan de J0 et ne repart pas avec des
+paramètres figés au mauvais point. (c) Pas d'Adam plus petit ou décroissant, et plus de pas, pour supprimer l'oscillation
+sur sub-004. (d) Échelles de l'IM bornées par un a priori (SuperSynth ou l'échelle mesurée sur fantôme). J2 attend que J1
+batte J0 au moins sur S33b.
+
+### J1, départ corrigé (2026-12-10)
+
+Validé par François après le bilan ci-dessus : J1 part désormais **exactement** des champs de l'étape 1. Chaque
+acquisition garde son champ de l'étape 1 comme terme fixe, et J1 n'y ajoute qu'une correction commune lisse (grille de
+4 mm) et ses 9 harmoniques, qui partent de 0 : b_a = b_a⁽¹⁾ + F_p f + Σ_k c_{a,k} Y_k (`DepartJ1::Etape1`, par défaut).
+L'ancien départ projeté reste disponible (`--depart-j1 projete`). Le pas d'Adam décroît en cosinus de 3 à 0,3 Hz
+(`--lr-j1 3:0.3`), et J1 rend le meilleur point visité (`best_step` dans `j1.json`) : sa perte ne peut plus finir
+au-dessus du départ. Sur le cas synthétique, l'erreur des champs passe de 18,97 à 4,81 Hz RMS.
+
+**Témoin.** Sur S33b, l'attache à image fixée de J1 était proche de l'étape 1 (± 2 %), alors que la SR finale perdait
+14 à 24 %. L'écart vient donc peut-être de la SR refaite dans `ulf_jointe` (sensibilités remises à jour à u de J0,
+assemblage) plutôt que des champs. `--pas-j1 0` refait la SR jointe avec les champs de l'étape 1 inchangés : si elle
+perd déjà contre J0, le défaut est dans cette SR, pas dans J1. Ordre des passages sur la PGX : témoin S33b, puis J1
+corrigé S33b.
+
+**Résultats du 10 déc. (S33b, PGX, c7086f6).** Le témoin (`--pas-j1 0`) redonne, à 1e-4 près, une J0 refaite au même
+code (`ulf_sr` avec le recalage et l'étape 1 des J0 du 5 déc.). L'écart du 9 déc. ne venait donc pas de la jointe, mais
+du code : les J0 du 5 déc. (0ea9141) n'avaient pas le modèle de bruit en miroir (M1). Avec M1, σ monte de 3 à 4 % et
+l'écart aux données de +0,2 à +0,4 en T1w et d'environ +0,08 en T2w. **La base de J1 est la J0 refaite au code actuel**,
+jamais un calcul d'un autre code.
+
+| contraste | plan | J0 actuelle | J1 corrigé | J1 / J0 |
+|---|---|---|---|---|
+| T1w | yz | 1,872 | 1,860 | 0,994 |
+| T1w | zx | 1,830 | 1,817 | 0,993 |
+| T1w | yx | 2,026 | 2,014 | 0,994 |
+| T2w | yz | 1,163 | 1,159 | 0,997 |
+| T2w | zx | 1,122 | 1,117 | 0,996 |
+| T2w | yx | 1,136 | 1,135 | 0,999 |
+
+(écart aux données à α = 1 ; à α = 0,5, mêmes rapports.) Attache de J1 à image fixée : −1,7 à −3,3 % par plan ; perte
+24,95 → 24,34, pic à 72,8 au pas 2 (pas de départ de 3 Hz trop grand), repassée sous le départ vers le pas 40, meilleur
+point au dernier pas (120). Correction commune : 3,5 Hz RMS dans l'objet, 8,6 Hz au plus. Durée de J1 : 5 996 s sur la
+PGX (GPU partagé).
+
+**Verdict provisoire.** Critère 4, attache : tenu (≤ 1,02 × J0 ; J1 fait même un peu mieux sur les 6 plans). Le gain
+reste faible (−0,6 % en T1w, −0,1 à −0,4 % en T2w) : c'est la mesure des bords des plans lus selon y (outils de fmi) qui
+dira si la correction commune est géométrique. Restent à faire : bords S33b, plan laissé dehors, puis sub-004 (critère 5)
+avec ce départ, et un pas de départ plus petit (1 Hz) pour supprimer le pic.

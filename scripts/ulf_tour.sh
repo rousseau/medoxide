@@ -13,6 +13,8 @@
 # Spinloop : désigné par son empreinte). Sorties dans $SORTIE : `etape1/<plan>.h5` (l'étape 1 utilisée), `sr/`
 # (`sr_a<α>.nii.gz`, `sr_a<α>_gnl.nii.gz`, `sr.tsv`, `recalage.h5`) et les journaux.
 #
+# ULF_TOUR_ORIENTATION (défaut PLI ; « aucune » : affine identité) : sens du sujet le long des axes de la grille, pour l'affine RAS+ des volumes (`ulf_sr
+# --orientation`) ; sans elle, affine identité.
 # ULF_TOUR_CHAMP_Y=joint (défaut) : l'étape 1 de medoxide pour tous les plans (`ulf_paire --champ-joint 32`, le réglage
 # de la SR de P1). polynomial : les plans de ULF_TOUR_POLYNOME prennent `etape1_polynome/<plan>.h5`.
 # L'a priori : poids affinés de la référence P1 (privés, jamais publiés), convertis par `drunet_poids.py` avec le Python
@@ -74,6 +76,8 @@ if [ -n "${ULF_TOUR_GNL:-}" ]; then
     GNL=(--gnl "$MODELE" $ULF_TOUR_GNL)
 fi
 mkdir -p "$SORTIE/sr"
+ORIENTATION=()
+[ "${ULF_TOUR_ORIENTATION:-PLI}" != aucune ] && ORIENTATION=(--orientation "${ULF_TOUR_ORIENTATION:-PLI}")
 "$X/ulf_sr" "$ENTREES/ismrmrd" calcul "$SORTIE/sr" --etape1 "$E" --dispositif "$DISPOSITIF" "${A_PRIORI[@]}" \
-    "${GNL[@]}" 2>&1 | tee "$SORTIE/sr/journal.txt" | grep -v "SR, itération" || { echo "ÉCHEC ulf_sr"; exit 1; }
+    "${GNL[@]}" "${ORIENTATION[@]}" 2>&1 | tee "$SORTIE/sr/journal.txt" | grep -v "SR, itération" || { echo "ÉCHEC ulf_sr"; exit 1; }
 echo "tour reconstruit dans $SORTIE"

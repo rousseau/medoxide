@@ -45,6 +45,9 @@ pub struct OptionsChaine {
     /// Correction de la GNL appliquée au volume super-résolu (G1 de `main`, `gnl::corriger_volume`) : écrit en plus
     /// `sr_a<α>_gnl.nii.gz`.
     pub gnl_volume: Option<GnlVolume>,
+    /// Sens du sujet le long des axes 0, 1, 2 de la grille de référence (lettres R, L, A, P, S, I : vers où l'indice
+    /// croît) ; `None` : affine identité (repère de la machine sans orientation du sujet).
+    pub orientation: Option<[char; 3]>,
 }
 
 /// GNL de la chaîne : fichier du modèle (privé : seule son empreinte va dans la provenance), plus petit degré appliqué,
@@ -75,6 +78,7 @@ impl Default for OptionsChaine {
             recalage: None,
             gnl: None,
             gnl_volume: None,
+            orientation: None,
         }
     }
 }
@@ -124,7 +128,7 @@ pub struct Bilan {
     pub secondes_totales: f64,
 }
 
-fn erreur_e(chemin: &Path) -> impl Fn(std::io::Error) -> ErreurSr + '_ {
+pub(crate) fn erreur_e(chemin: &Path) -> impl Fn(std::io::Error) -> ErreurSr + '_ {
     move |e| ErreurSr(format!("{} : {e}", chemin.display()))
 }
 
@@ -198,13 +202,17 @@ fn calculer_etape1(
 }
 
 /// Volume à 1 mm, affine diagonale (repère de la grille de référence, comme fmi).
-fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) -> Result<(), ErreurSr> {
-    ecrire_nifti_pas(chemin, v, [1.0; 3])
+pub(crate) fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>, affine: &[[f64; 4]; 4]) -> Result<(), ErreurSr> {
+    let mut en_tete = nifti::NiftiHeader::default();
+    medoxide_core::definir_affine(&mut en_tete, *affine);
+    nifti::writer::WriterOptions::new(chemin)
+        .reference_header(&en_tete)
+        .write_nifti(v)
+        .map_err(|e| ErreurSr(format!("{} : {e}", chemin.display())))
 }
 
 /// Volume de pas `pas` (mm), affine diagonale.
-fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> Result<(), ErreurSr> {
-    let mut en_tete = nifti::NiftiHeader::default();
+pub(crate) fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> Result<(), ErreurSr> {
     let affine = std::array::from_fn(|l| {
         std::array::from_fn(|c| {
             if l == c && l < 3 {
@@ -214,15 +222,73 @@ fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> R
             }
         })
     });
-    medoxide_core::definir_affine(&mut en_tete, affine);
-    nifti::writer::WriterOptions::new(chemin)
-        .reference_header(&en_tete)
-        .write_nifti(v)
-        .map_err(|e| ErreurSr(format!("{} : {e}", chemin.display())))
+    ecrire_nifti(chemin, v, &affine)
+}
+
+/// Affine (RAS+, mm) de la grille de référence de la SR (pas de 1 mm, axes (y, z, x) de la machine).
+///
+/// `orientation` : vers où croît chaque indice (lettres R, L, A, P, S, I) ; le voxel (N₀/2, N₁/2, N₂/2) est placé à
+/// `centre_mm` (axes x, y, z de la machine), comme dans [`crate::gnl::corriger_volume`]. Sans orientation : identité.
+///
+/// # Errors
+/// Lettres inconnues, ou deux indices le long du même axe du sujet.
+pub fn affine_reference(
+    dims: [usize; 3],
+    centre_mm: [f64; 3],
+    orientation: Option<[char; 3]>,
+) -> Result<[[f64; 4]; 4], ErreurSr> {
+    let mut a = [[0.0; 4]; 4];
+    for (k, l) in a.iter_mut().enumerate() {
+        l[k] = 1.0;
+    }
+    let Some(o) = orientation else { return Ok(a) };
+    let mut a = [[0.0; 4]; 4];
+    a[3][3] = 1.0;
+    let mut vus = [false; 3];
+    // position de la machine le long des axes de la grille : (y, z, x)
+    let m = [centre_mm[1], centre_mm[2], centre_mm[0]];
+    for k in 0..3 {
+        let (ligne, signe) = match o[k].to_ascii_uppercase() {
+            'R' => (0, 1.0),
+            'L' => (0, -1.0),
+            'A' => (1, 1.0),
+            'P' => (1, -1.0),
+            'S' => (2, 1.0),
+            'I' => (2, -1.0),
+            c => {
+                return Err(ErreurSr(format!(
+                    "orientation : lettre {c} (attendu R, L, A, P, S ou I)"
+                )))
+            }
+        };
+        if vus[ligne] {
+            return Err(ErreurSr(format!(
+                "orientation {o:?} : deux indices le long du même axe"
+            )));
+        }
+        vus[ligne] = true;
+        let c = (dims[k] / 2) as f64;
+        a[ligne][k] = signe;
+        a[ligne][3] += signe * (m[k] - c);
+    }
+    Ok(a)
+}
+
+/// Lettres d'orientation d'un texte (`PLI`).
+///
+/// # Errors
+/// Pas trois lettres.
+pub fn lire_orientation(texte: &str) -> Result<[char; 3], ErreurSr> {
+    let c: Vec<char> = texte.chars().collect();
+    let o: [char; 3] = c
+        .try_into()
+        .map_err(|_| ErreurSr(format!("orientation {texte} : trois lettres")))?;
+    affine_reference([2; 3], [0.0; 3], Some(o))?;
+    Ok(o)
 }
 
 /// Écrit `sr.tsv` : écarts aux données (par plan et par α), σ, w et gain de chaque plan, ρ, σ_HR, σ_y, durées.
-fn ecrire_table(
+pub(crate) fn ecrire_table(
     chemin: &Path,
     r: &ResultatSr,
     gnl: Option<&GnlVolume>,
@@ -493,11 +559,16 @@ pub fn executer(
             t_sr.elapsed().as_secs_f64()
         ))
     })?;
+    let affine = {
+        let (n0, n1, n2) = r.volumes[0].1.dim();
+        let centre = options.gnl_volume.as_ref().map_or([0.0; 3], |g| g.geometrie.centre_mm);
+        affine_reference([n0, n1, n2], centre, options.orientation)?
+    };
     for (alpha, v) in &r.volumes {
         let Some((_, nom)) = contrat::ULF_VOLUMES.iter().find(|(a, _)| a == alpha) else {
             return Err(ErreurSr(format!("α = {alpha} : pas de nom de volume dans le contrat")));
         };
-        ecrire_nifti(&sortie.join(nom), v)?;
+        ecrire_nifti(&sortie.join(nom), v, &affine)?;
     }
     // GNL appliquée au volume super-résolu (G1 de `main`)
     let mut bilans_gnl = Vec::new();
@@ -513,7 +584,7 @@ pub fn executer(
                 "GNL, α = {alpha} : |d| max {:.2} mm, rms {:.2} mm, det min {:.3}, {} voxels au-delà de la limite",
                 b.deplacement_max_mm, b.deplacement_rms_mm, b.jacobien_min, b.voxels_au_dela
             ));
-            ecrire_nifti(&sortie.join(nom), &c)?;
+            ecrire_nifti(&sortie.join(nom), &c, &affine)?;
             bilans_gnl.push((*alpha, b));
         }
     }

@@ -109,6 +109,13 @@ fn zero_remplissage_isotrope() {
     for a in v.iter() {
         assert!((f64::from(*a) - 2.0 * 5.0 / 9.0).abs() < 1e-6, "{a}");
     }
+    // matrice réduite aussi sur l'axe 1 (T2w en 115 × 97 × 45) : constante d'amplitude n₁ n₂ / n²
+    let u = Array3::from_elem((9, 7, 5), Complex64::new(2.0, 0.0));
+    let v = iso2mm(&u);
+    assert_eq!(v.dim(), (9, 9, 9));
+    for a in v.iter() {
+        assert!((f64::from(*a) - 2.0 * 7.0 * 5.0 / 81.0).abs() < 1e-6, "{a}");
+    }
 }
 
 /// Volume analytique (somme de gaussiennes, sans symétrie) en x (mm).
