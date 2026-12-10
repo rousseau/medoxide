@@ -2835,3 +2835,48 @@ journal). Sur ce test l'identité n'est pas gardée (0,1268 contre 0,1357 au poi
 **Point à surveiller.** Dans le test de bout en bout, le vrai champ est nul, et J1 baisse pourtant l'attache d'environ 13 % :
 le champ absorbe une part des erreurs de l'image (ici une SR d'une seule itération). Sur données réelles, les critères 4
 (bords) et 5 (attache et plan laissé de côté) diront si ce gain est géométrique ou s'il compense des défauts de la SR.
+
+### J1 : résultats sur données réelles (2026-12-10)
+
+Deux passages de `scripts/ulf_jointe.sh` sur la PGX (la RTX, 11 Go, ne tient pas deux contrastes assemblés en même
+temps) : fantôme S33b (J0 = sorties `ulf_tour.sh` T1w et T2w du 5 déc.) et cerveau sub-004 (`vol1208`, J0 du 9 déc.).
+Orientation PLI, GNL appliquée au volume final.
+
+**Recalage T2w → T1w (J1.2).** S33b : IM 0,439 (identité) → 0,517, échelles (0,986 ; 0,983 ; 1,052). sub-004 : échelles
+(1,097 ; 1,080 ; 1,034), alors qu'un recalage indépendant (SuperSynth) donne environ (1,06 ; 1,05 ; 1,06) : l'IM
+surestime l'échelle sur les deux premiers axes.
+
+**Champ joint (J1.3), attache par plan, S33b** (étape 1 par paire / départ J1 / fin J1) :
+
+| contraste | plan | étape 1 | départ | fin |
+|---|---|---|---|---|
+| T1w | yz | 5,69 | 6,25 | 5,58 |
+| T1w | zx | 6,40 | 7,62 | 6,43 |
+| T1w | yx | 7,33 | 7,86 | 7,14 |
+| T2w | yz | 1,90 | 2,02 | 1,88 |
+| T2w | zx | 1,81 | 2,06 | 1,89 |
+| T2w | yx | 1,82 | 1,91 | 1,80 |
+
+Le champ commun fait mieux que les champs par paire sur 4 plans sur 6. Sur sub-004 il fait moins bien sur les 6 plans ;
+l'attache oscille fortement au début (12,6 → 55) avant de redescendre à 11,97 en fin de course (Adam, 120 pas).
+
+**SR finale, écart aux données (critère 4 et 5, J1 contre J0)** :
+
+| cas | contraste | J1 / J0 |
+|---|---|---|
+| S33b | T1w | 1,85/1,83/2,00 contre 1,51/1,61/1,62 (+14 à +24 %) |
+| S33b | T2w | 1,16/1,13/1,14 contre 1,06/1,06/1,05 (+6 à +10 %) |
+| sub-004 | T1w | +2 à +5 % sur les trois plans |
+| sub-004 | T2w | −1 % (yz), −3 % (zx), +0,7 % (yx) |
+
+**Verdict des critères.** 1 et 2 tiennent (synthétique). 3 (simulation) n'a pas tourné. 4 : échoue sur l'attache
+(≥ 1,06 × J0, seuil 1,02) ; bords et plan laissé dehors pas encore mesurés. 5 : échoue en T1w, tient en T2w sur deux plans
+sur trois. 6 : J1 seul a pris 12 846 s sur sub-004 (PGX partagée, en `f64`), loin des 30 min ; non mesuré sur la RTX libre.
+**J1 n'est donc pas retenu en l'état : la chaîne J0 reste.**
+
+**Pistes, dans l'ordre.** (a) Le départ de J1 est pire que l'étape 1 sur tous les plans : partir des champs de l'étape 1
+(champ commun = leur moyenne, harmoniques par acquisition = l'écart à cette moyenne) au lieu d'un champ projeté. (b) La SR
+finale perd plus que J1 ne gagne : vérifier que la SR jointe garde le recalage par plan de J0 et ne repart pas avec des
+paramètres figés au mauvais point. (c) Pas d'Adam plus petit ou décroissant, et plus de pas, pour supprimer l'oscillation
+sur sub-004. (d) Échelles de l'IM bornées par un a priori (SuperSynth ou l'échelle mesurée sur fantôme). J2 attend que J1
+batte J0 au moins sur S33b.
