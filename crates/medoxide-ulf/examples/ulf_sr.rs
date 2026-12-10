@@ -21,7 +21,8 @@
 //!   1,1,1), centre du champ de vue dans la machine (mm, défaut l'isocentre), limite de confiance le long du tunnel
 //!   (mm, valeur de la machine : jamais dans le dépôt), `--gnl-sans-lineaire` retire les termes l = 1.
 //!
-//! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320, pas de 1 mm, affine diagonale comme
+//! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320 pour des plans de 230 mm, sinon le
+//! plus grand champ de vue des plans le long de chaque axe, x au moins 320 ; pas de 1 mm, affine diagonale comme
 //! dans fmi), avec `--gnl` aussi `sr_a<α>_gnl.nii.gz` (même grille, corrigée), `sr.tsv` (écart aux données par plan et
 //! par α ; gains, σ, w_p, durées ; bilan de la GNL).
 
