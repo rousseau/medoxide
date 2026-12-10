@@ -187,7 +187,7 @@ fn main() {
             y: [complexe(&g, "y_reg", &device), complexe(&g, "y_inv", &device)],
             m0: mat(&g, "m0"),
             t0: vec3(&g, "t0"),
-            repli: (axe >= 0).then_some((axe as usize, ext as usize)),
+            replis: (axe >= 0).then_some((axe as usize, ext as usize)).into_iter().collect(),
             ponderation,
             n2: attr(&g, "n2")[0],
         };
