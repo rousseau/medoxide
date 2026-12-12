@@ -5,7 +5,8 @@
 #
 #   lance rtx oxide/medoxide -b <branche> --vers garage:<bucket>/<nom>/calculs --nom <nom> -- \
 #       '[ULF_TOUR_CHAMP_Y=joint|polynomial] [ULF_TOUR_POLYNOME=yz,yx] [ULF_TOUR_GNL="--gnl-sha256 … --gnl-signes …"]
-#        [ULF_TOUR_SANS_A_PRIORI=1] bash scripts/ulf_tour.sh garage:<bucket>/<nom>/tour [cuda|wgpu]'
+#        [ULF_TOUR_SANS_A_PRIORI=1] [ULF_TOUR_EXCLURE=yz:reg,zx:inv] bash scripts/ulf_tour.sh \
+#        garage:<bucket>/<nom>/tour [cuda|wgpu]'
 #
 # Le dossier Garage du tour contient `ismrmrd/` (six fichiers au format fmi écrits par `spinloop_recon.tour export` ;
 # plan et polarité lus dans les fichiers), `tour.json`, et selon le cas `etape1_polynome/<plan>.h5` (champ polynomial
@@ -17,6 +18,8 @@
 # de la SR de P1). polynomial : les plans de ULF_TOUR_POLYNOME prennent `etape1_polynome/<plan>.h5`.
 # L'a priori : poids affinés de la référence P1 (privés, jamais publiés), convertis par `drunet_poids.py` avec le Python
 # de fmi ; ULF_TOUR_SANS_A_PRIORI=1 : débruiteur identité.
+# ULF_TOUR_EXCLURE (défaut vide) : acquisitions `plan:reg|inv` séparées par des virgules, écartées de l'attache de la SR
+# (chacune devient `ulf_sr --exclure plan:reg|inv` ; elles servent encore aux sensibilités).
 set -euo pipefail
 SOURCE=${1:?dossier Garage du tour}
 DISPOSITIF=${2:-cuda}
@@ -73,7 +76,13 @@ if [ -n "${ULF_TOUR_GNL:-}" ]; then
     # shellcheck disable=SC2206 # options séparées par des espaces
     GNL=(--gnl "$MODELE" $ULF_TOUR_GNL)
 fi
+EXCLURE=()
+IFS=, read -r -a ACQ_EXCLUES <<< "${ULF_TOUR_EXCLURE:-}"
+for acq in "${ACQ_EXCLUES[@]+"${ACQ_EXCLUES[@]}"}"; do
+    if [ -n "$acq" ]; then EXCLURE+=(--exclure "$acq"); fi
+done
 mkdir -p "$SORTIE/sr"
 "$X/ulf_sr" "$ENTREES/ismrmrd" calcul "$SORTIE/sr" --etape1 "$E" --dispositif "$DISPOSITIF" "${A_PRIORI[@]}" \
-    "${GNL[@]}" 2>&1 | tee "$SORTIE/sr/journal.txt" | grep -v "SR, itération" || { echo "ÉCHEC ulf_sr"; exit 1; }
+    "${GNL[@]}" "${EXCLURE[@]+"${EXCLURE[@]}"}" 2>&1 \
+    | tee "$SORTIE/sr/journal.txt" | grep -v "SR, itération" || { echo "ÉCHEC ulf_sr"; exit 1; }
 echo "tour reconstruit dans $SORTIE"
