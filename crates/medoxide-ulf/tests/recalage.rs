@@ -301,7 +301,7 @@ fn gradient_attache_par_differences_finies() {
         y,
         m0: mul(rot([0.02, -0.01, 0.03]), permutation_signee([0, 1, 2], [false; 3])),
         t0: [0.3, -0.2, 0.4],
-        repli: Some((2, ext)),
+        replis: vec![(2, ext)],
         ponderation: None,
         n2: 50.0,
     };

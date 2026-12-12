@@ -3,7 +3,9 @@
 //!   écart relatif ≤ 1e-4 ;
 //! - données simulées avec un champ connu (un champ d'aimant commun + degré ≤ 2 propre à chaque acquisition), départ
 //!   dans des champs « de l'étape 1 » faux de 25 Hz RMS par plan : J1 ramène l'erreur des champs posés sous la moitié
-//!   de celle du départ, et l'attache baisse.
+//!   de celle du départ, et l'attache baisse ;
+//! - plans de grilles différentes (matrice et champ de vue propres à chaque plan, axes de phase repliés) et contrastes
+//!   de références différentes : gradient exact, grille du champ couvrant la plus grande référence, champs améliorés.
 
 use burn::prelude::*;
 use burn::tensor::{DType, TensorData};
@@ -49,12 +51,12 @@ fn harmoniques(g: [f64; 3]) -> [f64; 9] {
     ]
 }
 
-/// Image d'un contraste sur la grille de référence.
-fn image(c: usize) -> Vec<f64> {
+/// Image d'un contraste sur sa grille de référence `dims` (blobs placés depuis le coin, comme pour [`REF`]).
+fn image(c: usize, dims: [usize; 3]) -> Vec<f64> {
     let mut v = Vec::new();
-    for i in 0..REF[0] {
-        for j in 0..REF[1] {
-            for k in 0..REF[2] {
+    for i in 0..dims[0] {
+        for j in 0..dims[1] {
+            for k in 0..dims[2] {
                 let x = [i, j, k].map(|q| q as f64);
                 let blob =
                     |c0: [f64; 3], r: f64| (-(0..3).map(|a| (x[a] - c0[a]).powi(2)).sum::<f64>() / (2.0 * r * r)).exp();
@@ -76,6 +78,36 @@ struct Plan {
     nom: &'static str,
     recalage: Recalage,
     dims_hr: [usize; 3],
+    /// Axes de phase repliés ((axe natif, n_ext)) ; vide : aucun.
+    replis: Vec<(usize, usize)>,
+}
+
+/// Référence du contraste `ci` : la même pour tous, ou, avec des grilles différentes, plus longue selon l'axe 2 pour le
+/// second.
+fn reference(ci: usize, grilles_differentes: bool) -> [usize; 3] {
+    if grilles_differentes && ci == 1 {
+        [16, 14, 16]
+    } else {
+        REF
+    }
+}
+
+/// Plans du contraste `ci` ; avec des grilles différentes, chaque plan a sa matrice et son champ de vue, ses axes de
+/// phase plus courts que la référence repliés (comme `sr::replis_du_plan`).
+fn plans_grilles(ci: usize, grilles_differentes: bool) -> Vec<Plan> {
+    let mut ps = plans();
+    if grilles_differentes {
+        let (yz, zx) = if ci == 0 {
+            // référence 16 × 14 × 12 : yz réduit selon ses deux phases, zx lu sur 12 mm seulement
+            (([16, 12, 10], vec![(1, 14), (2, 12)]), ([12, 16, 12], vec![]))
+        } else {
+            // référence 16 × 14 × 16 : yz plus court selon x (phase 2), zx de pleine taille
+            (([16, 14, 12], vec![(2, 16)]), ([14, 16, 16], vec![]))
+        };
+        (ps[0].dims_hr, ps[0].replis) = yz;
+        (ps[1].dims_hr, ps[1].replis) = zx;
+    }
+    ps
 }
 
 fn plans() -> Vec<Plan> {
@@ -91,6 +123,7 @@ fn plans() -> Vec<Plan> {
                 deformation: vec![],
             },
             dims_hr: [16, 14, 12],
+            replis: vec![],
         },
         Plan {
             nom: "zx",
@@ -100,6 +133,7 @@ fn plans() -> Vec<Plan> {
                 deformation: vec![],
             },
             dims_hr: [14, 16, 12],
+            replis: vec![],
         },
     ]
 }
@@ -143,6 +177,11 @@ fn temps(l: usize) -> Vec<f64> {
 
 /// Deux contrastes, deux plans chacun ; mesures simulées avec les champs vrais ; opérateurs au départ « étape 1 ».
 fn cas(device: &Device) -> (Vec<Contraste>, Vec<[Vec<f64>; 2]>) {
+    cas_grilles(device, false)
+}
+
+/// [`cas`], avec des grilles propres à chaque plan et à chaque contraste si `grilles_differentes`.
+fn cas_grilles(device: &Device, grilles_differentes: bool) -> (Vec<Contraste>, Vec<[Vec<f64>; 2]>) {
     let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let c = 0.02f64.cos();
     let s = 0.02f64.sin();
@@ -153,18 +192,19 @@ fn cas(device: &Device) -> (Vec<Contraste>, Vec<[Vec<f64>; 2]>) {
     let mut contrastes = Vec::new();
     let mut vrais_tous = Vec::new();
     for (ci, vp) in vers.iter().enumerate() {
-        let u = tenseur(image(ci), REF, device);
+        let dims_ref = reference(ci, grilles_differentes);
+        let u = tenseur(image(ci, dims_ref), dims_ref, device);
         let mut plans_sr = Vec::new();
         let mut recalages = Vec::new();
         let mut noms = Vec::new();
-        for (pi, p) in plans().into_iter().enumerate() {
+        for (pi, p) in plans_grilles(ci, grilles_differentes).into_iter().enumerate() {
             let coeffs: [[f64; 9]; 2] = std::array::from_fn(|a| {
                 std::array::from_fn(|q| 8.0 * ((ci * 31 + pi * 7 + a * 3 + q) as f64 * 1.7).sin())
             });
             let (vrais, faux) = champs_plan(&p, vp, &coeffs, (ci * 2 + pi) as f64);
             let br = [p.dims_hr[0] / 2, p.dims_hr[1] / 2 + 1, p.dims_hr[2] / 2];
             let acq = tenseur(vec![1.0; br.iter().product()], br, device);
-            let r = Reechantillonneur::new(&p.recalage, REF, p.dims_hr, None, device, DType::F64);
+            let r = Reechantillonneur::avec_replis(&p.recalage, dims_ref, p.dims_hr, &p.replis, device, DType::F64);
             let t = temps(br[0]);
             let vrai = OperateurSr::new(
                 p.dims_hr,
@@ -244,10 +284,11 @@ fn erreur_champs(contrastes: &[Contraste], vrais: &[[Vec<f64>; 2]]) -> f64 {
     (s / n).sqrt()
 }
 
-#[test]
-fn gradient_contre_differences_finies_f64() {
+/// Plus grand écart relatif du gradient aux différences finies centrées (nœuds du champ de plus fort gradient et
+/// quelques coefficients).
+fn ecart_gradient(grilles_differentes: bool) -> f64 {
     let device = Device::flex();
-    let (mut contrastes, _) = cas(&device);
+    let (mut contrastes, _) = cas_grilles(&device, grilles_differentes);
     let pb = ProblemeJ1::nouveau(&mut contrastes, &reglages(), &device);
     let (f, coeffs) = pb.depart();
     let (_, g_f, g_c) = pb.perte_gradient(&mut contrastes, &f, &coeffs);
@@ -276,7 +317,39 @@ fn gradient_contre_differences_finies_f64() {
         println!("c[{pl}][{a}][{k}] : {an:.6e} contre {fd:.6e} ({e:.1e})");
         pire = pire.max(e);
     }
+    pire
+}
+
+#[test]
+fn gradient_contre_differences_finies_f64() {
+    let pire = ecart_gradient(false);
     assert!(pire <= 1e-4, "écart relatif {pire:.2e}");
+}
+
+/// Plans de grilles différentes (matrices, champs de vue, axes de phase repliés) et contrastes de références
+/// différentes : le problème s'assemble, la grille du champ couvre la plus grande référence, le gradient reste exact et
+/// J1 rapproche les champs des champs vrais.
+#[test]
+fn grilles_differentes_par_plan_et_par_contraste() {
+    let pire = ecart_gradient(true);
+    assert!(pire <= 1e-4, "écart relatif {pire:.2e}");
+    let device = Device::flex();
+    let (mut contrastes, vrais) = cas_grilles(&device, true);
+    let dims: Vec<[usize; 3]> = contrastes
+        .iter()
+        .flat_map(|c| c.plans.iter().map(|p| p.op.dims_hr()))
+        .collect();
+    assert_eq!(dims, vec![[16, 12, 10], [12, 16, 12], [16, 14, 12], [14, 16, 16]]);
+    let pb = ProblemeJ1::nouveau(&mut contrastes, &reglages(), &device);
+    // pas de 2 mm : ⌈n / 2⌉ + 4 le long de chaque axe de la plus grande référence (16 × 14 × 16)
+    assert_eq!(pb.dims_grossiere(), [12, 11, 12]);
+    let avant = erreur_champs(&contrastes, &vrais);
+    let r = estimer(&mut contrastes, &reglages(), &device);
+    let apres = erreur_champs(&contrastes, &vrais);
+    println!("grilles différentes : erreur des champs {avant:.2} → {apres:.2} Hz RMS");
+    assert!(apres <= 0.5 * avant, "{avant:.2} → {apres:.2} Hz");
+    let somme = |v: &[f64]| v.iter().sum::<f64>();
+    assert!(somme(&r.attache_fin) < somme(&r.attache_etape1));
 }
 
 #[test]

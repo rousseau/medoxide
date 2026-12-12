@@ -235,15 +235,19 @@ pub fn executer_jointe(
         [j1.pas_mm; 3],
     )?;
 
-    let affine = {
-        let (n0, n1, n2) = volumes[0].dim();
-        let centre = options.gnl_volume.as_ref().map_or([0.0; 3], |g| g.geometrie.centre_mm);
-        affine_reference([n0, n1, n2], centre, options.orientation)?
-    };
+    // affine de chaque contraste depuis sa propre grille de référence (champs de vue propres à chaque tour)
+    let centre = options.gnl_volume.as_ref().map_or([0.0; 3], |g| g.geometrie.centre_mm);
+    let affines = volumes
+        .iter()
+        .map(|v| {
+            let (n0, n1, n2) = v.dim();
+            affine_reference([n0, n1, n2], centre, options.orientation)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     // J1.4 : SR de chaque contraste avec les champs de J1
     let mut srs = Vec::new();
-    for ((pb, _), c) in problemes.iter_mut().zip(contrastes) {
+    for (((pb, _), c), affine) in problemes.iter_mut().zip(contrastes).zip(&affines) {
         pb.plans = c.plans;
         let dossier = sortie.join(&c.nom);
         std::fs::create_dir_all(&dossier).map_err(erreur_e(&dossier))?;
@@ -259,7 +263,7 @@ pub fn executer_jointe(
         });
         for (alpha, v) in &r.volumes {
             if let Some((_, n)) = contrat::ULF_VOLUMES.iter().find(|(a, _)| a == alpha) {
-                ecrire_nifti(&dossier.join(n), v, &affine)?;
+                ecrire_nifti(&dossier.join(n), v, affine)?;
             }
         }
         let mut bilans_gnl = Vec::new();
@@ -267,7 +271,7 @@ pub fn executer_jointe(
             for (alpha, v) in &r.volumes {
                 if let Some((_, n)) = contrat::ULF_VOLUMES_GNL.iter().find(|(a, _)| a == alpha) {
                     let (corrige, b) = crate::gnl::corriger_volume(v, &g.modele, &g.geometrie);
-                    ecrire_nifti(&dossier.join(n), &corrige, &affine)?;
+                    ecrire_nifti(&dossier.join(n), &corrige, affine)?;
                     bilans_gnl.push((*alpha, b));
                 }
             }
