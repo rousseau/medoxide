@@ -2946,3 +2946,43 @@ Passages sur la PGX au commit 5d5a52e, départ étape 1, `--lr-j1 1:0.1`, 160 pa
 avec les champs de l'étape 1 comme départ, le champ commun n'a presque plus rien à corriger. Le défaut géométrique qui
 reste entre contrastes est une **échelle d'environ 5 % propre à chaque séquence**. Les mesures sur le fantôme du 7 déc.
 la montraient déjà, et elle est la même chaque jour (T1w x +5,7 %, T2w y +4 %). Un champ B0 lisse ne la représente pas.
+
+## K : échelle propre à chaque séquence (conception, 2026-12-13, à valider)
+
+Choix de François (13 déc.) après J1 : traiter d'abord l'écart d'échelle entre séquences, avant de coupler les images
+(J2). Fait de départ : contre la vérité TSE du fantôme (7 déc., outils de fmi), le volume SR + GNL garde une échelle
+affine résiduelle, la même chaque jour. Elle vaut x +5,7 / y +2,5 / z −2,2 % en T1w, et y +4 % seulement en T2w. Sur le
+cerveau du 8 déc., T2w → T1w donne environ 5 % (IM et SuperSynth d'accord). Un champ B0 lisse ne la représente pas (J1).
+
+### Hypothèses à départager
+
+- **H1, gradients par axe machine** : un gain de gradient faux par axe, appliqué par chaque séquence à sa façon (état
+  calibré M11 de Spinloop, échelles des gradients de lecture et de phase), qui donne une échelle par séquence et par axe
+  machine, la même pour les trois plans.
+- **H2, rôle lecture / phase** : l'échelle dépend du rôle de l'axe dans le plan (lecture contre phase : κ ne recale que
+  la lecture). Elle change alors d'un plan à l'autre pour un même axe machine.
+- **H3, termes l = 1 de la GNL** : `--gnl-sans-lineaire` retire les termes linéaires du modèle GNL, parce qu'ils sont
+  relatifs aux échelles de la TSEv2. Une partie de l'écart pourrait être ces termes.
+
+### Découpage
+
+- **K1, diagnostic (aucun code de méthode)** : sur S33b, recaler par affine (12 paramètres) l'image de chaque plan
+  (étape 1, `u` de la paire, déjà à la géométrie de la machine) et le volume SR + GNL sur la vérité TSE (MRI01 pour T1w,
+  MRI02 pour T2w), avec l'outil de fmi (`mo_phantom_deformation`). H1 prédit une échelle par axe machine commune aux
+  trois plans ; H2 prédit qu'elle suit le rôle lecture / phase. Refaire avec et sans `--gnl-sans-lineaire` (H3).
+- **K2, modèle** : selon K1, une matrice diagonale S_q (H1, par séquence q, 3 paramètres) appliquée dans R_p de toutes
+  les acquisitions de la séquence, ou une échelle par rôle (H2, 2 paramètres par séquence), estimée sur le fantôme contre
+  la vérité. Elle est rangée comme le modèle GNL : un fichier privé désigné par son empreinte, une entrée par
+  séquence (générateur et version). Si H3 l'explique, garder les termes l = 1 suffit, sans modèle nouveau.
+- **K3, application** : refaire J0 S33b et sub-004 (8 et 10 déc.) avec la correction, au même code que leurs témoins.
+
+### Critères (écrits avant le code, à valider)
+
+1. **K1 tranche** : les échelles par plan d'une même séquence sont égales à 0,5 % près par axe machine (H1), ou suivent
+   le rôle à 0,5 % près (H2). Sinon, on s'arrête et on le dit.
+2. **Fantôme S33b** : échelle affine résiduelle contre la vérité ≤ 1 % par axe pour T1w et T2w (5,7 % au pire
+   aujourd'hui), sans que le P95 des bords se dégrade de plus de 0,2 mm ; écart aux données ≤ 1,01 × J0 au même code.
+3. **Stabilité** : la correction estimée sur S33b, appliquée à une autre séance de fantôme (S31 ou S32), y laisse ≤ 1,5 %.
+4. **Cerveau sub-004** : échelles T2w → T1w trouvées par SuperSynth ≤ 1,5 % de 1 par axe sur les 8 et 10 déc. (≈ 5 %
+   aujourd'hui) ; Dice SuperSynth T1w/T2w en hausse.
+5. **Pas de valeur de la machine dans le dépôt** : la calibration ne vit que dans le fichier privé.
