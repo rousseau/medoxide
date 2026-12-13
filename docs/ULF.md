@@ -2986,3 +2986,40 @@ cerveau du 8 déc., T2w → T1w donne environ 5 % (IM et SuperSynth d'accord). U
 4. **Cerveau sub-004** : échelles T2w → T1w trouvées par SuperSynth ≤ 1,5 % de 1 par axe sur les 8 et 10 déc. (≈ 5 %
    aujourd'hui) ; Dice SuperSynth T1w/T2w en hausse.
 5. **Pas de valeur de la machine dans le dépôt** : la calibration ne vit que dans le fichier privé.
+
+### K1 : résultats (2026-12-13)
+
+Fantôme S33b, J0 du 5 déc. Échelle − 1 (%) par axe machine, recalage affine de fmi (`mo_phantom_deformation`) contre la
+TSE (MRI01 pour T1w, MRI02 pour T2w). L = lecture, P1 = phase dans le plan, P2 = phase entre coupes. Les plans de chaque
+volume sont pris un par un (u de l'étape 1, à 1 mm, GNL comprise).
+
+| | x | y | z |
+|---|---|---|---|
+| T1w SR + GNL (sans l = 1) | +6,2 | +1,7 | −0,3 |
+| T1w SR sans GNL | +8,7 | +2,3 | +0,1 |
+| T1w SR + GNL avec l = 1 | +5,4 | +1,9 | +0,3 |
+| T1w plan yz | +8,3 (P2) | +1,4 (L) | +0,1 (P1) |
+| T1w plan zx | +8,7 (P1) | +2,3 (P2) | −1,0 (L) |
+| T1w plan yx | +8,5 (P1) | +1,2 (L) | +0,9 (P2) |
+| T2w SR + GNL (sans l = 1) | +1,5 | +3,1 | −0,4 |
+| T2w SR sans GNL | +4,0 | +3,9 | +0,1 |
+| T2w SR + GNL avec l = 1 | +0,7 | +3,4 | +0,2 |
+| T2w plan yz | +1,8 (P2) | −0,7 (L) | +0,9 (P1) |
+| T2w plan zx | +4,4 (P1) | +2,9 (P2) | −4,9 (L) |
+| T2w plan yx | +4,3 (P1) | −0,3 (L) | −0,9 (P2) |
+
+- **L'écart est porté par x, toujours codé en phase.** En T1w, l'échelle de x est la même dans les trois plans
+  (+8,3 à +8,7 %) : H1 tient pour x. En T2w, elle vaut +4,3 à +4,4 % en phase dans le plan, mais +1,8 % en phase entre
+  coupes (plan yz) : elle dépend du rôle, ce qui va dans le sens de H2. Même bobine, deux séquences, deux échelles : l'écart
+  vient du codage de phase de chaque séquence, pas du gradient lui-même.
+- **La lecture est proche de 1** une fois le B0 corrigé (κ), sauf z lu dans zx en T2w (−4,9 %), que le recalage de la
+  SR absorbe (z de la SR : −0,4 %).
+- **H3 écartée** : les termes l = 1 de la GNL pèsent au plus 0,7 % par axe.
+- Non expliqué : y de la SR (+2,3 % en T1w, +3,9 % en T2w sans GNL) est plus grand que y lu dans le plan yz.
+- Les valeurs absolues dépendent de l'outil et de la vérité : jusqu'à 2 points en x avec `spinloop_recon` contre la SWI
+  (les chiffres du 7 déc. venaient de cet outil-là, pas de fmi). L'écart de 4 à 5 points entre T1w et T2w en x se
+  retrouve avec tous.
+
+**Critère 1** : tenu pour T1w (H1, 0,4 point d'écart entre plans), pas pour T2w (2,6 points entre P1 et P2 pour x).
+La cause probable est en amont, dans le codage de phase de x propre à chaque séquence (échelles des gradients de l'état
+calibré pour la T1w A de Spinloop, calibration de la conversion Magripy pour la TSEv4), et pas dans la reconstruction.
