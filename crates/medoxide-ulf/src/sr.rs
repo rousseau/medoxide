@@ -97,6 +97,8 @@ pub struct ReglagesSr {
     pub alphas: Vec<f64>,
     /// GNL dans R_p (G1, variante A de G0) ; `None` : sans GNL. Exclut la déformation de lecture du recalage.
     pub gnl: Option<ReglagesGnl>,
+    /// Acquisitions écartées de l'attache : (plan, 0 pour reg ou 1 pour inv). Elles servent encore aux sensibilités.
+    pub exclues: Vec<(String, usize)>,
 }
 
 /// GNL de la SR : modèle (avec son `l_min`) et coupure facultative (x_max, raccord en mm, `--gnl-xmax` de G0).
@@ -114,6 +116,7 @@ impl Default for ReglagesSr {
             plancher_poids: Some(0.1),
             alphas: vec![1.0, 0.5],
             gnl: None,
+            exclues: Vec::new(),
         }
     }
 }
@@ -148,6 +151,9 @@ pub struct ResultatSr {
     pub gains: Vec<f64>,
     /// (plan, σ_p, w_p).
     pub poids: Vec<(String, f64, f64)>,
+    /// Attache robuste : facteurs (reg, inv) de chaque plan sur la grille mesurée, recalculés sur le z final ; vide sans
+    /// attache robuste.
+    pub facteurs_robustes: Vec<(String, [Array3<f32>; 2])>,
     pub rapport_hr: f64,
     pub sigma_hr: f64,
     pub sigma_y: f64,
@@ -188,6 +194,11 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     let dtype = DType::F32;
     let cpu = Device::flex();
     let mut tries: Vec<&PlanEntree> = plans.iter().collect();
+    for (nom, a) in &reglages.exclues {
+        if *a > 1 || !tries.iter().any(|p| &p.nom == nom) {
+            return erreur(format!("acquisition écartée inconnue : {nom}:{a}"));
+        }
+    }
     for p in &tries {
         if !PLANS.contains(&p.nom.as_str()) {
             return erreur(format!("plan inconnu : {} (attendus : {})", p.nom, PLANS.join(", ")));
@@ -252,7 +263,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         let acq = reel_vers(&bruit.acq(), device, dtype);
         let op = OperateurSr::new(dims_hr, &e.temps, b0_hr, acq.clone(), device, dtype)
             .avec_sensibilites(c0[0].clone(), c0[1].clone());
-        let k = reglages.plancher_poids.map(|plancher| {
+        let mut k = reglages.plancher_poids.map(|plancher| {
             PonderationK::new(
                 &poids_zone(&p.recalage, dims_br, pas_br, plancher),
                 dims_br,
@@ -260,6 +271,17 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 dtype,
             )
         });
+        let fixes: [f64; 2] = std::array::from_fn(|a| {
+            if reglages.exclues.contains(&(p.nom.clone(), a)) {
+                0.0
+            } else {
+                1.0
+            }
+        });
+        if fixes != [1.0; 2] {
+            let base = k.unwrap_or_else(|| PonderationK::uniforme(dims_br, device, dtype));
+            k = Some(base.avec_fixes(fixes));
+        }
         let gnl = match &reglages.gnl {
             Some(g) => {
                 if !p.recalage.deformation.is_empty() {
@@ -364,6 +386,18 @@ pub fn reconstruire_assemble<S: FnMut(&Iteration)>(
         },
     );
     let secondes_hqs = t1.elapsed().as_secs_f64();
+    let facteurs_robustes = match &reglages.hqs.robuste {
+        Some(rr) => pb
+            .noms
+            .iter()
+            .zip(&pb.plans)
+            .map(|(n, p)| {
+                let [f0, f1] = crate::robuste::facteurs_plan(&p.op, &p.r.direct(&z), &p.y, rr);
+                (n.clone(), [vers_hote(f0), vers_hote(f1)])
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let mut volumes = Vec::new();
     let mut ecarts = Vec::new();
     for &alpha in &reglages.alphas {
@@ -384,6 +418,7 @@ pub fn reconstruire_assemble<S: FnMut(&Iteration)>(
             .zip(&pb.sigmas)
             .map(|(n, s)| (n.clone(), *s, pb.sigma_ref / s))
             .collect(),
+        facteurs_robustes,
         rapport_hr: pb.rapport_hr,
         sigma_hr: pb.sigma_hr,
         sigma_y: pb.sigma_y,
