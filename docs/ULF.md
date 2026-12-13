@@ -3023,3 +3023,23 @@ volume sont pris un par un (u de l'étape 1, à 1 mm, GNL comprise).
 **Critère 1** : tenu pour T1w (H1, 0,4 point d'écart entre plans), pas pour T2w (2,6 points entre P1 et P2 pour x).
 La cause probable est en amont, dans le codage de phase de x propre à chaque séquence (échelles des gradients de l'état
 calibré pour la T1w A de Spinloop, calibration de la conversion Magripy pour la TSEv4), et pas dans la reconstruction.
+
+### K2a : la cause est en amont, dans la séquence T2w jouée (2026-12-13)
+
+Analyse hors machine des séquences réellement jouées à S33b. L'étirement ne suit pas l'amplitude des lobes : en T1w, il
+est le même pour des lobes de 2,65 et de 1,03 mT/m, et la T2w, aux lobes plus hauts, s'étire moins. Il ne suit pas non
+plus leur durée. Il vient d'un **champ de vue codé différent du champ de vue supposé** :
+
+- la T2w (TSEv4 convertie depuis Magripy) code 249,9 mm en lecture, 240,3 mm en phase 1 et 244,2 mm en phase 2, alors que
+  la reconstruction suppose 230 mm. La conversion relit des comptes calculés avec les pleines échelles de Magripy à l'aide
+  de celles d'un autre état, et la permutation des voies ne les remet pas à l'échelle ;
+- la T1w A code bien 230 mm, mais elle est compilée avec un autre état calibré que la T2w.
+
+Un modèle sans paramètre ajusté, échelle = (230 / champ codé) × (pleine échelle vraie / pleine échelle de l'état),
+prédit la T2w à partir de la T1w. Pour x, il prédit +1,8 en phase 2 (mesuré +1,8) et +3,6 à +3,8 en phase 1 (mesuré
++4,3 à +4,4). Pour y, il tient à 0,4 point près. Pour z, il reste 2 à 3 points non expliqués. L'étirement de la T1w
+elle-même (+8,5 % en x) désigne la pleine échelle de x de son état, à vérifier sur le fantôme.
+
+Conséquence pour K2 : la correction à la source se fait dans Spinloop (conversion de la TSEv4, contrôle du Δk de chaque
+séquence contre son champ de vue, pleine échelle de x). Dans medoxide, il ne reste qu'à corriger les données déjà
+acquises : un facteur par axe et par plan, déduit des séquences jouées, plutôt qu'estimé sur l'image.
