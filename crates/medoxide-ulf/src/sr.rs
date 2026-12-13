@@ -20,7 +20,7 @@ use crate::bruit::{rapport_sigma_hr, ModeleBruit};
 use crate::drunet::{debruiter_volume, Drunet};
 use crate::entrees::Entrees;
 use crate::hqs::{ecart_aux_donnees, melange, pnp_hqs, Iteration, ReglagesHqs};
-use crate::initialisation::{support, vers_reference, zero_remplissage};
+use crate::initialisation::{support, vers_reference_replis, zero_remplissage};
 use crate::multiplan::PlanSr;
 use crate::operateur::Complexe;
 use crate::operateur_sr::OperateurSr;
@@ -53,6 +53,47 @@ pub const AXES_A_PRIORI: [usize; 3] = [0, 1, 2];
 pub fn axe_repli(plan: &str) -> Option<usize> {
     let axes = axes_du_plan(plan)?;
     axes.iter().position(|a| *a == 'x').filter(|&i| i > 0)
+}
+
+/// Grille fine (1 mm) d'un plan, par axe natif : son champ de vue (pas × matrice) arrondi au millimètre.
+pub fn dims_fines(e: &Entrees) -> [usize; 3] {
+    let d: [usize; 3] = e.k_reg.dim().into();
+    std::array::from_fn(|a| (e.espacement_mm[a] * d[a] as f64).round() as usize)
+}
+
+/// Axes de la référence, rangée comme le plan yz : (y, z, x).
+const AXES_REF: [char; 3] = ['y', 'z', 'x'];
+
+/// Grille de référence (1 mm, repère du plan yz) des plans `noms` de grilles fines `fines` : le long de chaque axe, le
+/// plus grand champ de vue des plans ; selon x, au moins `extension` (étendue au-delà du champ de vue, côté inférieur
+/// par le support). Rend aussi le plus grand champ de vue selon x (le support en dépend). Avec des plans de même champ
+/// de vue, c'est la grille d'avant les champs par plan : (champ, champ, `extension`).
+pub fn grille_reference(noms: &[&str], fines: &[[usize; 3]], extension: usize) -> ([usize; 3], usize) {
+    let mut dims = [0usize; 3];
+    for (nom, f) in noms.iter().zip(fines) {
+        let axes = axes_du_plan(nom).expect("plan connu");
+        for (i, l) in AXES_REF.iter().enumerate() {
+            let a = axes.iter().position(|b| b == l).expect("trois axes");
+            dims[i] = dims[i].max(f[a]);
+        }
+    }
+    let n_fov = dims[AXE_X_REF];
+    dims[AXE_X_REF] = n_fov.max(extension);
+    (dims, n_fov)
+}
+
+/// Axes repliés d'un plan de grille fine `dims_hr` dans la référence `dims_ref` : chaque axe de phase (natif 1 ou 2)
+/// dont le champ de vue est plus court que la référence le long du même axe de la machine, étendu à celle-ci. La
+/// lecture n'est jamais repliée (le filtre de réception coupe ce qui la dépasse). Avec des plans de même champ de vue,
+/// seul l'axe qui encode x en phase l'est, depuis `extension` ([`axe_repli`]).
+pub fn replis_du_plan(nom: &str, dims_hr: [usize; 3], dims_ref: [usize; 3]) -> Vec<(usize, usize)> {
+    let axes = axes_du_plan(nom).expect("plan connu");
+    (1..3)
+        .filter_map(|a| {
+            let i = AXES_REF.iter().position(|l| *l == axes[a]).expect("trois axes");
+            (dims_ref[i] > dims_hr[a]).then_some((a, dims_ref[i]))
+        })
+        .collect()
 }
 
 /// Erreur de la chaîne.
@@ -187,25 +228,15 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     if tries.windows(2).any(|w| w[0].nom == w[1].nom) || tries.is_empty() {
         return erreur("chaque plan au plus une fois, au moins un plan");
     }
-    let dims_br: [usize; 3] = tries[0].entrees.k_reg.dim().into();
-    let pas_br = tries[0].entrees.espacement_mm;
-    // grille fine à 1 mm, même champ de vue
-    let dims_hr: [usize; 3] = std::array::from_fn(|a| (pas_br[a] * dims_br[a] as f64).round() as usize);
     for p in &tries {
-        let d: [usize; 3] = p.entrees.k_reg.dim().into();
-        if d != dims_br || p.b0_hz.dim() != p.entrees.k_reg.dim() || p.u.dim() != p.entrees.k_reg.dim() {
+        if p.b0_hz.dim() != p.entrees.k_reg.dim() || p.u.dim() != p.entrees.k_reg.dim() {
             return erreur(format!("plan {} : grilles BR incohérentes", p.nom));
         }
     }
-    let n_fov = dims_hr[AXE_X_REF];
-    if reglages.extension < n_fov {
-        return erreur(format!(
-            "extension {} plus petite que le champ de vue {n_fov}",
-            reglages.extension
-        ));
-    }
-    let mut dims_ref = dims_hr;
-    dims_ref[AXE_X_REF] = reglages.extension;
+    // chaque plan garde sa matrice et son champ de vue ; la référence couvre le plus grand champ le long de chaque axe
+    let fines: Vec<[usize; 3]> = tries.iter().map(|p| dims_fines(&p.entrees)).collect();
+    let noms: Vec<&str> = tries.iter().map(|p| p.nom.as_str()).collect();
+    let (dims_ref, n_fov) = grille_reference(&noms, &fines, reglages.extension);
 
     let bruits: Vec<ModeleBruit> = tries
         .iter()
@@ -218,7 +249,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         sigmas.iter().copied().fold(f64::INFINITY, f64::min)
     };
     let b0 = &bruits[0];
-    let rapport_hr = rapport_sigma_hr(&b0.profil, &b0.fenetre, dims_hr[0]);
+    let rapport_hr = rapport_sigma_hr(&b0.profil, &b0.fenetre, fines[0][0]);
     // deux acquisitions par plan
     let sigma_hr = sigma_ref / 2f64.sqrt() * rapport_hr / (tries.len() as f64).sqrt();
     let acq0 = b0.acq();
@@ -227,11 +258,10 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     let mut out = Vec::with_capacity(tries.len());
     let mut init: Option<Tensor<3>> = None;
     let (mut profils_bruit, mut acqs) = (Vec::new(), Vec::new());
-    for ((p, sigma), bruit) in tries.iter().zip(&sigmas).zip(&bruits) {
+    for (((p, sigma), bruit), &dims_hr) in tries.iter().zip(&sigmas).zip(&bruits).zip(&fines) {
         let e = &p.entrees;
-        let repli = axe_repli(&p.nom)
-            .filter(|_| reglages.extension > n_fov)
-            .map(|a| (a, reglages.extension));
+        let (dims_br, pas_br): ([usize; 3], [f64; 3]) = (e.k_reg.dim().into(), e.espacement_mm);
+        let replis = replis_du_plan(&p.nom, dims_hr, dims_ref);
         let k64 = [
             complexe_vers(&e.k_reg, &cpu, DType::F64),
             complexe_vers(&e.k_inv, &cpu, DType::F64),
@@ -250,12 +280,12 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 dtype,
             )
         });
-        let r = Reechantillonneur::new(&p.recalage, dims_ref, dims_hr, repli, device, dtype);
+        let r = Reechantillonneur::avec_replis(&p.recalage, dims_ref, dims_hr, &replis, device, dtype);
         // initialisation : zéro-remplissage de |u| (calculé en f64 comme `m0_zero_fill_1mm`), ramené dans la référence
         let zf = zero_remplissage(&reel_vers(&p.u.mapv(|z| z.norm()), &cpu, DType::F64), dims_hr)
             .cast(dtype)
             .to_device(device);
-        let ri = vers_reference(&zf, &p.recalage, dims_ref, repli, dtype);
+        let ri = vers_reference_replis(&zf, &p.recalage, dims_ref, &replis, dtype);
         init = Some(match init {
             Some(s) => s + ri,
             None => ri,
