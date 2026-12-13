@@ -210,3 +210,71 @@ fn comme_la_somme_directe_f32_gpu() {
         verifier("f32 cuda", &Device::cuda(0), DType::F32, 1e-5);
     }
 }
+
+/// Critère 1 de J1 (docs/ULF.md, section J) : gradient de l'attache par rapport au champ de chaque acquisition, contre
+/// les différences finies centrées en `f64`, champs reg et inv différents, sensibilités et paquets incomplets. Pour
+/// L = Σ_a ‖A_a(b0_a) u − d_a‖², g_a = 2 (A_a u − d_a) ; écart relatif ≤ 1e-4 sur des voxels tirés au hasard.
+#[test]
+fn gradient_b0_contre_differences_finies_f64() {
+    let device = Device::flex();
+    let dtype = DType::F64;
+    let (hr, br) = ([8, 7, 9], [5, 3, 5]);
+    let d = donnees(hr, br);
+    let n_hr = hr.iter().product::<usize>();
+    let n_br = br.iter().product::<usize>();
+    let cpx = |c: &C, dims| Complexe::new(vers(&c.0, dims, &device, dtype), vers(&c.1, dims, &device, dtype));
+    let u = cpx(&(aleatoire(n_hr, 1), aleatoire(n_hr, 2)), hr);
+    let mesures = [
+        cpx(&(aleatoire(n_br, 3), aleatoire(n_br, 4)), br),
+        cpx(&(aleatoire(n_br, 5), aleatoire(n_br, 6)), br),
+    ];
+    let b_inv: Vec<f64> = aleatoire(n_hr, 9).iter().map(|v| 120.0 * v).collect();
+    let operateur = |b: &[Vec<f64>; 2]| {
+        OperateurSr::new(
+            hr,
+            &d.temps,
+            vers(&b[0], hr, &device, dtype),
+            vers(&d.acq, br, &device, dtype),
+            &device,
+            dtype,
+        )
+        .avec_b0_par_acquisition(vers(&b[0], hr, &device, dtype), vers(&b[1], hr, &device, dtype))
+        .avec_sensibilites(cpx(&d.c[0], hr), cpx(&d.c[1], hr))
+        .avec_paquet(2)
+    };
+    let perte = |b: &[Vec<f64>; 2]| -> f64 {
+        let y = operateur(b).direct(&u);
+        (0..2)
+            .map(|a| {
+                let r = y[a].sub(&mesures[a]);
+                en_f64(&r.norme2()).iter().sum::<f64>()
+            })
+            .sum()
+    };
+    let b = [d.b0.clone(), b_inv];
+    let op = operateur(&b);
+    let y = op.direct(&u);
+    let g = [0, 1].map(|a| {
+        let r = y[a].sub(&mesures[a]);
+        Complexe::new(r.re * 2.0, r.im * 2.0)
+    });
+    let grad = op.gradient_b0(&u, &g).map(|t| en_f64(&t));
+    let h = 1e-3; // Hz
+    let mut pire: f64 = 0.0;
+    for (j, p) in aleatoire(12, 31).iter().enumerate() {
+        let voxel = ((p.abs() * n_hr as f64) as usize).min(n_hr - 1);
+        let a = j % 2;
+        let mut plus = b.clone();
+        plus[a][voxel] += h;
+        let mut moins = b.clone();
+        moins[a][voxel] -= h;
+        let fd = (perte(&plus) - perte(&moins)) / (2.0 * h);
+        let e = (grad[a][voxel] - fd).abs() / fd.abs().max(1e-12);
+        println!(
+            "acquisition {a}, voxel {voxel} : analytique {:.6e}, différences finies {fd:.6e}, écart {e:.1e}",
+            grad[a][voxel]
+        );
+        pire = pire.max(e);
+    }
+    assert!(pire <= 1e-4, "écart relatif {pire:.2e}");
+}

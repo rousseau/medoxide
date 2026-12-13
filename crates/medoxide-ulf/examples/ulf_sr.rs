@@ -5,7 +5,7 @@
 //!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
 //!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
-//!          [--gnl-sans-lineaire]]
+//!          [--gnl-sans-lineaire]] [--orientation PLI]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
 //! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
@@ -20,6 +20,8 @@
 //!   `--gnl-sha256` refuse un autre fichier que celui désigné ; signes des axes du modèle contre ceux joués (défaut
 //!   1,1,1), centre du champ de vue dans la machine (mm, défaut l'isocentre), limite de confiance le long du tunnel
 //!   (mm, valeur de la machine : jamais dans le dépôt), `--gnl-sans-lineaire` retire les termes l = 1.
+//! - `--orientation` : vers où croît chaque indice de la grille de référence (lettres R, L, A, P, S, I) ; les volumes
+//!   portent alors une affine RAS+ (sans elle : identité).
 //!
 //! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320, pas de 1 mm, affine diagonale comme
 //! dans fmi), avec `--gnl` aussi `sr_a<α>_gnl.nii.gz` (même grille, corrigée), `sr.tsv` (écart aux données par plan et
@@ -29,7 +31,7 @@
 use std::path::{Path, PathBuf};
 
 use burn::prelude::*;
-use medoxide_ulf::chaine::{executer, APriori, GnlVolume, Lancement, OptionsChaine};
+use medoxide_ulf::chaine::{executer, lire_orientation, APriori, GnlVolume, Lancement, OptionsChaine};
 use medoxide_ulf::drunet::VAR_A_PRIORI;
 use medoxide_ulf::gnl::{GeometrieReference, ModeleGnl};
 
@@ -49,6 +51,7 @@ struct Options {
     gnl_centre: [f64; 3],
     gnl_limite_x: Option<f64>,
     gnl_sans_lineaire: bool,
+    orientation: Option<[char; 3]>,
 }
 
 fn trois(texte: &str) -> [f64; 3] {
@@ -75,6 +78,7 @@ fn options() -> Options {
         gnl_centre: [0.0; 3],
         gnl_limite_x: None,
         gnl_sans_lineaire: false,
+        orientation: None,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -90,6 +94,10 @@ fn options() -> Options {
             "--gnl-centre" => o.gnl_centre = trois(&args.next().expect("x,y,z")),
             "--gnl-limite-x" => o.gnl_limite_x = Some(args.next().expect("mm").parse().expect("nombre")),
             "--gnl-sans-lineaire" => o.gnl_sans_lineaire = true,
+            "--orientation" => {
+                let t = args.next().expect("trois lettres (ex. PLI)");
+                o.orientation = Some(lire_orientation(&t).unwrap_or_else(|e| panic!("{e}")));
+            }
             _ => panic!("option inconnue : {a}"),
         }
     }
@@ -131,6 +139,7 @@ fn main() {
         etape1: o.etape1.clone(),
         recalage: (o.recalage.as_os_str() != "calcul").then(|| o.recalage.clone()),
         gnl_volume,
+        orientation: o.orientation,
         ..OptionsChaine::default()
     };
     if let Some(n) = o.iterations {

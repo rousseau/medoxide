@@ -193,6 +193,7 @@ fn la_chaine_ecrit_les_sorties_declarees_et_la_provenance() {
         recalage: Some(recalage.clone()),
         gnl: None,
         gnl_volume: None,
+        orientation: None,
     };
     let lancement = Lancement {
         outil: "test".into(),
