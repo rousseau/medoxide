@@ -2920,3 +2920,29 @@ PGX (GPU partagé).
 reste faible (−0,6 % en T1w, −0,1 à −0,4 % en T2w) : c'est la mesure des bords des plans lus selon y (outils de fmi) qui
 dira si la correction commune est géométrique. Restent à faire : bords S33b, plan laissé dehors, puis sub-004 (critère 5)
 avec ce départ, et un pas de départ plus petit (1 Hz) pour supprimer le pic.
+
+### J1 sur les cerveaux sub-004 (2026-12-12/13)
+
+Passages sur la PGX au commit 5d5a52e, départ étape 1, `--lr-j1 1:0.1`, 160 pas, comparés à un témoin (`--pas-j1 0`) et
+à des J0 refaites au même code. Écart aux données à α = 1 (J1 / témoin / J0) :
+
+| séance | contraste | yz | zx | yx |
+|---|---|---|---|---|
+| 10 déc. (T1w recadrée à 230 mm) | T1w | 1,5214 / 1,5231 / 1,5243 | 1,5421 / 1,5512 / 1,5586 | 1,3879 / 1,3880 / 1,3891 |
+| 10 déc. | T2w | 1,0937 / 1,0941 / 1,0941 | 1,1736 / 1,1738 / 1,1738 | 1,1521 / 1,1524 / 1,1524 |
+| 8 déc. | T1w | 1,3123 / 1,3122 / 1,3121 | 1,3919 / 1,3916 / 1,3948 | 1,2524 / 1,2526 / 1,2524 |
+| 8 déc. | T2w | 1,4608 / 1,4606 / 1,4606 | 1,1724 / 1,1728 / 1,1729 | 1,3437 / 1,3435 / 1,3436 |
+
+- La correction commune de J1 est minuscule sur le cerveau : 0,2 à 0,4 Hz RMS, 2 Hz au plus. Elle était de 3,5 Hz sur
+  S33b. Son attache baisse de 0,3 à 0,5 % ; le meilleur point est au dernier pas, mais la pente y est d'environ 1e-6
+  par pas. Plus de pas n'y changerait rien.
+- Le peu de gain contre J0 (au plus −1 % en T1w zx) vient surtout de la SR jointe elle-même (le témoin), pas du champ
+  commun.
+- Recalage T2w → T1w (J1.2) : sur le 8 déc., l'IM trouve des échelles (1,097 ; 1,080 ; 1,034), cohérentes avec
+  SuperSynth (≈ 5 % d'écart d'échelle entre contrastes). Sur le 10 déc., elle trouve (1,143 ; 1,253 ; 1,007), ce qui
+  n'est pas plausible. La jointe ne réduit pas cet écart d'échelle (Dice SuperSynth T1w/T2w 0,818 avec ou sans J1).
+
+**Verdict.** Critères 4 et 5 sur l'attache : tenus (J1 ≤ J0 partout à 2e-4 près). Mais **J1 n'apporte presque rien** :
+avec les champs de l'étape 1 comme départ, le champ commun n'a presque plus rien à corriger. Le défaut géométrique qui
+reste entre contrastes est une **échelle d'environ 5 % propre à chaque séquence**. Les mesures sur le fantôme du 7 déc.
+la montraient déjà, et elle est la même chaque jour (T1w x +5,7 %, T2w y +4 %). Un champ B0 lisse ne la représente pas.
