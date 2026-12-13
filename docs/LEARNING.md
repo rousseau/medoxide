@@ -1789,3 +1789,12 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
   rotation optimale est `V · diag(1, 1, d) · Uᵀ` avec `d` le signe de `det(V Uᵀ)`, qui écarte une réflexion (elle superpose
   aussi bien des points coplanaires, cas réel d'une seule coupe présente).
 - **Où.** `crates/medoxide-svr/src/poses_externes.rs` (`decode_dof`, `encode_dof`, `PosesExternes::calage_sur_en_tete`).
+
+## 2026-12-04 — Un polynôme évalué par récurrence plutôt que par ses angles
+
+- **Quoi.** `gnl::harmoniques_solides` calcule les harmoniques solides S_lm sans θ ni φ : (x + iy)^m par
+  multiplications complexes successives, et la partie en z par la récurrence à trois termes des fonctions de Legendre
+  associées, écrite pour des polynômes homogènes (`Π_l^m(z, s²)`).
+- **Pourquoi.** Pas de division par |r| ni d'`atan2` : la valeur est exacte à l'origine et lisse partout, ce qu'une
+  formule en angles n'offre pas (θ indéfini en r = 0). Le résultat rejoint scipy à 7e-16.
+- **Où.** `crates/medoxide-ulf/src/gnl.rs`, test `tests/gnl.rs`.

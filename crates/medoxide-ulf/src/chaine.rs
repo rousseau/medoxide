@@ -39,9 +39,21 @@ pub struct OptionsChaine {
     pub etape1: Option<PathBuf>,
     /// Fichier de recalage à reprendre, au lieu de le calculer ; les plans traités sont alors les siens.
     pub recalage: Option<PathBuf>,
+    /// GNL (G1) : dans R_p de toutes les SR de la chaîne, et contrôle « two-step » par plan ; exclut la déformation de
+    /// lecture.
+    pub gnl: Option<OptionsGnl>,
     /// Correction de la GNL appliquée au volume super-résolu (G1 de `main`, `gnl::corriger_volume`) : écrit en plus
     /// `sr_a<α>_gnl.nii.gz`.
     pub gnl_volume: Option<GnlVolume>,
+}
+
+/// GNL de la chaîne : fichier du modèle (privé : seule son empreinte va dans la provenance), plus petit degré appliqué,
+/// coupure facultative (x_max, raccord) en mm.
+#[derive(Clone, Debug)]
+pub struct OptionsGnl {
+    pub fichier: PathBuf,
+    pub l_min: usize,
+    pub x_max: Option<(f64, f64)>,
 }
 
 /// GNL appliquée au volume super-résolu : modèle lu (son empreinte va dans la provenance et la table), géométrie de la
@@ -61,6 +73,7 @@ impl Default for OptionsChaine {
             deformation: true,
             etape1: None,
             recalage: None,
+            gnl: None,
             gnl_volume: None,
         }
     }
@@ -106,6 +119,8 @@ pub struct Bilan {
     pub secondes_etape1: Vec<(String, f64)>,
     /// `None` si le recalage est repris.
     pub secondes_recalage: Option<f64>,
+    /// Contrôle « two-step » de la GNL (`None` sans GNL).
+    pub secondes_two_step: Option<f64>,
     pub secondes_totales: f64,
 }
 
@@ -184,8 +199,21 @@ fn calculer_etape1(
 
 /// Volume à 1 mm, affine diagonale (repère de la grille de référence, comme fmi).
 fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) -> Result<(), ErreurSr> {
+    ecrire_nifti_pas(chemin, v, [1.0; 3])
+}
+
+/// Volume de pas `pas` (mm), affine diagonale.
+fn ecrire_nifti_pas(chemin: &Path, v: &ndarray::Array3<f32>, pas: [f64; 3]) -> Result<(), ErreurSr> {
     let mut en_tete = nifti::NiftiHeader::default();
-    let affine = std::array::from_fn(|l| std::array::from_fn(|c| if l == c { 1.0 } else { 0.0 }));
+    let affine = std::array::from_fn(|l| {
+        std::array::from_fn(|c| {
+            if l == c && l < 3 {
+                pas[l]
+            } else {
+                f64::from(u8::from(l == c))
+            }
+        })
+    });
     medoxide_core::definir_affine(&mut en_tete, affine);
     nifti::writer::WriterOptions::new(chemin)
         .reference_header(&en_tete)
@@ -243,6 +271,7 @@ fn provenance(
     options: &OptionsChaine,
     entrees: &[(PathBuf, String)],
     a_priori: Option<&APriori>,
+    sha_gnl: Option<&str>,
     noms: &[String],
     bilan: &Bilan,
 ) -> Json {
@@ -286,6 +315,7 @@ fn provenance(
                 ("stage1", options.etape1.as_deref().map_or(Json::Null, chemin)),
                 ("registration", options.recalage.as_deref().map_or(Json::Null, chemin)),
                 ("prior", Json::Bool(a_priori.is_some())),
+                ("gnl", Json::Bool(options.gnl.is_some())),
             ]),
         ),
         ("device", Json::texte(&lancement.dispositif)),
@@ -296,6 +326,19 @@ fn provenance(
             a_priori.map_or(Json::Null, |a| {
                 Json::objet([("path", chemin(&a.chemin)), ("sha256", Json::texte(&a.sha256))])
             }),
+        ),
+        (
+            "gnl",
+            match (&options.gnl, sha_gnl) {
+                (Some(g), Some(h)) => Json::objet([
+                    ("path", chemin(&g.fichier)),
+                    ("sha256", Json::texte(h)),
+                    ("l_min", Json::Entier(g.l_min as i64)),
+                    ("x_max_mm", g.x_max.map_or(Json::Null, |(x, _)| Json::Nombre(x))),
+                    ("taper_mm", g.x_max.map_or(Json::Null, |(_, t)| Json::Nombre(t))),
+                ]),
+                _ => Json::Null,
+            },
         ),
         (
             "gnl_volume",
@@ -330,6 +373,7 @@ fn provenance(
                 ("registration", bilan.secondes_recalage.map_or(Json::Null, Json::Nombre)),
                 ("assembly", Json::Nombre(r.secondes_assemblage)),
                 ("pnp_hqs", Json::Nombre(r.secondes_hqs)),
+                ("gnl_two_step", bilan.secondes_two_step.map_or(Json::Null, Json::Nombre)),
                 ("total", Json::Nombre(bilan.secondes_totales)),
             ]),
         ),
@@ -377,7 +421,21 @@ pub fn executer(
         }
     };
 
-    let reglages = &options.sr;
+    let mut reglages_gnl = options.sr.clone();
+    let mut sha_gnl = None;
+    if let Some(g) = &options.gnl {
+        if options.deformation && options.recalage.is_none() {
+            return Err(ErreurSr(
+                "GNL et déformation de lecture : l'une ou l'autre (avec --gnl, ajouter --no-deformation)".into(),
+            ));
+        }
+        let modele = crate::gnl::ModeleGnl::lire(&g.fichier, [1.0; 3], None)
+            .map_err(|e| ErreurSr(e.to_string()))
+            .and_then(|m| crate::gnl_rp::modele_l_min(m, g.l_min).map_err(ErreurSr))?;
+        sha_gnl = Some(sha256(&g.fichier).map_err(erreur_e(&g.fichier))?);
+        reglages_gnl.gnl = Some(crate::sr::ReglagesGnl { modele, x_max: g.x_max });
+    }
+    let reglages = &reglages_gnl;
     let modele = a_priori.map(|a| &a.modele);
     let chemin_recalage = sortie.join(contrat::ULF_RECALAGE);
 
@@ -462,6 +520,20 @@ pub fn executer(
     for (alpha, plan, e) in &r.ecarts {
         journal(format!("écart aux données {plan}, α = {alpha} : {e:.4}"));
     }
+    // contrôle « two-step » par plan : u de l'étape 1 ramenée par la GNL, dans l'ordre (x, y, z) du repère des gradients
+    let mut secondes_two_step = None;
+    if let Some(g) = &reglages.gnl {
+        let t = Instant::now();
+        for p in &plans {
+            let (u, pas) =
+                crate::gnl_rp::natif_vers_scanner(&p.u, p.entrees.espacement_mm, &p.nom).map_err(ErreurSr)?;
+            let (corrige, _) = crate::gnl_rp::corriger_two_step(&u, pas, &g.modele);
+            let chemin = sortie.join(contrat::ulf_gnl(&p.nom));
+            std::fs::create_dir_all(chemin.parent().unwrap()).map_err(erreur_e(&chemin))?;
+            ecrire_nifti_pas(&chemin, &corrige.mapv(|z| z.norm() as f32), pas)?;
+        }
+        secondes_two_step = Some(t.elapsed().as_secs_f64());
+    }
     let secondes_totales = t0.elapsed().as_secs_f64();
     ecrire_table(
         &sortie.join(contrat::ULF_TABLE),
@@ -495,12 +567,22 @@ pub fn executer(
         sr: r,
         secondes_etape1,
         secondes_recalage,
+        secondes_two_step,
         secondes_totales,
     };
     let chemin = sortie.join(contrat::ULF_PROVENANCE);
     std::fs::write(
         &chemin,
-        provenance(lancement, options, &entrees, a_priori, &noms, &bilan).en_texte(),
+        provenance(
+            lancement,
+            options,
+            &entrees,
+            a_priori,
+            sha_gnl.as_deref(),
+            &noms,
+            &bilan,
+        )
+        .en_texte(),
     )
     .map_err(erreur_e(&chemin))?;
     Ok(bilan)
