@@ -17,7 +17,8 @@ Trois étapes, chacune sur la machine qui a ce qu'il faut :
   M1 (Dice entre graines de s2s au même repli) est rapporté à part.
 
 Cases : s2s_g1..3, s2v (medoxide aux défauts ; s2v identique au bit entre graines), svrtk, nesvor (graine 1), et les croisées
-svrtkXm, nesvorXm ; volumes complets seulement : enteteXm, niftymicXm. Aucun identifiant de sujet dans le code.
+svrtkXm, nesvorXm, niftymicXm ; NiftyMIC (passe 1 pour le volume complet ; son repli sans1 antérieur à la campagne est
+repris) ; volume complet seulement : enteteXm. Aucun identifiant de sujet dans le code.
 
 Usage :
   python scripts/f52_q3q4.py croiser  --racine R --resultats RES --banc B --sujets … [--medx target/release/medx]
@@ -42,8 +43,8 @@ SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS)
 
 GRAINES = ("s2s_g1", "s2s_g2", "s2s_g3")
-REPLIS = GRAINES + ("s2v", "svrtk", "nesvor", "svrtkXm", "nesvorXm")
-COMPLETS = REPLIS + ("enteteXm", "niftymicXm")
+REPLIS = GRAINES + ("s2v", "svrtk", "nesvor", "niftymic", "svrtkXm", "nesvorXm", "niftymicXm")
+COMPLETS = REPLIS + ("enteteXm",)
 LABELS = [3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17]  # ceux de Q3 (evaluation_analyse.py)
 
 
@@ -56,7 +57,11 @@ def croiser(args):
         for k in range(len(stacks)):
             garde = [i for i in range(len(stacks)) if i != k]
             st, ma = [stacks[i] for i in garde], [masques[i] for i in garde]
-            for x, fmt, source in (("svrtk", "svrtk", f"{f52}/svrtk_sans{k}"), ("nesvor", "nesvor", f"{f52}/nesvor_sans{k}_g1/coupes")):
+            nifty = f"{f52}/niftymic_sans{k}/motion_correction"
+            if not os.path.isdir(nifty):
+                nifty = f"{args.resultats}/{sujet}/niftymic_sans{k}/motion_correction"  # repli calculé avant la campagne
+            for x, fmt, source in (("svrtk", "svrtk", f"{f52}/svrtk_sans{k}"), ("nesvor", "nesvor", f"{f52}/nesvor_sans{k}_g1/coupes"),
+                                   ("niftymic", "niftymic", nifty)):
                 if not os.path.isdir(source):
                     print(f"{sujet} {x} sans{k} : poses absentes ({source})", flush=True)
                     continue
@@ -81,10 +86,15 @@ def sources(args, sujet):
         m = re.fullmatch(r"svrtk_(passe1|sans\d)", b)
         if m:
             out[("svrtk", None if m.group(1) == "passe1" else int(m.group(1)[4:]))] = f"{nom}/svrtk.nii.gz"
+        m = re.fullmatch(r"niftymic_(passe1|sans\d)", b)
+        if m and os.path.exists(f"{nom}/srr.nii.gz"):
+            out[("niftymic", None if m.group(1) == "passe1" else int(m.group(1)[4:]))] = f"{nom}/srr.nii.gz"
+    for f in glob.glob(f"{args.resultats}/{sujet}/niftymic_sans[0-9]/srr.nii.gz"):  # repli calculé avant la campagne
+        out.setdefault(("niftymic", int(re.search(r"sans(\d)", f).group(1))), f)
     for x in ("entete", "svrtk", "nesvor", "niftymic"):
         out[(f"{x}Xm", None)] = f"{banc}/{x}__medoxide/volume.nii.gz"
     for nom in glob.glob(f"{banc}/replis/*__medoxide"):
-        m = re.fullmatch(r"(svrtk|nesvor)_sans(\d)__medoxide", os.path.basename(nom))
+        m = re.fullmatch(r"(svrtk|nesvor|niftymic)_sans(\d)__medoxide", os.path.basename(nom))
         if m:
             out[(f"{m.group(1)}Xm", int(m.group(2)))] = f"{nom}/volume.nii.gz"
     return {k: v for k, v in out.items() if os.path.exists(v)}
@@ -179,7 +189,7 @@ def agreger(args):
     # étendue entre graines : écart max − min de Q3 entre les trois graines de s2s, médiane sur les sujets (comme pour Q2)
     etendue = float(np.nanmedian([max(v) - min(v) for s in args.sujets
                                   if len(v := [q3[(s, g)] for g in GRAINES if (s, g) in q3]) >= 2]))
-    for x in ("svrtk", "nesvor"):
+    for x in ("svrtk", "nesvor", "niftymic"):
         for part, f in (("mouvement", lambda s: q3.get((s, f"{x}Xm"), np.nan) - s2s(s)),
                         ("reconstruction", lambda s: q3.get((s, x), np.nan) - q3.get((s, f"{x}Xm"), np.nan)),
                         ("total", lambda s: q3.get((s, x), np.nan) - s2s(s))):
