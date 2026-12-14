@@ -43,7 +43,9 @@ SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS)
 
 GRAINES = ("s2s_g1", "s2s_g2", "s2s_g3")
-REPLIS = GRAINES + ("s2v", "svrtk", "nesvor", "niftymic", "svrtkXm", "nesvorXm", "niftymicXm")
+# colonnes « poses de medoxide, reconstruction de X » (f52_colonnes.py) : <m>_<x>
+COLONNES = tuple(f"{m}_{x}" for m in ("s2s", "s2v") for x in ("svrtk", "nesvor", "niftymic"))
+REPLIS = GRAINES + ("s2v", "svrtk", "nesvor", "niftymic", "svrtkXm", "nesvorXm", "niftymicXm") + COLONNES
 COMPLETS = REPLIS + ("enteteXm",)
 LABELS = [3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17]  # ceux de Q3 (evaluation_analyse.py)
 
@@ -98,6 +100,10 @@ def sources(args, sujet):
         out.setdefault(("niftymic", int(re.search(r"sans(\d)", f).group(1))), f)
     for x in ("entete", "svrtk", "nesvor", "niftymic"):
         out[(f"{x}Xm", None)] = f"{banc}/{x}__medoxide/volume.nii.gz"
+    for nom in glob.glob(f"{banc}/colonnes/*__*"):
+        m = re.fullmatch(r"(s2s|s2v)_(tous|sans\d)__(svrtk|nesvor|niftymic)", os.path.basename(nom))
+        if m:
+            out[(f"{m.group(1)}_{m.group(3)}", None if m.group(2) == "tous" else int(m.group(2)[4:]))] = f"{nom}/volume.nii.gz"
     for nom in glob.glob(f"{banc}/replis/*__medoxide"):
         m = re.fullmatch(r"(svrtk|nesvor|niftymic)_sans(\d)__medoxide", os.path.basename(nom))
         if m:
@@ -150,6 +156,62 @@ def mesurer(args):
         print(open(f"{d}/q4.tsv").read(), flush=True)
 
 
+def mesurer_independant(args):
+    """Placement robuste (règle d'E102 du 14 décembre) : chaque volume `<case>_h<k>.nii.gz` du dossier du sujet est placé seul sur
+    l'atlas (masque BOUNTI, `atlas_orientation_dense.py`, premier des trois meilleurs candidats dont la segmentation passe
+    `controle_anatomique.controle`), sans passer par la référence. Sorties dans `<sujet>/atlas_indep/` : `seg_<case>_h<k>.nii.gz`
+    (volumes placés seulement) et `placement.tsv` (candidat retenu, -1 = non placé)."""
+    from controle_anatomique import controle
+
+    medx = os.path.abspath(f"{args.bin}/medx")
+    env = {**os.environ, "MEDOXIDE_ATLAS": os.path.abspath(f"{args.paquet}/STA31.nii.gz")}
+
+    def lancer(cmd, journal):
+        with open(journal, "w") as j:
+            return subprocess.run(cmd, stdout=j, stderr=subprocess.STDOUT, env=env).returncode
+
+    for sujet in args.sujets:
+        d = f"{args.paquet}/{sujet}"
+        indep = f"{d}/atlas_indep"
+        os.makedirs(indep, exist_ok=True)
+        tableau = f"{indep}/placement.tsv"
+        faits = {}
+        if os.path.exists(tableau):
+            faits = {r["volume"]: r for r in csv.DictReader(open(tableau), delimiter="\t")}
+        volumes = sorted(os.path.basename(f).removesuffix(".nii.gz") for f in glob.glob(f"{d}/*_h[0-9].nii.gz"))
+        print(f"== {sujet} : {len(volumes)} volumes, placement indépendant", flush=True)
+        for v in volumes:
+            if v in faits:
+                continue
+            w = f"{indep}/{v}"
+            os.makedirs(w, exist_ok=True)
+            if not os.path.exists(f"{w}/masque.nii.gz"):
+                lancer([medx, "bounti", "--input", f"{d}/{v}.nii.gz", "--output", f"{w}/seg_brut.nii.gz",
+                        "--brain-mask", f"{w}/masque.nii.gz"], f"{w}/bet.log")
+            if not os.path.exists(f"{w}/cand_0.nii.gz"):
+                lancer([sys.executable, "-I", f"{SCRIPTS}/atlas_orientation_dense.py", f"{d}/{v}.nii.gz", f"{w}/masque.nii.gz", w],
+                       f"{w}/dense.log")
+            choisi = -1
+            for k in range(3):
+                c = f"{w}/cand_{k}.nii.gz"
+                if not os.path.exists(c):
+                    break
+                if not os.path.exists(f"{w}/seg_cand_{k}.nii.gz"):
+                    lancer([medx, "bounti", "--input", c, "--output", f"{w}/seg_cand_{k}.nii.gz"], f"{w}/seg_cand_{k}.log")
+                if controle(f"{w}/seg_cand_{k}.nii.gz")[0]:
+                    choisi = k
+                    break
+            if choisi >= 0:
+                shutil.copy(f"{w}/seg_cand_{choisi}.nii.gz", f"{indep}/seg_{v}.nii.gz")
+                shutil.copy(f"{w}/cand_{choisi}.nii.gz", f"{indep}/{v}.nii.gz")
+            for f in glob.glob(f"{w}/cand_*.nii.gz"):  # candidats non retenus : place disque
+                os.remove(f)
+            faits[v] = {"volume": v, "candidat": str(choisi)}
+            with open(tableau, "w") as t:
+                t.write("volume\tcandidat\n" + "".join(f"{r['volume']}\t{r['candidat']}\n" for r in faits.values()))
+            print(f"{v} : candidat {choisi}", flush=True)
+
+
 def agreger(args):
     """Q3 et Q4 par case. Critère de couverture de F5.2.1 (c) : un repli d'un concurrent n'entre dans Q3 que si ses poses
     couvrent au moins 50 % des coupes à masque et 2 stacks (journal de la case croisée `<x>_sans<k>__medoxide`, `--banc`) ;
@@ -179,7 +241,7 @@ def agreger(args):
 
     q3, q4, details, segs_sujet = {}, {}, [], {}
     for sujet in args.sujets:
-        A = f"{args.paquet}/{sujet}/atlas"
+        A = f"{args.paquet}/{sujet}/{'atlas_indep' if args.protocole == 'independant' else 'atlas'}"
         segs = {}
         for f in glob.glob(f"{A}/seg_*_h[0-9].nii.gz"):
             m = re.fullmatch(r"seg_(.+)_h(\d)\.nii\.gz", os.path.basename(f))
@@ -243,6 +305,12 @@ def agreger(args):
             if np.isfinite(vx):
                 parts["total"].append(vx - s2s(s, hx))
             del hs
+        # chemin inverse (poses de medoxide s2s, reconstruction de X) : Q(s2s_x) − Q(s2s), mêmes replis
+        parts["inverse_poses_m_reconstr_x"] = []
+        for s in args.sujets:
+            vi, hi = q(s, f"s2s_{x}")
+            if np.isfinite(vi):
+                parts["inverse_poses_m_reconstr_x"].append(vi - s2s(s, hi))
         for part, d in parts.items():
             d = np.array([v for v in d if np.isfinite(v)])
             if not len(d):
@@ -259,7 +327,9 @@ def agreger(args):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("etape", choices=["croiser", "preparer", "mesurer", "agreger"])
+    p.add_argument("etape", choices=["croiser", "preparer", "mesurer", "mesurer-independant", "agreger"])
+    p.add_argument("--protocole", choices=["reference", "independant"], default="reference",
+                   help="agreger : segmentations du protocole par la référence (atlas/) ou du placement indépendant (atlas_indep/)")
     p.add_argument("--racine")
     p.add_argument("--resultats")
     p.add_argument("--banc")
@@ -270,7 +340,8 @@ def main():
     p.add_argument("--bin", default="target/release")
     p.add_argument("--atlas", default=os.path.join(SCRIPTS, "..", "data", "atlas", "gholipour", "STA31.nii.gz"))
     args = p.parse_args()
-    {"croiser": croiser, "preparer": preparer, "mesurer": mesurer, "agreger": agreger}[args.etape](args)
+    {"croiser": croiser, "preparer": preparer, "mesurer": mesurer, "mesurer-independant": mesurer_independant,
+     "agreger": agreger}[args.etape](args)
 
 
 if __name__ == "__main__":
