@@ -14,7 +14,8 @@ Ne recalcule aucune reconstruction ni segmentation : lit les poses et les volume
   des graines quand la ligne en a. Lecture pré-déclarée de F5.2.1 : part « nette » si sa médiane sur les sujets dépasse l'étendue
   entre graines de la ligne medoxide (ici l'étendue de Q2 entre graines, médiane sur les sujets ; le M1 de Dice demande Q3) et si
   son signe est le même sur au moins 4 sujets sur 6. Descriptif : moyenne, intervalle bootstrap à 95 % (10 000 tirages, graine 0),
-  Wilcoxon apparié, correction de Holm sur la famille des 6 comparaisons.
+  Wilcoxon apparié, correction de Holm sur la famille des 6 comparaisons. Une ligne partielle (NiftyMIC) est comparée aux lignes
+  medoxide mesurées sur ses propres coupes.
 
 Aucun identifiant de sujet dans le code. Sorties : `<sortie>/q2_lignes.tsv`, `<sortie>/q2_parts.tsv`, `<sortie>/svrtk_determinisme.tsv`.
 
@@ -126,6 +127,17 @@ def main():
                  "q2_sans_stack0": float(sans0.mean()) if len(sans0) else float("nan"), "coupes": len(coupes), "nettete_propre": s}
             rangs.append(r)
             print(f"  {nom:14} Q2 {r['q2_toutes']:.4f} (sans stack 0 {r['q2_sans_stack0']:.4f}), {len(coupes)} coupes, S {s:.4f}", flush=True)
+        # lignes medoxide sur les coupes de chaque ligne partielle : la part « mouvement » d'une ligne partielle se mesure à coupes égales
+        for partielle in PARTIELLES:
+            if partielle not in poses:
+                continue
+            coupes = [k for k in communes if k in poses[partielle]]
+            for nom in [n for n in poses if n.startswith(("s2s_", "s2v_"))]:
+                toutes = concordance(jeu, poses[nom], coupes)
+                sans0 = concordance(jeu, poses[nom], coupes, hors_stack=0)
+                rangs.append({"sujet": sujet, "ligne": f"{nom}@{partielle}", "q2_toutes": float(toutes.mean()) if len(toutes) else float("nan"),
+                              "q2_sans_stack0": float(sans0.mean()) if len(sans0) else float("nan"), "coupes": len(coupes),
+                              "nettete_propre": float("nan")})
         d = determinisme_svrtk(f52, f"{args.resultats}/{sujet}/svrtk_debug")
         if d:
             det.append({"sujet": sujet, **d})
@@ -145,9 +157,9 @@ def main():
     q = {(r["sujet"], r["ligne"]): r for r in rangs}
     parts = []
     for mesure in ("q2_toutes", "q2_sans_stack0"):
-        def val(sujet, famille):
+        def val(sujet, famille, sur=""):
             if famille in ("s2s", "s2v", "nesvor"):
-                v = [q[(sujet, f"{famille}_g{g}")][mesure] for g in GRAINES if (sujet, f"{famille}_g{g}") in q]
+                v = [q[(sujet, f"{famille}_g{g}{sur}")][mesure] for g in GRAINES if (sujet, f"{famille}_g{g}{sur}") in q]
                 return (float(np.mean(v)), float(np.max(v) - np.min(v))) if v else (float("nan"), float("nan"))
             return (q[(sujet, famille)][mesure], 0.0) if (sujet, famille) in q else (float("nan"), float("nan"))
 
@@ -156,7 +168,7 @@ def main():
             for x in ("svrtk", "nesvor", "niftymic"):
                 delta, etendue = [], []
                 for sujet in args.sujets:
-                    vx, vm = val(sujet, x)[0], val(sujet, m)
+                    vx, vm = val(sujet, x)[0], val(sujet, m, f"@{x}" if x in PARTIELLES else "")
                     if np.isfinite(vx) and np.isfinite(vm[0]):
                         delta.append(vx - vm[0])
                         etendue.append(vm[1])
