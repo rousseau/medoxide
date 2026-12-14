@@ -24,7 +24,7 @@ Usage :
   python scripts/f52_q3q4.py croiser  --racine R --resultats RES --banc B --sujets … [--medx target/release/medx]
   python scripts/f52_q3q4.py preparer --racine R --resultats RES --banc B --paquet P --sujets … [--atlas data/atlas/gholipour/STA31.nii.gz]
   python scripts/f52_q3q4.py mesurer  --paquet P --sujets … --bin <dossier de medx>
-  python scripts/f52_q3q4.py agreger  --paquet P --sortie S --sujets …
+  python scripts/f52_q3q4.py agreger  --paquet P --sortie S --sujets … [--banc B : critère de couverture]
 """
 
 import argparse
@@ -151,12 +151,33 @@ def mesurer(args):
 
 
 def agreger(args):
+    """Q3 et Q4 par case. Critère de couverture de F5.2.1 (c) : un repli d'un concurrent n'entre dans Q3 que si ses poses
+    couvrent au moins 50 % des coupes à masque et 2 stacks (journal de la case croisée `<x>_sans<k>__medoxide`, `--banc`) ;
+    il faut au moins 2 replis évaluables. Les parts comparent à s2s sur les mêmes replis."""
     import nibabel as nib
 
     def dice(a, b):
         return float(np.mean([2 * ((a == k) & (b == k)).sum() / max((a == k).sum() + (b == k).sum(), 1) for k in LABELS]))
 
-    q3, q4 = {}, {}
+    def evaluable(chemin):
+        f = f"{chemin}/recon.log"
+        if not (os.path.exists(f) and os.path.exists(f"{chemin}/volume.nii.gz")):
+            return False
+        return "; case évaluable" in open(f).read()
+
+    def replis_valides(sujet, case, hs):
+        x = case.removesuffix("Xm")
+        if x not in ("svrtk", "nesvor", "niftymic") or not args.banc:
+            return hs
+        return [h for h in hs if evaluable(f"{args.banc}/{sujet}/replis/{x}_sans{h}__medoxide")]
+
+    def correlation(fichier):
+        try:
+            return float(open(fichier).read().split()[-1])
+        except (OSError, ValueError, IndexError):
+            return float("nan")
+
+    q3, q4, details, segs_sujet = {}, {}, [], {}
     for sujet in args.sujets:
         A = f"{args.paquet}/{sujet}/atlas"
         segs = {}
@@ -164,50 +185,76 @@ def agreger(args):
             m = re.fullmatch(r"seg_(.+)_h(\d)\.nii\.gz", os.path.basename(f))
             if m and not m.group(1).startswith("T"):
                 segs[(m.group(1), int(m.group(2)))] = np.asarray(nib.load(f).dataobj).astype(np.int16)
+        segs_sujet[sujet] = segs
         for case in REPLIS:
-            hs = sorted(h for (c, h) in segs if c == case)
+            tous = sorted(h for (c, h) in segs if c == case)
+            hs = replis_valides(sujet, case, tous)
             paires = [dice(segs[(case, a)], segs[(case, b)]) for a, b in itertools.combinations(hs, 2)]
+            faibles = sum(correlation(f"{A}/{case}_h{h}.reg.txt") < 0.9 for h in hs)
+            details.append((sujet, case, len(tous), len(hs), faibles, float(np.mean(paires)) if paires else float("nan")))
             if paires:
-                q3[(sujet, case)] = float(np.mean(paires))
+                q3[(sujet, case)] = (float(np.mean(paires)), hs)
         m1 = [dice(segs[(a, h)], segs[(b, h)]) for h in sorted({h for (_, h) in segs})
               for a, b in itertools.combinations([g for g in GRAINES if (g, h) in segs], 2)]
-        q3[(sujet, "M1_s2s")] = float(np.mean(m1)) if m1 else float("nan")
+        q3[(sujet, "M1_s2s")] = (float(np.mean(m1)) if m1 else float("nan"), [])
         f = f"{args.paquet}/{sujet}/q4.tsv"
         if os.path.exists(f):
             for r in csv.DictReader(open(f), delimiter="\t"):
-                q4[(sujet, r["case"])] = (float(r["trous_pct"]), r["correlation_recalage"])
+                c = r["case"]
+                ok = True
+                if args.banc and c.startswith("niftymic"):  # volume complet de NiftyMIC : couverture du passage complet
+                    ok = evaluable(f"{args.banc}/{sujet}/{'niftymic' if c == 'niftymicXm' else 'niftymic_campagne'}__medoxide")
+                q4[(sujet, c)] = (float(r["trous_pct"]), r["correlation_recalage"], ok)
     os.makedirs(args.sortie, exist_ok=True)
     with open(f"{args.sortie}/q3_cases.tsv", "w") as f:
-        f.write("sujet\tcase\tq3_dice_replis\n")
-        for (s, c), v in q3.items():
-            f.write(f"{s}\t{c}\t{v:.4f}\n")
+        f.write("sujet\tcase\treplis\treplis_evaluables\trecalages_sous_0.9\tq3_dice_replis\n")
+        for d in details:
+            f.write("\t".join(str(v) for v in d[:5]) + f"\t{d[5]:.4f}\n")
+        for s in args.sujets:
+            f.write(f"{s}\tM1_s2s\t\t\t\t{q3[(s, 'M1_s2s')][0]:.4f}\n")
     with open(f"{args.sortie}/q4_cases.tsv", "w") as f:
-        f.write("sujet\tcase\ttrous_pct\tcorrelation_recalage\n")
-        for (s, c), (v, reg) in q4.items():
-            f.write(f"{s}\t{c}\t{v:.4f}\t{reg}\n")
+        f.write("sujet\tcase\ttrous_pct\tcorrelation_recalage\tevaluable\n")
+        for (s, c), (v, reg, ok) in q4.items():
+            f.write(f"{s}\t{c}\t{v:.4f}\t{reg}\t{int(ok)}\n")
 
-    def s2s(s):
-        v = [q3[(s, g)] for g in GRAINES if (s, g) in q3]
-        return float(np.mean(v)) if v else float("nan")
+    def s2s(s, hs):
+        """Q3 de s2s (moyenne des graines) sur les replis hs."""
+        segs = segs_sujet[s]
+        v = [float(np.mean([dice(segs[(g, a)], segs[(g, b)]) for a, b in itertools.combinations(hs, 2)]))
+             for g in GRAINES if all((g, h) in segs for h in hs)]
+        return float(np.mean(v)) if v and len(hs) >= 2 else float("nan")
 
-    lignes = ["part\tconcurrent\tsujets\tmediane\tetendue_graines\tmeme_signe\tnette\tdetail"]
+    def q(s, case):
+        return q3.get((s, case), (float("nan"), []))
+
     # étendue entre graines : écart max − min de Q3 entre les trois graines de s2s, médiane sur les sujets (comme pour Q2)
     etendue = float(np.nanmedian([max(v) - min(v) for s in args.sujets
-                                  if len(v := [q3[(s, g)] for g in GRAINES if (s, g) in q3]) >= 2]))
+                                  if len(v := [q(s, g)[0] for g in GRAINES if (s, g) in q3]) >= 2]))
+    lignes = ["part\tconcurrent\tsujets\tmediane\tetendue_graines\tmeme_signe\tnette\tdetail"]
     for x in ("svrtk", "nesvor", "niftymic"):
-        for part, f in (("mouvement", lambda s: q3.get((s, f"{x}Xm"), np.nan) - s2s(s)),
-                        ("reconstruction", lambda s: q3.get((s, x), np.nan) - q3.get((s, f"{x}Xm"), np.nan)),
-                        ("total", lambda s: q3.get((s, x), np.nan) - s2s(s))):
-            d = np.array([f(s) for s in args.sujets])
-            d = d[np.isfinite(d)]
+        parts = {"mouvement": [], "reconstruction": [], "total": []}
+        for s in args.sujets:
+            (vx, hx), (vxm, hxm) = q(s, x), q(s, f"{x}Xm")
+            hs = sorted(set(hx) & set(hxm)) if hx and hxm else (hxm or hx)
+            if np.isfinite(vxm):
+                parts["mouvement"].append(vxm - s2s(s, hxm))
+            if np.isfinite(vx) and np.isfinite(vxm) and hx == hxm:
+                parts["reconstruction"].append(vx - vxm)
+            if np.isfinite(vx):
+                parts["total"].append(vx - s2s(s, hx))
+            del hs
+        for part, d in parts.items():
+            d = np.array([v for v in d if np.isfinite(v)])
             if not len(d):
                 continue
             med, signe = float(np.median(d)), int(max((d > 0).sum(), (d < 0).sum()))
             lignes.append(f"{part}\t{x}\t{len(d)}\t{med:+.4f}\t{etendue:.4f}\t{signe}\t{int(abs(med) > etendue and signe >= 4)}\t"
                           + " ".join(f"{v:+.4f}" for v in d))
     open(f"{args.sortie}/q3_parts.tsv", "w").write("\n".join(lignes) + "\n")
+    print(open(f"{args.sortie}/q3_cases.tsv").read())
     print("\n".join(lignes))
     print(f"(étendue entre graines de Q3 de s2s, médiane sur les sujets : {etendue:.4f})")
+    print(open(f"{args.sortie}/q4_cases.tsv").read())
 
 
 def main():
