@@ -10,6 +10,8 @@ Ne recalcule aucune reconstruction ni segmentation : lit les poses et les volume
 - **Déterminisme de SVRTK** : deux passages complets (`f52/svrtk_passe1`, `svrtk_passe2`) comparés au bit (transformations par
   coupe et volume), et au passage `--debug` antérieur.
 - **Netteté S brute** (gradient moyen normalisé, comme `f52_matrice.py` ; pas à lissage égal) des volumes propres de chaque ligne.
+- **Netteté S, parts** (descriptif) : mouvement = S(poses X, reconstr. medoxide) − S(medoxide, moyenne des graines) ; reconstruction =
+  S(volume propre de X) − S(poses X, reconstr. medoxide), d'après `matrice.tsv` de `f52_matrice.py` ; `<sortie>/nettete_parts.tsv`.
 - **Part « mouvement » de Q2** pour chaque concurrent X face à medoxide m (s2s, s2v) : Q2(poses X) − Q2(poses m), avec la moyenne
   des graines quand la ligne en a. Lecture pré-déclarée de F5.2.1 : part « nette » si sa médiane sur les sujets dépasse l'étendue
   entre graines de la ligne medoxide (ici l'étendue de Q2 entre graines, médiane sur les sujets ; le M1 de Dice demande Q3) et si
@@ -191,6 +193,30 @@ def main():
         print(f"{b['mesure']:15} {b['concurrent']:9} − {b['medoxide']} : médiane {b['mediane']:+.3f} (étendue graines {b['etendue_graines']:.3f}), "
               f"même signe {b['meme_signe']}/{b['sujets']}, nette {b['nette']}, IC [{b['ic95_bas']:+.3f}, {b['ic95_haut']:+.3f}], "
               f"p Holm {b['p_holm']:.3f} ; {b['detail']}")
+
+    # netteté S brute (non décisive, pas à lissage égal) : parts « mouvement » et « reconstruction » pour SVRTK et NeSVoR
+    matrice = f"{args.banc}/matrice.tsv"
+    if os.path.exists(matrice):
+        croisee = {(r["sujet"], r["poses"], r["reconstruction"]): float(r["nettete"]) for r in csv.DictReader(open(matrice), delimiter="\t")}
+        sorties = []
+        for x in ("svrtk", "nesvor"):
+            propre = "svrtk" if x == "svrtk" else "nesvor_g1"
+            for m in ("s2s", "s2v"):
+                mouv, recon = [], []
+                for sujet in args.sujets:
+                    sm = [q[(sujet, f"{m}_g{g}")]["nettete_propre"] for g in GRAINES if (sujet, f"{m}_g{g}") in q]
+                    sxm, sxx = croisee.get((sujet, x, "medoxide"), float("nan")), q.get((sujet, propre), {}).get("nettete_propre", float("nan"))
+                    mouv.append(sxm - float(np.mean(sm)))
+                    recon.append(sxx - sxm)
+                for part, d in (("mouvement", np.array(mouv)), ("reconstruction", np.array(recon))):
+                    if part == "reconstruction" and m == "s2v":
+                        continue  # ne dépend pas de la ligne medoxide
+                    sorties.append({"concurrent": x, "medoxide": m if part == "mouvement" else "-", "part": part,
+                                    "mediane": float(np.median(d)), "meme_signe": int(max((d > 0).sum(), (d < 0).sum())),
+                                    "detail": " ".join(f"{v:+.4f}" for v in d)})
+        ecrire("nettete_parts.tsv", ["concurrent", "medoxide", "part", "mediane", "meme_signe", "detail"], sorties)
+        for b in sorties:
+            print(f"S {b['part']:14} {b['concurrent']:7} {b['medoxide']} : médiane {b['mediane']:+.4f}, même signe {b['meme_signe']}/6 ; {b['detail']}")
 
 
 if __name__ == "__main__":
