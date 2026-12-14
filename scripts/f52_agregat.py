@@ -7,8 +7,9 @@ Ne recalcule aucune reconstruction ni segmentation : lit les poses et les volume
   cette intersection. Lignes : `entete` ; `s2s_g<n>` et `s2v_g<n>` (medoxide aux défauts, `f52/medoxide_<m>_tous_g<n>/poses.tsv`) ;
   `nesvor_g<n>` (NeSVoR, graines 1 à 3 sur la machine de la campagne, `f52/nesvor_tous_g<n>/poses_nesvor.tsv`) ; `svrtk`, `niftymic`
   et `nesvor_ancien` (poses calées des cases « × medoxide » de `f52_matrice.py`, dans `--banc`).
-- **Déterminisme de SVRTK** : deux passages complets (`f52/svrtk_passe1`, `svrtk_passe2`) comparés au bit (transformations par
-  coupe et volume), et au passage `--debug` antérieur.
+- **Déterminisme de SVRTK et de NiftyMIC** : deux passages complets (`f52/<outil>_passe1`, `_passe2`) comparés au bit
+  (transformations par coupe et volume), et pour SVRTK au passage `--debug` antérieur. Ligne `niftymic_campagne` : poses du
+  passage 1 de NiftyMIC (calées par `f52_q3q4.py croiser`).
 - **Netteté S brute** (gradient moyen normalisé, comme `f52_matrice.py` ; pas à lissage égal) des volumes propres de chaque ligne.
 - **Netteté S, parts** (descriptif) : mouvement = S(poses X, reconstr. medoxide) − S(medoxide, moyenne des graines) ; reconstruction =
   S(volume propre de X) − S(poses X, reconstr. medoxide), d'après `matrice.tsv` de `f52_matrice.py` ; `<sortie>/nettete_parts.tsv`.
@@ -16,10 +17,10 @@ Ne recalcule aucune reconstruction ni segmentation : lit les poses et les volume
   des graines quand la ligne en a. Lecture pré-déclarée de F5.2.1 : part « nette » si sa médiane sur les sujets dépasse l'étendue
   entre graines de la ligne medoxide (ici l'étendue de Q2 entre graines, médiane sur les sujets ; le M1 de Dice demande Q3) et si
   son signe est le même sur au moins 4 sujets sur 6. Descriptif : moyenne, intervalle bootstrap à 95 % (10 000 tirages, graine 0),
-  Wilcoxon apparié, correction de Holm sur la famille des 6 comparaisons. Une ligne partielle (NiftyMIC) est comparée aux lignes
+  Wilcoxon apparié, correction de Holm sur la famille des comparaisons (par mesure). Une ligne partielle (NiftyMIC) est comparée aux lignes
   medoxide mesurées sur ses propres coupes.
 
-Aucun identifiant de sujet dans le code. Sorties : `<sortie>/q2_lignes.tsv`, `<sortie>/q2_parts.tsv`, `<sortie>/svrtk_determinisme.tsv`.
+Aucun identifiant de sujet dans le code. Sorties : `<sortie>/q2_lignes.tsv`, `<sortie>/q2_parts.tsv`, `<sortie>/determinisme.tsv`.
 
 Usage : python scripts/f52_agregat.py --racine data/svr/jeu_reel_tru_haste --resultats data/svr/results --banc data/svr/banc/f52 \\
             --sortie data/svr/banc/f52/agregat --sujets sub-A sub-B …
@@ -41,7 +42,7 @@ from f52_matrice import lire_calees, nettete, stacks_du_sujet  # noqa: E402
 from intersection_consistency import Jeu, concordance, lire_poses  # noqa: E402
 
 GRAINES = (1, 2, 3)
-PARTIELLES = ("niftymic",)
+PARTIELLES = ("niftymic", "niftymic_campagne")
 
 
 def lignes_du_sujet(f52, banc):
@@ -56,24 +57,26 @@ def lignes_du_sujet(f52, banc):
         d = f"{f52}/nesvor_tous_g{g}"
         if os.path.exists(f"{d}/poses_nesvor.tsv"):
             lignes[f"nesvor_g{g}"] = (f"{d}/poses_nesvor.tsv", "indices", f"{d}/nesvor.nii.gz")
-    for nom, case in (("svrtk", "svrtk"), ("niftymic", "niftymic"), ("nesvor_ancien", "nesvor")):
+    for nom, case in (("svrtk", "svrtk"), ("niftymic", "niftymic"), ("nesvor_ancien", "nesvor"), ("niftymic_campagne", "niftymic_campagne")):
         f = f"{banc}/{case}__medoxide/poses_calees.tsv"
         if os.path.exists(f):
-            propre = f"{f52}/svrtk_passe1/svrtk.nii.gz" if nom == "svrtk" else None
+            propre = {"svrtk": f"{f52}/svrtk_passe1/svrtk.nii.gz", "niftymic_campagne": f"{f52}/niftymic_passe1/srr.nii.gz"}.get(nom)
             lignes[nom] = (f, "noms", propre)
     return lignes
 
 
-def determinisme_svrtk(f52, ancien):
-    """(transformations identiques passe1/passe2, volume identique, transformations identiques à l'ancien passage, nombre de .dof)."""
-    p1, p2 = f"{f52}/svrtk_passe1", f"{f52}/svrtk_passe2"
-    if not (os.path.isdir(p1) and os.path.isdir(p2)):
+def determinisme(f52, ancien, outil="svrtk"):
+    """(transformations identiques passe1/passe2, volume identique, transformations identiques à l'ancien passage, nombre de
+    fichiers de transformation) ; SVRTK : `transformation*.dof`, NiftyMIC : `motion_correction/*.tfm`."""
+    p1, p2 = f"{f52}/{outil}_passe1", f"{f52}/{outil}_passe2"
+    motif, volume = ("transformation*.dof", "svrtk.nii.gz") if outil == "svrtk" else ("motion_correction/*.tfm", "srr.nii.gz")
+    if not (os.path.exists(f"{p1}/{volume}") and os.path.exists(f"{p2}/{volume}")):
         return None
-    dofs = sorted(os.path.basename(f) for f in glob.glob(f"{p1}/transformation*.dof"))
+    dofs = sorted(os.path.relpath(f, p1) for f in glob.glob(f"{p1}/{motif}"))
     meme = len(dofs) > 0 and all(os.path.exists(f"{p2}/{d}") and filecmp.cmp(f"{p1}/{d}", f"{p2}/{d}", shallow=False) for d in dofs)
-    meme = meme and len(glob.glob(f"{p2}/transformation*.dof")) == len(dofs)
-    v1 = np.asarray(nib.load(f"{p1}/svrtk.nii.gz").dataobj)
-    v2 = np.asarray(nib.load(f"{p2}/svrtk.nii.gz").dataobj)
+    meme = meme and len(glob.glob(f"{p2}/{motif}")) == len(dofs)
+    v1 = np.asarray(nib.load(f"{p1}/{volume}").dataobj)
+    v2 = np.asarray(nib.load(f"{p2}/{volume}").dataobj)
     vol = v1.shape == v2.shape and bool(np.array_equal(v1, v2))
     anc = None
     if os.path.isdir(ancien):
@@ -140,10 +143,11 @@ def main():
                 rangs.append({"sujet": sujet, "ligne": f"{nom}@{partielle}", "q2_toutes": float(toutes.mean()) if len(toutes) else float("nan"),
                               "q2_sans_stack0": float(sans0.mean()) if len(sans0) else float("nan"), "coupes": len(coupes),
                               "nettete_propre": float("nan")})
-        d = determinisme_svrtk(f52, f"{args.resultats}/{sujet}/svrtk_debug")
-        if d:
-            det.append({"sujet": sujet, **d})
-            print(f"  SVRTK : {d}", flush=True)
+        for outil, ancien in (("svrtk", f"{args.resultats}/{sujet}/svrtk_debug"), ("niftymic", "")):
+            d = determinisme(f52, ancien, outil)
+            if d:
+                det.append({"sujet": sujet, "outil": outil, **d})
+                print(f"  {outil} : {d}", flush=True)
 
     def ecrire(nom, champs, lignes):
         with open(f"{args.sortie}/{nom}", "w", newline="") as f:
@@ -153,7 +157,7 @@ def main():
                 w.writerow({k: (f"{v:.6f}" if isinstance(v, float) else v) for k, v in r.items()})
 
     ecrire("q2_lignes.tsv", ["sujet", "ligne", "q2_toutes", "q2_sans_stack0", "coupes", "nettete_propre"], rangs)
-    ecrire("svrtk_determinisme.tsv", ["sujet", "dof", "dof_identiques", "volume_identique", "ecart_max_volume", "dof_identiques_ancien"], det)
+    ecrire("determinisme.tsv", ["sujet", "outil", "dof", "dof_identiques", "volume_identique", "ecart_max_volume", "dof_identiques_ancien"], det)
 
     # parts « mouvement » de Q2
     q = {(r["sujet"], r["ligne"]): r for r in rangs}
@@ -167,7 +171,7 @@ def main():
 
         bloc = []
         for m in ("s2s", "s2v"):
-            for x in ("svrtk", "nesvor", "niftymic"):
+            for x in ("svrtk", "nesvor", "niftymic", "niftymic_campagne"):
                 delta, etendue = [], []
                 for sujet in args.sujets:
                     vx, vm = val(sujet, x)[0], val(sujet, m, f"@{x}" if x in PARTIELLES else "")
@@ -175,6 +179,8 @@ def main():
                         delta.append(vx - vm[0])
                         etendue.append(vm[1])
                 delta = np.array(delta)
+                if not len(delta):
+                    continue
                 med, et = float(np.median(delta)), float(np.median(etendue))
                 signe = int(max((delta > 0).sum(), (delta < 0).sum()))
                 ic = bootstrap(delta)

@@ -68,6 +68,11 @@ def croiser(args):
                 case = f"{args.banc}/{sujet}/replis/{x}_sans{k}__medoxide"
                 c = reconstruire(args.medx, st, ma, fmt, source, case)
                 print(f"{sujet} {x} sans{k} × medoxide : {c}", flush=True)
+        # volume complet de NiftyMIC de la campagne (passe 1) : case croisée et poses calées (ligne Q2 de f52_agregat.py)
+        source = f"{f52}/niftymic_passe1/motion_correction"
+        if os.path.isdir(source):
+            c = reconstruire(args.medx, stacks, masques, "niftymic", source, f"{args.banc}/{sujet}/niftymic_campagne__medoxide")
+            print(f"{sujet} niftymic passe1 × medoxide : {c}", flush=True)
 
 
 def sources(args, sujet):
