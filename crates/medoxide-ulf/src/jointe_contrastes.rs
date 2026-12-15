@@ -265,7 +265,13 @@ impl ProblemeJ1 {
         assert!(!contrastes.is_empty(), "au moins un contraste");
         let dtype = contrastes[0].u.dtype();
         let pas = reglages.pas_mm;
-        let dims_g = dims_grossiere(contrastes[0].u.dims(), pas);
+        // la grille grossière couvre la plus grande référence des contrastes (champs de vue propres à chacun), centrée
+        // sur celle du premier
+        let dims_ref = contrastes.iter().fold([0usize; 3], |d, c| {
+            let n = c.u.dims();
+            std::array::from_fn(|a| d[a].max(n[a]))
+        });
+        let dims_g = dims_grossiere(dims_ref, pas);
         let mut pjs: Vec<PlanJ1> = Vec::new();
         for (ci, c) in contrastes.iter_mut().enumerate() {
             mettre_a_jour_sensibilites(&mut c.plans, &c.u, reglages.lissage_sensibilites_mm, reglages.gain);
