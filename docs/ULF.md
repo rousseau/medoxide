@@ -2786,6 +2786,50 @@ l'étage 1 : c'est hors de cette étape.
 Mutations à noter : une classe de moins dans l'histogramme ; σ des fenêtres en mm au lieu de voxels ; masse minimale
 omise ; bornes sans le masque.
 
+### Résultats (2026-12-15)
+
+**Critère 1 : tenu.** Fonction IM contre le Python de Robin (`tests/im.rs`, cas `im_fonction.h5`, 40 × 36 × 24, deux
+réglages : σ 25 mm et 16 classes ; σ 12 mm et 8 classes). Résultats :
+- bornes, boîtes, masses et moments des fenêtres égaux à 5e-15 près ;
+- en `f64`, valeur et gradients à 9e-15 au plus ;
+- en `f32`, à 1,8e-6 au plus. PyTorch float32 est à 2,3e-6 de son float64.
+
+**Critère 2 : tenu.** Le terme B0 en IM passe par la coupure du graphe, en méthode B et dans la jointe :
+
+| cas | `f64` (valeur ; ∂/∂b0) | `f32` (valeur ; ∂/∂b0) | PyTorch f32 |
+|---|---|---|---|
+| synthétique de P4 bis (σ 25 mm et σ 8 mm) | ≤ 1e-14 ; ≤ 5e-15 | ≤ 7e-6 ; ≤ 1,4e-6 | 1,9e-6 ; 2,1e-5 |
+| sub000_xy de P1 (160 et 3495 fenêtres) | ≤ 5e-15 ; ≤ 6e-15 | ≤ 8e-7 ; ≤ 2,1e-6 | 7,4e-6 ; 6,8e-6 |
+| sub002_yz de P1 (128 et 2495 fenêtres) | ≤ 1,1e-14 ; ≤ 6e-15 | ≤ 2,3e-6 ; ≤ 1,6e-6 | 1,5e-5 ; 5,8e-6 |
+
+Le contrôle LNCC de `cas_im.py terme` redonne au bit près le `terme_b0` de `pertes_synthetique.h5` : le modèle CPR de
+fmi `main` est celui de P4 bis. Pour les plans réels, `MEDOXIDE_ULF_P1_IM` désigne le dossier `p1-im` de
+`ulf-fixtures`.
+
+Les mutations prévues font toutes échouer les deux cas synthétiques. En plus d'elles, ôter le masque du calcul sur le
+dispositif échoue aussi. Les mutations : une classe de moins ; σ en mm au lieu de voxels ; masse minimale omise ;
+bornes sans le masque.
+
+**Critère 3 : durée, mesurée sur le Mac (M-series, Metal, `f32`), sub000_xy (115 × 115 × 45).**
+- Première version, une boucle sur les 160 fenêtres : 5,2 s par évaluation du terme B0 avec son gradient, contre
+  0,17 s en LNCC, soit 30 fois plus.
+- Réécriture : les histogrammes joints de toutes les fenêtres sont calculés à la fois. Le poids d'une fenêtre est un
+  produit de trois gaussiennes 1D tronquées ; on le calcule par trois contractions, une par axe (produits
+  matriciels). Les fenêtres trop légères sont écartées ensuite. Le résultat est inchangé (critères 1 et 2 refaits).
+
+| | LNCC | IM |
+|---|---|---|
+| terme B0 + gradient, CPU (flex) | 1,07 s | 1,22 s |
+| terme B0 + gradient, Metal | 0,134 s | 0,226 s |
+| étape 1 complète, Metal (`ulf_paire`) | 432 s (B 131, jointe 301) | 548 s (B 204, jointe 343) |
+
+L'étape 1 en IM prend 1,27 fois celle en LNCC, sous le seuil de 2 : tenu. Sur ce plan, le B0 final en IM s'écarte de
+celui en LNCC de −3,4 Hz en moyenne dans l'objet (28,7 Hz RMS). L'écart aux données est le même : fidélité 6,3e-4
+contre 6,2e-4. Exemple de mesure : `chrono_im`.
+
+**Critère 4 : à calculer** (GPU). `scripts/e83_im.sh` fait 40 étapes 1 (4 plans × 5 graines × 2 coûts, environ 2 h sur
+la RTX). `scripts/compare_im_e83.py` les juge contre les sorties de fmi `im/robustesse` sur Garage.
+
 ## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
 
 Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait
