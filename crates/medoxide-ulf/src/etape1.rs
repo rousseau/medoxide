@@ -13,6 +13,7 @@ use ndarray::{Array3, Zip};
 use rustfft::num_complex::Complex64;
 
 use crate::entrees::Entrees;
+use crate::im::Cout;
 use crate::inr::{ChampB0, ConfigGrille, Encodage, ImageInr, InrHachage};
 use crate::jointe::{estimer, Reglages};
 use crate::methode_b::{estimer_b, ReglagesB};
@@ -44,9 +45,35 @@ pub fn etape1_grille<T: Reel>(
     cfg_champ: ConfigGrille,
     device: &Device,
     dtype: DType,
+    journal: impl FnMut(String),
+) -> ResultatEtape1 {
+    etape1_cout::<T>(e, cfg_champ, Cout::Lncc, device, dtype, journal)
+}
+
+/// Comme [`etape1_grille`], avec le coût des termes B0 de la méthode B et de la jointe : LNCC (défaut) ou IM locale
+/// (docs/ULF.md, « Information mutuelle dans medoxide »). Le terme `image` de la jointe reste en LNCC.
+pub fn etape1_cout<T: Reel>(
+    e: &Entrees,
+    cfg_champ: ConfigGrille,
+    cout: Cout,
+    device: &Device,
+    dtype: DType,
     mut journal: impl FnMut(String),
 ) -> ResultatEtape1 {
-    let d = Donnees::<T>::nouveau(&e.k_reg, &e.k_inv, &e.temps, e.espacement_mm, device);
+    let t_prep = Instant::now();
+    let d = Donnees::<T>::nouveau_cout(&e.k_reg, &e.k_inv, &e.temps, e.espacement_mm, cout, device);
+    if let Some(im) = &d.im {
+        journal(format!(
+            "coût des termes B0 : IM locale, {} fenêtres, {} classes, bornes reg [{:.4}, {:.4}], inv [{:.4}, {:.4}] ({:.1} s)",
+            im.fenetres.len(),
+            im.classes,
+            im.bornes[0].0,
+            im.bornes[0].1,
+            im.bornes[1].0,
+            im.bornes[1].1,
+            t_prep.elapsed().as_secs_f64()
+        ));
+    }
     let dims = d.dims;
 
     // méthode B : champ de départ

@@ -3,7 +3,11 @@
 //!
 //!     cargo run --release -p medoxide-ulf --example ulf_paire [--features cuda] -- \
 //!         <reg.h5> <inv.h5> <sortie.h5> [--dispositif cpu|wgpu|cuda] [--f64] [--graine n] [--champ-joint 16|32]
-//!         [--ecrire-entrees]
+//!         [--ecrire-entrees] [--cout lncc|im] [--im-sigma-mm 25] [--im-classes 16]
+//!
+//! `--cout im` : termes B0 de la méthode B et de la jointe en information mutuelle locale (docs/ULF.md, « Information
+//! mutuelle dans medoxide ») au lieu de la LNCC ; σ des fenêtres et classes de l'histogramme par `--im-sigma-mm` et
+//! `--im-classes`.
 //!
 //! Grille du champ de l'estimation jointe : par défaut celle de fmi `estimate_b0_pair` (`B0_ENCODING`, résolution 2 → 16,
 //! la même que la méthode B) ; `--champ-joint 32` reprend le réglage de recherche `finest32` de P1 (2 → 32), celui de la
@@ -12,7 +16,7 @@
 //!
 //! `reg.h5` : lecture normale ; `inv.h5` : lecture inversée (format fmi). Sortie : `b0_hz`, `u` (complexe, à l'échelle
 //! des données), `b0_methode_b`, `masque` (uint8) ; attributs `secondes`, `secondes_methode_b`, `secondes_jointe`,
-//! `graine`, `dispositif`, `precision`, `champ_joint`, `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les
+//! `graine`, `dispositif`, `precision`, `champ_joint`, `cout` (et `im_sigma_mm`, `im_classes`), `plan`, `echo_reg`, `echo_inv`, `demi_largeur`, `methode`. Les
 //! images de la paire (complexes, sur la grille, k-space fenêtré) servent à mesurer le résidu de la paire : `reg_brut`,
 //! `inv_brut` (Aᴴ(0) k), `reg_corrige` (Aᴴ(+b0) k_reg) et `inv_corrige` (Aᴴ(−b0) k_inv), calculées en `f64` sur l'hôte
 //! avec le champ final. `--ecrire-entrees` ajoute les entrées de la méthode (`k_reg`, `k_inv`, `temps`, `espacement_mm`, `bornes_b0`), pour le critère 4 de P6.
@@ -23,7 +27,8 @@ use std::time::Instant;
 use burn::prelude::*;
 use burn::tensor::DType;
 use medoxide_ulf::entrees::depuis_fichiers;
-use medoxide_ulf::etape1::etape1_grille;
+use medoxide_ulf::etape1::etape1_cout;
+use medoxide_ulf::im::{Cout, ReglagesIm};
 use medoxide_ulf::inr::ConfigGrille;
 use medoxide_ulf::{ModeleCpr, Reel};
 
@@ -36,6 +41,8 @@ struct Options {
     graine: u64,
     champ_joint: u32,
     ecrire_entrees: bool,
+    cout: String,
+    im: ReglagesIm,
 }
 
 fn options() -> Options {
@@ -49,6 +56,8 @@ fn options() -> Options {
         graine: 0,
         champ_joint: 16,
         ecrire_entrees: false,
+        cout: "lncc".into(),
+        im: ReglagesIm::default(),
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -60,6 +69,12 @@ fn options() -> Options {
                 assert!(matches!(o.champ_joint, 16 | 32), "--champ-joint : 16 ou 32");
             }
             "--ecrire-entrees" => o.ecrire_entrees = true,
+            "--cout" => {
+                o.cout = args.next().expect("lncc ou im");
+                assert!(matches!(o.cout.as_str(), "lncc" | "im"), "--cout : lncc ou im");
+            }
+            "--im-sigma-mm" => o.im.sigma_mm = args.next().expect("σ (mm)").parse().expect("nombre"),
+            "--im-classes" => o.im.classes = args.next().expect("classes").parse().expect("entier"),
             _ => panic!("option inconnue : {a}"),
         }
     }
@@ -90,7 +105,8 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     } else {
         ConfigGrille::champ_b()
     };
-    let r = etape1_grille::<T>(&e, cfg_champ, &device, dtype, |l| println!("{l}"));
+    let cout = if o.cout == "im" { Cout::Im(o.im) } else { Cout::Lncc };
+    let r = etape1_cout::<T>(&e, cfg_champ, cout, &device, dtype, |l| println!("{l}"));
     let (secondes_b, secondes_j) = (r.secondes_methode_b, r.secondes_jointe);
     let secondes = t0.elapsed().as_secs_f64();
     println!(
@@ -163,6 +179,11 @@ fn lancer<T: Reel>(o: &Options, dtype: DType) {
     texte("methode", "medoxide");
     texte("precision", if o.f64 { "f64" } else { "f32" });
     texte("plan", e.plan.as_deref().unwrap_or(""));
+    texte("cout", cout.nom());
+    if let Cout::Im(im) = cout {
+        attr("im_sigma_mm", im.sigma_mm);
+        attr("im_classes", im.classes as f64);
+    }
 }
 
 fn main() {

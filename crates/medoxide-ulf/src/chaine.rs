@@ -18,7 +18,9 @@ use medoxide_core::json::Json;
 
 use crate::drunet::{sha256, Drunet, SHA256_A_PRIORI};
 use crate::entrees::depuis_fichiers;
-use crate::etape1::etape1;
+use crate::etape1::etape1_cout;
+use crate::im::Cout;
+use crate::inr::ConfigGrille;
 use crate::recalage::{recaler, ReglagesChaine};
 use crate::reechantillonnage::Recalage;
 use crate::sr::{
@@ -48,6 +50,9 @@ pub struct OptionsChaine {
     /// Sens du sujet le long des axes 0, 1, 2 de la grille de référence (lettres R, L, A, P, S, I : vers où l'indice
     /// croît) ; `None` : affine identité (repère de la machine sans orientation du sujet).
     pub orientation: Option<[char; 3]>,
+    /// Coût des termes B0 de l'étape 1 (méthode B et jointe) : LNCC (défaut) ou IM locale (docs/ULF.md, « Information
+    /// mutuelle dans medoxide »).
+    pub cout: Cout,
 }
 
 /// GNL de la chaîne : fichier du modèle (privé : seule son empreinte va dans la provenance), plus petit degré appliqué,
@@ -79,6 +84,7 @@ impl Default for OptionsChaine {
             gnl: None,
             gnl_volume: None,
             orientation: None,
+            cout: Cout::Lncc,
         }
     }
 }
@@ -169,6 +175,7 @@ fn calculer_etape1(
     paires: &BTreeMap<String, (PathBuf, PathBuf)>,
     noms: &[String],
     graine: u64,
+    cout: Cout,
     dossier: &Path,
     device: &Device,
     journal: &mut impl FnMut(String),
@@ -181,7 +188,9 @@ fn calculer_etape1(
         let (reg, inv) = &paires[nom];
         let e = depuis_fichiers(reg, inv).map_err(|err| ErreurSr(format!("plan {nom} : {err}")))?;
         let t = Instant::now();
-        let r = etape1::<f32>(&e, &device, DType::F32, |l| journal(format!("  {nom} : {l}")));
+        let r = etape1_cout::<f32>(&e, ConfigGrille::champ_p1(), cout, &device, DType::F32, |l| {
+            journal(format!("  {nom} : {l}"))
+        });
         let secondes = t.elapsed().as_secs_f64();
         journal(format!("étape 1, plan {nom} : {secondes:.1} s"));
         let chemin = dossier.join(format!("{nom}.h5"));
@@ -385,6 +394,18 @@ fn provenance(
             "options",
             Json::objet([
                 ("seed", Json::Entier(options.graine as i64)),
+                (
+                    "b0_cost",
+                    match options.cout {
+                        Cout::Lncc => Json::objet([("similarity", Json::texte("lncc"))]),
+                        Cout::Im(im) => Json::objet([
+                            ("similarity", Json::texte("mi")),
+                            ("mi_sigma_mm", Json::Nombre(im.sigma_mm)),
+                            ("mi_bins", Json::Entier(im.classes as i64)),
+                            ("mi_min_mass", Json::Nombre(im.masse_min)),
+                        ]),
+                    },
+                ),
                 ("iterations", Json::Entier(options.sr.hqs.n_iter as i64)),
                 ("grid_extension", Json::Entier(options.sr.extension as i64)),
                 (
@@ -518,6 +539,7 @@ pub fn executer(
                 &paires,
                 &noms,
                 options.graine,
+                options.cout,
                 &dossier_sortie_etape1,
                 device,
                 &mut journal,
