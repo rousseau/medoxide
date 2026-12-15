@@ -101,7 +101,7 @@ fn mesurer<T: medoxide_ulf::Reel>(
         let g = coupure.gradient(&d, &grads).sum();
         // synchronisation : lecture sur l'hôte
         let _ = g.into_data();
-        valeur = terme.into_data().convert::<f64>().to_vec::<f64>().unwrap()[0];
+        valeur = terme.into_data().convert::<f64>().try_to_vec::<f64>().unwrap()[0];
         if k > 0 {
             durees.push(t.elapsed().as_secs_f64());
         }
