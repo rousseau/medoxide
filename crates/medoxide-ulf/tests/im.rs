@@ -175,14 +175,14 @@ fn im_fonction_comme_robin() {
 
 /// Critère 2 en précision T : par réglage, (préparation, [valeur, ∂/∂b0] de la méthode B, [valeur, ∂/∂b0] de la jointe),
 /// et les écarts de PyTorch float32 (valeur, ∂/∂b0).
-fn ecarts_terme<T: Reel>() -> Vec<(f64, [f64; 4], [f64; 2])> {
-    let e = hdf5::File::open(donnees("pertes_synthetique.h5")).unwrap();
+fn ecarts_terme<T: Reel>(entrees: &Path, references: &Path) -> Vec<(f64, [f64; 4], [f64; 2])> {
+    let e = hdf5::File::open(entrees).unwrap();
     let c = |n: &str| e.dataset(n).unwrap().read::<Complex64, Ix3>().unwrap();
     let (k_reg, k_inv, u) = (c("k_reg"), c("k_inv"), c("u"));
     let b0 = e.dataset("b0").unwrap().read::<f64, Ix3>().unwrap();
     let temps = e.dataset("temps").unwrap().read::<f64, Ix1>().unwrap();
     let h = e.dataset("espacement_mm").unwrap().read_raw::<f64>().unwrap();
-    let f = hdf5::File::open(donnees("im_terme.h5")).unwrap();
+    let f = hdf5::File::open(references).unwrap();
     let device = Device::flex().autodiff();
     let dt = dtype::<T>();
     groupes(&f)
@@ -233,12 +233,11 @@ fn ecarts_terme<T: Reel>() -> Vec<(f64, [f64; 4], [f64; 2])> {
         .collect()
 }
 
-#[test]
-fn terme_b0_im_comme_fmi() {
-    println!("f64");
-    let e64 = ecarts_terme::<f64>();
-    println!("f32");
-    let e32 = ecarts_terme::<f32>();
+fn verifier_terme(entrees: &Path, references: &Path) {
+    println!("{} — f64", references.display());
+    let e64 = ecarts_terme::<f64>(entrees, references);
+    println!("{} — f32", references.display());
+    let e32 = ecarts_terme::<f32>(entrees, references);
     let mut echecs = Vec::new();
     for (i, ((p64, a, _), (p32, b, plancher))) in e64.iter().zip(&e32).enumerate() {
         if *p64 > 1e-12 || *p32 > 1e-12 {
@@ -262,5 +261,39 @@ fn terme_b0_im_comme_fmi() {
             }
         }
     }
-    assert!(echecs.is_empty(), "hors seuil :\n{}", echecs.join("\n"));
+    assert!(
+        echecs.is_empty(),
+        "{} hors seuil :\n{}",
+        references.display(),
+        echecs.join("\n")
+    );
+}
+
+#[test]
+fn terme_b0_im_comme_fmi() {
+    verifier_terme(&donnees("pertes_synthetique.h5"), &donnees("im_terme.h5"));
+}
+
+/// Plans réels : `MEDOXIDE_ULF_P1_IM` désigne un dossier de `im_terme_<plan>.h5` (`scripts/cas_im.py terme`) et
+/// `MEDOXIDE_ULF_P1_PERTES` celui des `pertes_<plan>.h5` correspondants (hors dépôt).
+#[test]
+fn terme_b0_im_comme_fmi_plans_reels() {
+    let (Ok(im), Ok(pertes)) = (
+        std::env::var("MEDOXIDE_ULF_P1_IM"),
+        std::env::var("MEDOXIDE_ULF_P1_PERTES"),
+    ) else {
+        eprintln!("MEDOXIDE_ULF_P1_IM ou MEDOXIDE_ULF_P1_PERTES absent : test sur plans réels sauté");
+        return;
+    };
+    let mut fichiers: Vec<_> = std::fs::read_dir(&im)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("im_terme_"))
+        .collect();
+    fichiers.sort();
+    assert!(!fichiers.is_empty(), "{im} : aucun im_terme_*.h5");
+    for r in fichiers {
+        let plan = r.file_name().unwrap().to_string_lossy().replace("im_terme_", "pertes_");
+        verifier_terme(&Path::new(&pertes).join(plan), &r);
+    }
 }

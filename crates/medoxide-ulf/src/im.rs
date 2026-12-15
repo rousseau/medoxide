@@ -86,47 +86,95 @@ pub fn bornes(img: &Array3<f64>, masque: &Array3<bool>) -> (f64, f64) {
     (centile(&v, 0.01), centile(&v, 0.99))
 }
 
-/// Fenêtre de l'IM : boîte [debut, fin) par axe et poids (gaussienne × masque) dans la boîte, ordre C.
+/// Fenêtre de l'IM : boîte [debut, fin) par axe et poids (gaussienne × masque) dans la boîte, ordre C ; `indice` : rang
+/// de son centre le long de chaque axe dans [`GrilleFenetres`].
 #[derive(Clone, Debug)]
 pub struct Fenetre {
+    pub indice: [usize; 3],
     pub debut: [usize; 3],
     pub fin: [usize; 3],
     pub poids: Vec<f64>,
     pub masse: f64,
 }
 
-/// Fenêtres gaussiennes sur le masque (`gaussian_windows`), dans l'ordre de Robin (produit des centres, axe 2 le plus
-/// rapide).
-pub fn fenetres(masque: &Array3<bool>, espacement_mm: [f64; 3], sigma_mm: f64, masse_min: f64) -> Vec<Fenetre> {
-    let dims: [usize; 3] = masque.dim().into();
-    let sigma = espacement_mm.map(|h| sigma_mm / h);
-    let (mut bas, mut haut) = ([usize::MAX; 3], [0usize; 3]);
-    for ((i0, i1, i2), &m) in masque.indexed_iter() {
-        if m {
-            for (a, i) in [i0, i1, i2].into_iter().enumerate() {
-                bas[a] = bas[a].min(i);
-                haut[a] = haut[a].max(i);
+/// Centres et boîtes des fenêtres le long de chaque axe : les fenêtres sont leur produit (`gaussian_windows`), et leur
+/// poids, avant le masque, le produit de trois gaussiennes 1D tronquées.
+#[derive(Clone, Debug)]
+pub struct GrilleFenetres {
+    pub sigma_vox: [f64; 3],
+    pub centres: [Vec<f64>; 3],
+    /// [debut, fin) de la boîte de chaque centre.
+    pub boites: [Vec<(usize, usize)>; 3],
+}
+
+impl GrilleFenetres {
+    pub fn nouvelle(masque: &Array3<bool>, espacement_mm: [f64; 3], sigma_mm: f64) -> Self {
+        let dims: [usize; 3] = masque.dim().into();
+        let sigma_vox = espacement_mm.map(|h| sigma_mm / h);
+        let (mut bas, mut haut) = ([usize::MAX; 3], [0usize; 3]);
+        for ((i0, i1, i2), &m) in masque.indexed_iter() {
+            if m {
+                for (a, i) in [i0, i1, i2].into_iter().enumerate() {
+                    bas[a] = bas[a].min(i);
+                    haut[a] = haut[a].max(i);
+                }
             }
         }
+        assert!(bas[0] != usize::MAX, "masque vide");
+        let centres: [Vec<f64>; 3] = std::array::from_fn(|a| {
+            let (l, h, s) = (bas[a] as f64, haut[a] as f64, sigma_vox[a]);
+            let n = ((h - l) / (1.5 * s)).floor() as usize + 1;
+            let premier = l + (h - l - (n - 1) as f64 * 1.5 * s) / 2.0;
+            (0..n).map(|i| premier + i as f64 * 1.5 * s).collect()
+        });
+        // int() de Python : troncature vers zéro
+        let boites = std::array::from_fn(|a| {
+            centres[a]
+                .iter()
+                .map(|&c| {
+                    let s = sigma_vox[a];
+                    (
+                        ((c - 2.0 * s).trunc() as i64).max(0) as usize,
+                        (((c + 2.0 * s).trunc() as i64 + 1).max(0) as usize).min(dims[a]),
+                    )
+                })
+                .collect()
+        });
+        Self {
+            sigma_vox,
+            centres,
+            boites,
+        }
     }
-    assert!(bas[0] != usize::MAX, "masque vide");
-    let centres: [Vec<f64>; 3] = std::array::from_fn(|a| {
-        let (l, h, s) = (bas[a] as f64, haut[a] as f64, sigma[a]);
-        let n = ((h - l) / (1.5 * s)).floor() as usize + 1;
-        let premier = l + (h - l - (n - 1) as f64 * 1.5 * s) / 2.0;
-        (0..n).map(|i| premier + i as f64 * 1.5 * s).collect()
-    });
+
+    /// Gaussienne 1D tronquée du centre `w` de l'axe `a`, sur 0..n (nulle hors de sa boîte).
+    pub fn profil(&self, a: usize, w: usize, n: usize) -> Vec<f64> {
+        let (c, s, (d, f)) = (self.centres[a][w], self.sigma_vox[a], self.boites[a][w]);
+        (0..n)
+            .map(|i| {
+                if (d..f).contains(&i) {
+                    (-0.5 * ((i as f64 - c) / s).powi(2)).exp()
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+}
+
+/// Fenêtres gaussiennes sur le masque (`gaussian_windows`), dans l'ordre de Robin (produit des centres, axe 2 le plus
+/// rapide). Poids calculés comme chez Robin (exponentielle de la somme des trois carrés), en `f64`.
+pub fn fenetres(masque: &Array3<bool>, espacement_mm: [f64; 3], sigma_mm: f64, masse_min: f64) -> Vec<Fenetre> {
+    let g = GrilleFenetres::nouvelle(masque, espacement_mm, sigma_mm);
+    let sigma = g.sigma_vox;
     let mut sortie = Vec::new();
-    for &c0 in &centres[0] {
-        for &c1 in &centres[1] {
-            for &c2 in &centres[2] {
-                let c = [c0, c1, c2];
-                // int() de Python : troncature vers zéro
-                let debut: [usize; 3] =
-                    std::array::from_fn(|a| ((c[a] - 2.0 * sigma[a]).trunc() as i64).max(0) as usize);
-                let fin: [usize; 3] = std::array::from_fn(|a| {
-                    (((c[a] + 2.0 * sigma[a]).trunc() as i64 + 1).max(0) as usize).min(dims[a])
-                });
+    for w0 in 0..g.centres[0].len() {
+        for w1 in 0..g.centres[1].len() {
+            for w2 in 0..g.centres[2].len() {
+                let indice = [w0, w1, w2];
+                let c: [f64; 3] = std::array::from_fn(|a| g.centres[a][indice[a]]);
+                let debut: [usize; 3] = std::array::from_fn(|a| g.boites[a][indice[a]].0);
+                let fin: [usize; 3] = std::array::from_fn(|a| g.boites[a][indice[a]].1);
                 let mut poids = Vec::with_capacity((0..3).map(|a| fin[a] - debut[a]).product());
                 for i0 in debut[0]..fin[0] {
                     for i1 in debut[1]..fin[1] {
@@ -140,6 +188,7 @@ pub fn fenetres(masque: &Array3<bool>, espacement_mm: [f64; 3], sigma_mm: f64, m
                 let masse: f64 = poids.iter().sum();
                 if masse >= masse_min {
                     sortie.push(Fenetre {
+                        indice,
                         debut,
                         fin,
                         poids,
@@ -156,13 +205,25 @@ pub fn fenetres(masque: &Array3<bool>, espacement_mm: [f64; 3], sigma_mm: f64, m
     sortie
 }
 
-/// IM locale préparée pour une paire : bornes, fenêtres sur le dispositif, centres des classes.
+/// IM locale préparée pour une paire : bornes, fenêtres, et sur le dispositif les profils gaussiens par axe, le masque,
+/// les fenêtres gardées, leurs masses et les centres des classes.
+///
+/// **Calcul séparable.** Pour toutes les fenêtres à la fois, p_w(k, l) = Σₙ G₀(w₀, n₀) G₁(w₁, n₁) G₂(w₂, n₂) mₙ
+/// wa(n, k) wb(n, l) / masse_w : trois contractions par axe (produits matriciels), au lieu d'une boucle sur les fenêtres
+/// (des centaines d'opérations par évaluation, lente sur GPU). Les fenêtres de masse trop faible sont ensuite écartées.
 pub struct ImLocale {
     pub bornes: [(f64, f64); 2],
     pub classes: usize,
     pub fenetres: Vec<Fenetre>,
-    /// Poids de chaque fenêtre, (n, 1), et sa part de la masse totale.
-    poids: Vec<(Tensor<2>, f64)>,
+    /// Profils G_a, (W_a, n_a).
+    profils: [Tensor<2>; 3],
+    /// Masque de support, (n0, n1, n2, 1).
+    masque: Tensor<4>,
+    /// Rang des fenêtres gardées dans le produit des centres rangé (w2, w1, w0).
+    gardees: Tensor<1, Int>,
+    /// 1 / masse de chaque fenêtre gardée, (K, 1, 1), et sa part de la masse totale, (K).
+    inverse_masse: Tensor<3>,
+    parts: Tensor<1>,
     centres: Tensor<2>,
 }
 
@@ -183,27 +244,37 @@ impl ImLocale {
             masse_min,
         } = reglages;
         assert!(classes >= 2, "au moins deux classes");
+        let dims: [usize; 3] = masque.dim().into();
         let bornes = [bornes(img_reg, masque), bornes(img_inv, masque)];
+        let grille = GrilleFenetres::nouvelle(masque, espacement_mm, sigma_mm);
         let fenetres = fenetres(masque, espacement_mm, sigma_mm, masse_min);
-        let masse: f64 = fenetres.iter().map(|f| f.masse).sum();
-        let poids = fenetres
+        let nw = grille.centres.each_ref().map(Vec::len);
+        let profils = std::array::from_fn(|a| {
+            let v: Vec<f64> = (0..nw[a]).flat_map(|w| grille.profil(a, w, dims[a])).collect();
+            Tensor::from_data(TensorData::new(v, [nw[a], dims[a]]), (device, dtype))
+        });
+        let m: Vec<f64> = masque.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect();
+        let masque_d = Tensor::from_data(TensorData::new(m, [dims[0], dims[1], dims[2], 1]), (device, dtype));
+        let total: f64 = fenetres.iter().map(|f| f.masse).sum();
+        let k = fenetres.len();
+        let rangs: Vec<i64> = fenetres
             .iter()
-            .map(|f| {
-                let n = f.poids.len();
-                (
-                    Tensor::from_data(TensorData::new(f.poids.clone(), [n, 1]), (device, dtype)),
-                    f.masse / masse,
-                )
-            })
+            .map(|f| ((f.indice[2] * nw[1] + f.indice[1]) * nw[0] + f.indice[0]) as i64)
             .collect();
+        let gardees = Tensor::from_data(TensorData::new(rangs, [k]), device);
+        let inv: Vec<f64> = fenetres.iter().map(|f| 1.0 / f.masse).collect();
+        let parts: Vec<f64> = fenetres.iter().map(|f| f.masse / total).collect();
         let c: Vec<f64> = (0..classes).map(|k| (k as f64 + 0.5) / classes as f64).collect();
-        let centres = Tensor::from_data(TensorData::new(c, [1, classes]), (device, dtype));
         Self {
             bornes,
             classes,
             fenetres,
-            poids,
-            centres,
+            profils,
+            masque: masque_d,
+            gardees,
+            inverse_masse: Tensor::from_data(TensorData::new(inv, [k, 1, 1]), (device, dtype)),
+            parts: Tensor::from_data(TensorData::new(parts, [k]), (device, dtype)),
+            centres: Tensor::from_data(TensorData::new(c, [1, classes]), (device, dtype)),
         }
     }
 
@@ -226,28 +297,47 @@ impl ImLocale {
         (w / somme).reshape([n0, n1, n2, b])
     }
 
+    /// Histogrammes joints non normalisés de toutes les fenêtres du produit des centres, (W2·W1·W0, B, B).
+    fn histogrammes_joints(&self, wa: Tensor<4>, wb: Tensor<4>) -> Tensor<3> {
+        let [n0, n1, n2, b] = wa.dims();
+        let [w0, w1, w2] = self.profils.each_ref().map(|g| g.dims()[0]);
+        let lot = n1 * n2;
+        let wa = (wa * self.masque.clone().expand([n0, n1, n2, b])).permute([1, 2, 0, 3]); // (n1, n2, n0, B)
+        let wb = wb.permute([1, 2, 0, 3]).reshape([lot, n0, b]);
+        // axe 0 : C(n, i0, (w0, k)) = G0(w0, i0) wa(i0, k), puis T = Cᵀ wb, (lot, W0·B, B)
+        let g0 = self.profils[0]
+            .clone()
+            .transpose()
+            .reshape([1, n0, w0, 1])
+            .expand([lot, n0, w0, b]);
+        let c = (wa.reshape([lot, n0, 1, b]).expand([lot, n0, w0, b]) * g0).reshape([lot, n0, w0 * b]);
+        let t = produit(c.swap_dims(1, 2), wb); // (lot, W0·B, B)
+                                                // axe 1
+        let q = w0 * b * b;
+        let t = produit(self.profils[1].clone(), t.reshape([n1, n2 * q])); // (W1, n2·q)
+                                                                           // axe 2
+        let t = t.reshape([w1, n2, q]).swap_dims(0, 1).reshape([n2, w1 * q]);
+        let t = produit(self.profils[2].clone(), t); // (W2, W1·W0·B·B)
+        t.reshape([w2 * w1 * w0, b, b])
+    }
+
     /// IM locale (nats) de deux images réelles de même forme, forme (1).
     pub fn im(&self, a: Tensor<3>, b: Tensor<3>) -> Tensor<1> {
-        let nb = self.classes;
         let (wa, wb) = (self.histogramme(a, self.bornes[0]), self.histogramme(b, self.bornes[1]));
-        let entropie = |q: Tensor<2>| (q.clone() * q.clamp_min(PLANCHER_ENTROPIE).log()).sum().neg();
-        let mut total: Option<Tensor<1>> = None;
-        for (f, (m, part)) in self.fenetres.iter().zip(&self.poids) {
-            let boite = |w: &Tensor<4>| {
-                let n = f.poids.len();
-                w.clone()
-                    .slice([f.debut[0]..f.fin[0], f.debut[1]..f.fin[1], f.debut[2]..f.fin[2], 0..nb])
-                    .reshape([n, nb])
-            };
-            let n = f.poids.len();
-            let p = produit((boite(&wa) * m.clone().expand([n, nb])).transpose(), boite(&wb)).mul_scalar(1.0 / f.masse);
-            let im = entropie(p.clone().sum_dim(1)) + entropie(p.clone().sum_dim(0)) - entropie(p);
-            let terme = im.mul_scalar(*part);
-            total = Some(match total {
-                None => terme,
-                Some(t) => t + terme,
-            });
-        }
-        total.expect("au moins une fenêtre")
+        let k = self.parts.dims()[0];
+        let nb = self.classes;
+        let p = self.histogrammes_joints(wa, wb).select(0, self.gardees.clone())
+            * self.inverse_masse.clone().expand([k, nb, nb]);
+        // −Σ q log q par fenêtre, sur les deux derniers axes
+        let entropie = |q: Tensor<3>| {
+            let [k, i, j] = q.dims();
+            (q.clone() * q.clamp_min(PLANCHER_ENTROPIE).log())
+                .reshape([k, i * j])
+                .sum_dim(1)
+                .reshape([k])
+                .neg()
+        };
+        let im = entropie(p.clone().sum_dim(2)) + entropie(p.clone().sum_dim(1)) - entropie(p);
+        (im * self.parts.clone()).sum()
     }
 }
