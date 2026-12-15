@@ -2697,6 +2697,95 @@ L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'envi
 échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
 `medx ulf`.
 
+**Suite du verdict (2026-12-09 au 2026-12-15).** Comparaison avec le code de Robin (fmi `im/robustesse`, README) :
+- le code de l'IM est le même ;
+- les données diffèrent : Robin travaille sur Kea TSEv4 sub002 du 27/11, pas sur la séance Spinloop T0753 ;
+- la graine de `lancer.py` n'agissait pas (`fmi.core.nets._network` fixe `seed=0`). La mesure 1 ne voyait donc que le
+  non-déterminisme du GPU.
+
+Refaite avec des graines effectives sur quatre plans, la dispersion du B0 entre 5 graines vaut, de la LNCC à l'IM :
+
+| plan | LNCC (Hz) | IM (Hz) | rapport |
+|---|---|---|---|
+| sub000-yz | 33,4 | 6,9 | 0,21 |
+| sub000-xy | 20,8 | 6,6 | 0,32 |
+| subB-yz | 17,2 | 11,2 | 0,65 |
+| subB-xy | 21,3 | 8,3 | 0,39 |
+
+Le rapport médian vaut 0,35. Le plan laissé dehors tient (b) sur les six plans (rapport de 0,987 à 1,013). (c) reste
+non tenu, mais il est discutable sur ces données : les B0 T1+T1 et T2+T2 de la même séance diffèrent déjà de 1,04 pixel.
+
+## Information mutuelle dans medoxide : option `--cout im` (conception, 2026-12-15)
+
+**Décision de François (2026-12-15, 11:35 UTC) : porter l'IM malgré (c).** L'IM est portée en Rust dans les deux
+termes B0 (méthode B et terme `b0` de l'étage joint). La LNCC reste le défaut. (c) sera refait sur les données sub002
+de Robin quand elles arriveront. Branche `ulf/info-mutuelle`.
+
+### Ce qu'on porte
+
+La référence est l'IM locale de Robin, dans fmi `main` (f14429b, `fmi.methods.inr_joint_b0.utils`) :
+`soft_histogram_weights`, `weighted_mutual_information`, `intensity_range`, `gaussian_windows` et
+`local_mutual_information` ; `losses.make_pair_loss("mi", …)` et `pair_mi_loss`.
+
+**Préparation**, une fois par paire, dans `Donnees`, sur les données normalisées :
+- **bornes d'intensité** : centiles 1 et 99 de |F⁻¹k| dans le masque de support, pour reg et pour inv. Interpolation
+  linéaire, comme `torch.quantile` ;
+- **fenêtres gaussiennes** de σ = `--im-sigma-mm` (25 mm par défaut), en voxels σ/h par axe :
+  - centres espacés de 1,5 σ et centrés sur la boîte englobante du masque ;
+  - boîte coupée à ± 2 σ, aux bornes tronquées comme `int()` en Python ;
+  - poids = gaussienne × masque ;
+  - une fenêtre de masse < 2000 voxels est écartée.
+
+**Terme** : −IM(|Aᴴ(+b0)k_reg|, |Aᴴ(−b0)k_inv|).
+- Chaque image est ramenée à [0, 1] par ses bornes, puis écrêtée.
+- Histogramme doux à `--im-classes` classes (16 par défaut) : centres (k + ½)/n, poids exp(−½((x − c)·n)²)
+  normalisés par voxel.
+- Dans chaque fenêtre : p = (wa · m)ᵀ wb / Σm, et IM = H(a) + H(b) − H(a, b), avec q log max(q, 1e-12).
+- Moyenne des fenêtres pondérée par leur masse.
+
+Le calcul se fait en Burn, avec les opérations existantes (exp, écrêtage, produit matriciel, log, tranches) et sans
+dépendance nouvelle. Le gradient vient de l'autodiff, en amont de la coupure du graphe, comme pour la LNCC. Le terme
+`image` de la jointe reste en LNCC, comme chez Robin.
+
+**Interface** :
+- `medx ulf --cout lncc|im --im-sigma-mm 25 --im-classes 16`, réglages écrits dans la provenance ;
+- les mêmes options pour l'exemple `ulf_paire` ;
+- `OptionsChaine::cout`.
+
+La jointe tourne aussi en IM, comme dans l'étude E83. Pour une paire de contrastes différents, Robin s'arrête à
+l'étage 1 : c'est hors de cette étape.
+
+### Critères (écrits avant le code)
+
+1. **Parité de la fonction IM** contre le Python de Robin (fmi `main`, f14429b). Les entrées sont deux images réelles,
+   un masque et un espacement. Le cas synthétique est versionné (`scripts/cas_im.py`) ; un cas réel s'ajoute par
+   variable d'environnement. On vérifie :
+   - les bornes à ≤ 1e-12 (relatif) ;
+   - les fenêtres identiques en nombre et en boîtes, poids à ≤ 1e-12 ;
+   - la valeur et les gradients par rapport aux deux images à **≤ 1e-12 en `f64`** et **≤ 1e-5 en `f32`** (écart
+     relatif L2).
+2. **Parité du terme B0 en IM** à travers la coupure du graphe (méthode B `evaluer_b0` et terme `b0` de `evaluer`).
+   La référence est `pair_mi_loss(correct_pair(…))` de fmi, valeur et ∂/∂b0, sur le cas synthétique de P4 bis
+   (`pertes_synthetique`). Les seuils sont ceux du terme `b0` LNCC au critère 3 de P4 bis : 1e-10 et 1e-8 en `f64` ;
+   1e-5 et 1e-4 en `f32`, ou deux fois l'écart de PyTorch f32 au f64. Le modèle CPR limite l'accord en deçà.
+3. **Durée, mesurée avant le bout en bout**, sur un plan réel de la taille de sub000 :
+   - une évaluation du terme B0 et de son gradient, en IM et en LNCC, sur CPU (Mac), puis sur GPU ;
+   - les durées de l'étape 1 complète, rapportées.
+
+   Si l'étape 1 en IM dépasse deux fois celle en LNCC, on s'arrête et on demande à François.
+4. **Étape 1 de bout en bout, dans le bruit des vraies graines.** Calcul `ulf_paire`, `f32`, GPU, sur quatre plans
+   (sub000-yz, sub000-xy, subB-yz, subB-xy), 5 graines en LNCC et 5 en IM. La référence est fmi `im/robustesse`
+   (`FMI_GRAINE_INIT=1`, calculs `1210-063202` et `1210-063205`, 5 vraies graines par méthode).
+   - **Contrôle LNCC** : le B0 moyen des 5 chaînes de Rust est à moins du plus grand écart RMS (dans l'objet) entre
+     deux chaînes de fmi, du B0 moyen de fmi. Si ce contrôle échoue, on s'arrête : l'écart ne viendrait pas de l'IM.
+   - **IM** : même règle. En plus, la dispersion des 5 chaînes de Rust en IM est au plus égale à 1,5 fois celle de
+     fmi en IM, et son rapport à la dispersion de Rust en LNCC est ≤ 0,70 en médiane (le résultat de fmi se reproduit).
+5. **Tests sans données réelles** (dépôt public) : seuls les cas synthétiques sont versionnés.
+6. **Plateformes** : compilation et tests sur macOS arm64 et sur Linux x86_64 (RTX).
+
+Mutations à noter : une classe de moins dans l'histogramme ; σ des fenêtres en mm au lieu de voxels ; masse minimale
+omise ; bornes sans le masque.
+
 ## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
 
 Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait
