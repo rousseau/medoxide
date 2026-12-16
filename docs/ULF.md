@@ -2827,8 +2827,30 @@ L'étape 1 en IM prend 1,27 fois celle en LNCC, sous le seuil de 2 : tenu. Sur c
 celui en LNCC de −3,4 Hz en moyenne dans l'objet (28,7 Hz RMS). L'écart aux données est le même : fidélité 6,3e-4
 contre 6,2e-4. Exemple de mesure : `chrono_im`.
 
-**Critère 4 : à calculer** (GPU). `scripts/e83_im.sh` fait 40 étapes 1 (4 plans × 5 graines × 2 coûts, environ 2 h sur
-la RTX). `scripts/compare_im_e83.py` les juge contre les sorties de fmi `im/robustesse` sur Garage.
+**Critère 4 : tenu.** Calcul `1215-125721-medoxide-im-e83` : RTX, CUDA, `f32`, 40 étapes 1 (4 plans × 5 graines ×
+2 coûts), 160 s par étape 1 dans les deux coûts. Lancé sur la demande écrite de François le 2026-12-15. Jugé par
+`scripts/compare_im_e83.py` contre fmi `im/robustesse` (`1210-063202` et `1210-063205`). Dispersions dans le support de
+fmi :
+
+| plan | coût | dispersion Rust | dispersion fmi | ‖moy. Rust − moy. fmi‖ | seuil (max RMS entre graines fmi) |
+|---|---|---|---|---|---|
+| sub000-yz | LNCC | 24,1 Hz | 33,4 Hz | 35,8 Hz | 114,9 Hz |
+| sub000-yz | IM | 7,8 Hz | 6,9 Hz | 8,4 Hz | 18,3 Hz |
+| sub000-xy | LNCC | 15,5 Hz | 20,8 Hz | 23,4 Hz | 73,5 Hz |
+| sub000-xy | IM | 5,3 Hz | 6,6 Hz | 6,1 Hz | 21,1 Hz |
+| subB-yz | LNCC | 14,7 Hz | 17,2 Hz | 24,5 Hz | 75,7 Hz |
+| subB-yz | IM | 9,0 Hz | 11,2 Hz | 10,5 Hz | 54,7 Hz |
+| subB-xy | LNCC | 16,4 Hz | 21,3 Hz | 23,8 Hz | 71,4 Hz |
+| subB-xy | IM | 10,5 Hz | 8,3 Hz | 14,5 Hz | 23,3 Hz |
+
+Résultats :
+- le contrôle LNCC est tenu sur les quatre plans ;
+- en IM, le B0 moyen est dans le bruit de fmi sur les quatre plans ;
+- la dispersion de Rust reste au plus 1,27 fois celle de fmi (seuil 1,5), sur subB-xy ;
+- le rapport IM / LNCC de Rust vaut 0,32, 0,34, 0,61 et 0,64, médiane 0,48 (seuil 0,70). fmi donnait une médiane de 0,35.
+
+Le gain de robustesse de l'IM se reproduit en Rust. **Critères 1 à 4 tenus ; critère 6 : CI de la PR verte sur
+ubuntu et macos.**
 
 ## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
 
