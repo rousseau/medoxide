@@ -2697,6 +2697,161 @@ L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'envi
 échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
 `medx ulf`.
 
+**Suite du verdict (2026-12-09 au 2026-12-15).** Comparaison avec le code de Robin (fmi `im/robustesse`, README) :
+- le code de l'IM est le même ;
+- les données diffèrent : Robin travaille sur Kea TSEv4 sub002 du 27/11, pas sur la séance Spinloop T0753 ;
+- la graine de `lancer.py` n'agissait pas (`fmi.core.nets._network` fixe `seed=0`). La mesure 1 ne voyait donc que le
+  non-déterminisme du GPU.
+
+Refaite avec des graines effectives sur quatre plans, la dispersion du B0 entre 5 graines vaut, de la LNCC à l'IM :
+
+| plan | LNCC (Hz) | IM (Hz) | rapport |
+|---|---|---|---|
+| sub000-yz | 33,4 | 6,9 | 0,21 |
+| sub000-xy | 20,8 | 6,6 | 0,32 |
+| subB-yz | 17,2 | 11,2 | 0,65 |
+| subB-xy | 21,3 | 8,3 | 0,39 |
+
+Le rapport médian vaut 0,35. Le plan laissé dehors tient (b) sur les six plans (rapport de 0,987 à 1,013). (c) reste
+non tenu, mais il est discutable sur ces données : les B0 T1+T1 et T2+T2 de la même séance diffèrent déjà de 1,04 pixel.
+
+## Information mutuelle dans medoxide : option `--cout im` (conception, 2026-12-15)
+
+**Décision de François (2026-12-15, 11:35 UTC) : porter l'IM malgré (c).** L'IM est portée en Rust dans les deux
+termes B0 (méthode B et terme `b0` de l'étage joint). La LNCC reste le défaut. (c) sera refait sur les données sub002
+de Robin quand elles arriveront. Branche `ulf/info-mutuelle`.
+
+### Ce qu'on porte
+
+La référence est l'IM locale de Robin, dans fmi `main` (f14429b, `fmi.methods.inr_joint_b0.utils`) :
+`soft_histogram_weights`, `weighted_mutual_information`, `intensity_range`, `gaussian_windows` et
+`local_mutual_information` ; `losses.make_pair_loss("mi", …)` et `pair_mi_loss`.
+
+**Préparation**, une fois par paire, dans `Donnees`, sur les données normalisées :
+- **bornes d'intensité** : centiles 1 et 99 de |F⁻¹k| dans le masque de support, pour reg et pour inv. Interpolation
+  linéaire, comme `torch.quantile` ;
+- **fenêtres gaussiennes** de σ = `--im-sigma-mm` (25 mm par défaut), en voxels σ/h par axe :
+  - centres espacés de 1,5 σ et centrés sur la boîte englobante du masque ;
+  - boîte coupée à ± 2 σ, aux bornes tronquées comme `int()` en Python ;
+  - poids = gaussienne × masque ;
+  - une fenêtre de masse < 2000 voxels est écartée.
+
+**Terme** : −IM(|Aᴴ(+b0)k_reg|, |Aᴴ(−b0)k_inv|).
+- Chaque image est ramenée à [0, 1] par ses bornes, puis écrêtée.
+- Histogramme doux à `--im-classes` classes (16 par défaut) : centres (k + ½)/n, poids exp(−½((x − c)·n)²)
+  normalisés par voxel.
+- Dans chaque fenêtre : p = (wa · m)ᵀ wb / Σm, et IM = H(a) + H(b) − H(a, b), avec q log max(q, 1e-12).
+- Moyenne des fenêtres pondérée par leur masse.
+
+Le calcul se fait en Burn, avec les opérations existantes (exp, écrêtage, produit matriciel, log, tranches) et sans
+dépendance nouvelle. Le gradient vient de l'autodiff, en amont de la coupure du graphe, comme pour la LNCC. Le terme
+`image` de la jointe reste en LNCC, comme chez Robin.
+
+**Interface** :
+- `medx ulf --cout lncc|im --im-sigma-mm 25 --im-classes 16`, réglages écrits dans la provenance ;
+- les mêmes options pour l'exemple `ulf_paire` ;
+- `OptionsChaine::cout`.
+
+La jointe tourne aussi en IM, comme dans l'étude E83. Pour une paire de contrastes différents, Robin s'arrête à
+l'étage 1 : c'est hors de cette étape.
+
+### Critères (écrits avant le code)
+
+1. **Parité de la fonction IM** contre le Python de Robin (fmi `main`, f14429b). Les entrées sont deux images réelles,
+   un masque et un espacement. Le cas synthétique est versionné (`scripts/cas_im.py`) ; un cas réel s'ajoute par
+   variable d'environnement. On vérifie :
+   - les bornes à ≤ 1e-12 (relatif) ;
+   - les fenêtres identiques en nombre et en boîtes, poids à ≤ 1e-12 ;
+   - la valeur et les gradients par rapport aux deux images à **≤ 1e-12 en `f64`** et **≤ 1e-5 en `f32`** (écart
+     relatif L2).
+2. **Parité du terme B0 en IM** à travers la coupure du graphe (méthode B `evaluer_b0` et terme `b0` de `evaluer`).
+   La référence est `pair_mi_loss(correct_pair(…))` de fmi, valeur et ∂/∂b0, sur le cas synthétique de P4 bis
+   (`pertes_synthetique`). Les seuils sont ceux du terme `b0` LNCC au critère 3 de P4 bis : 1e-10 et 1e-8 en `f64` ;
+   1e-5 et 1e-4 en `f32`, ou deux fois l'écart de PyTorch f32 au f64. Le modèle CPR limite l'accord en deçà.
+3. **Durée, mesurée avant le bout en bout**, sur un plan réel de la taille de sub000 :
+   - une évaluation du terme B0 et de son gradient, en IM et en LNCC, sur CPU (Mac), puis sur GPU ;
+   - les durées de l'étape 1 complète, rapportées.
+
+   Si l'étape 1 en IM dépasse deux fois celle en LNCC, on s'arrête et on demande à François.
+4. **Étape 1 de bout en bout, dans le bruit des vraies graines.** Calcul `ulf_paire`, `f32`, GPU, sur quatre plans
+   (sub000-yz, sub000-xy, subB-yz, subB-xy), 5 graines en LNCC et 5 en IM. La référence est fmi `im/robustesse`
+   (`FMI_GRAINE_INIT=1`, calculs `1210-063202` et `1210-063205`, 5 vraies graines par méthode).
+   - **Contrôle LNCC** : le B0 moyen des 5 chaînes de Rust est à moins du plus grand écart RMS (dans l'objet) entre
+     deux chaînes de fmi, du B0 moyen de fmi. Si ce contrôle échoue, on s'arrête : l'écart ne viendrait pas de l'IM.
+   - **IM** : même règle. En plus, la dispersion des 5 chaînes de Rust en IM est au plus égale à 1,5 fois celle de
+     fmi en IM, et son rapport à la dispersion de Rust en LNCC est ≤ 0,70 en médiane (le résultat de fmi se reproduit).
+5. **Tests sans données réelles** (dépôt public) : seuls les cas synthétiques sont versionnés.
+6. **Plateformes** : compilation et tests sur macOS arm64 et sur Linux x86_64 (RTX).
+
+Mutations à noter : une classe de moins dans l'histogramme ; σ des fenêtres en mm au lieu de voxels ; masse minimale
+omise ; bornes sans le masque.
+
+### Résultats (2026-12-15)
+
+**Critère 1 : tenu.** Fonction IM contre le Python de Robin (`tests/im.rs`, cas `im_fonction.h5`, 40 × 36 × 24, deux
+réglages : σ 25 mm et 16 classes ; σ 12 mm et 8 classes). Résultats :
+- bornes, boîtes, masses et moments des fenêtres égaux à 5e-15 près ;
+- en `f64`, valeur et gradients à 9e-15 au plus ;
+- en `f32`, à 1,8e-6 au plus. PyTorch float32 est à 2,3e-6 de son float64.
+
+**Critère 2 : tenu.** Le terme B0 en IM passe par la coupure du graphe, en méthode B et dans la jointe :
+
+| cas | `f64` (valeur ; ∂/∂b0) | `f32` (valeur ; ∂/∂b0) | PyTorch f32 |
+|---|---|---|---|
+| synthétique de P4 bis (σ 25 mm et σ 8 mm) | ≤ 1e-14 ; ≤ 5e-15 | ≤ 7e-6 ; ≤ 1,4e-6 | 1,9e-6 ; 2,1e-5 |
+| sub000_xy de P1 (160 et 3495 fenêtres) | ≤ 5e-15 ; ≤ 6e-15 | ≤ 8e-7 ; ≤ 2,1e-6 | 7,4e-6 ; 6,8e-6 |
+| sub002_yz de P1 (128 et 2495 fenêtres) | ≤ 1,1e-14 ; ≤ 6e-15 | ≤ 2,3e-6 ; ≤ 1,6e-6 | 1,5e-5 ; 5,8e-6 |
+
+Le contrôle LNCC de `cas_im.py terme` redonne au bit près le `terme_b0` de `pertes_synthetique.h5` : le modèle CPR de
+fmi `main` est celui de P4 bis. Pour les plans réels, `MEDOXIDE_ULF_P1_IM` désigne le dossier `p1-im` de
+`ulf-fixtures`.
+
+Les mutations prévues font toutes échouer les deux cas synthétiques. En plus d'elles, ôter le masque du calcul sur le
+dispositif échoue aussi. Les mutations : une classe de moins ; σ en mm au lieu de voxels ; masse minimale omise ;
+bornes sans le masque.
+
+**Critère 3 : durée, mesurée sur le Mac (M-series, Metal, `f32`), sub000_xy (115 × 115 × 45).**
+- Première version, une boucle sur les 160 fenêtres : 5,2 s par évaluation du terme B0 avec son gradient, contre
+  0,17 s en LNCC, soit 30 fois plus.
+- Réécriture : les histogrammes joints de toutes les fenêtres sont calculés à la fois. Le poids d'une fenêtre est un
+  produit de trois gaussiennes 1D tronquées ; on le calcule par trois contractions, une par axe (produits
+  matriciels). Les fenêtres trop légères sont écartées ensuite. Le résultat est inchangé (critères 1 et 2 refaits).
+
+| | LNCC | IM |
+|---|---|---|
+| terme B0 + gradient, CPU (flex) | 1,07 s | 1,22 s |
+| terme B0 + gradient, Metal | 0,134 s | 0,226 s |
+| étape 1 complète, Metal (`ulf_paire`) | 432 s (B 131, jointe 301) | 548 s (B 204, jointe 343) |
+
+L'étape 1 en IM prend 1,27 fois celle en LNCC, sous le seuil de 2 : tenu. Sur ce plan, le B0 final en IM s'écarte de
+celui en LNCC de −3,4 Hz en moyenne dans l'objet (28,7 Hz RMS). L'écart aux données est le même : fidélité 6,3e-4
+contre 6,2e-4. Exemple de mesure : `chrono_im`.
+
+**Critère 4 : tenu.** Calcul `1215-125721-medoxide-im-e83` : RTX, CUDA, `f32`, 40 étapes 1 (4 plans × 5 graines ×
+2 coûts), 160 s par étape 1 dans les deux coûts. Lancé sur la demande écrite de François le 2026-12-15. Jugé par
+`scripts/compare_im_e83.py` contre fmi `im/robustesse` (`1210-063202` et `1210-063205`). Dispersions dans le support de
+fmi :
+
+| plan | coût | dispersion Rust | dispersion fmi | ‖moy. Rust − moy. fmi‖ | seuil (max RMS entre graines fmi) |
+|---|---|---|---|---|---|
+| sub000-yz | LNCC | 24,1 Hz | 33,4 Hz | 35,8 Hz | 114,9 Hz |
+| sub000-yz | IM | 7,8 Hz | 6,9 Hz | 8,4 Hz | 18,3 Hz |
+| sub000-xy | LNCC | 15,5 Hz | 20,8 Hz | 23,4 Hz | 73,5 Hz |
+| sub000-xy | IM | 5,3 Hz | 6,6 Hz | 6,1 Hz | 21,1 Hz |
+| subB-yz | LNCC | 14,7 Hz | 17,2 Hz | 24,5 Hz | 75,7 Hz |
+| subB-yz | IM | 9,0 Hz | 11,2 Hz | 10,5 Hz | 54,7 Hz |
+| subB-xy | LNCC | 16,4 Hz | 21,3 Hz | 23,8 Hz | 71,4 Hz |
+| subB-xy | IM | 10,5 Hz | 8,3 Hz | 14,5 Hz | 23,3 Hz |
+
+Résultats :
+- le contrôle LNCC est tenu sur les quatre plans ;
+- en IM, le B0 moyen est dans le bruit de fmi sur les quatre plans ;
+- la dispersion de Rust reste au plus 1,27 fois celle de fmi (seuil 1,5), sur subB-xy ;
+- le rapport IM / LNCC de Rust vaut 0,32, 0,34, 0,61 et 0,64, médiane 0,48 (seuil 0,70). fmi donnait une médiane de 0,35.
+
+Le gain de robustesse de l'IM se reproduit en Rust. **Critères 1 à 4 tenus ; critère 6 : CI de la PR verte sur
+ubuntu et macos.**
+
 ## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
 
 Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait

@@ -194,6 +194,7 @@ fn la_chaine_ecrit_les_sorties_declarees_et_la_provenance() {
         gnl: None,
         gnl_volume: None,
         orientation: None,
+        cout: Default::default(),
     };
     let lancement = Lancement {
         outil: "test".into(),

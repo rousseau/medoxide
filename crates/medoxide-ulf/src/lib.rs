@@ -1,6 +1,6 @@
 //! Reconstruction IRM ultra-bas champ (48 mT), étape 1 : modèle direct d'une acquisition avec champ B0, et son adjoint
 //! (la reconstruction par phase conjuguée, CPR). Portage de `fmi.reconstruction.operators.cpr` ; critères et résultats :
-//! docs/ULF.md (P4). Estimation jointe B0 + image (P4 bis) : INR à grille de hachage ([`inr`]), pertes et coupure du graphe ([`pertes`]), démarrage à chaud et boucle jointe ([`jointe`]). Entrées depuis une paire de fichiers ISMRMRD (P6) : [`entrees`].
+//! docs/ULF.md (P4). Estimation jointe B0 + image (P4 bis) : INR à grille de hachage ([`inr`]), pertes et coupure du graphe ([`pertes`]), information mutuelle locale des termes B0 avec `--cout im` ([`im`]), démarrage à chaud et boucle jointe ([`jointe`]). Entrées depuis une paire de fichiers ISMRMRD (P6) : [`entrees`].
 //! Étape 2, super-résolution multi-plans (G2 à G5) : rééchantillonnage R_p ([`reechantillonnage`]), modèle direct A_{p,a} ([`operateur_sr`]), flou et
 //! interpolation séparables ([`separable`]), pondération de l'attache ([`poids`]),
 //! sensibilités ([`sensibilites`]), initialisation ([`initialisation`]),
@@ -21,6 +21,7 @@ pub mod etape1;
 pub mod gnl;
 pub mod gnl_rp;
 pub mod hqs;
+pub mod im;
 pub mod initialisation;
 pub mod inr;
 pub mod jointe;

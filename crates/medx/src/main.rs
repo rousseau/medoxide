@@ -244,6 +244,16 @@ fn config_simulation(
     }
 }
 
+/// Coût des termes B0 de l'étape 1 de `medx ulf` (`--cout`).
+#[cfg(feature = "ulf")]
+#[derive(Clone, Copy, ValueEnum)]
+enum CoutArg {
+    /// Corrélation croisée normalisée locale (même contraste)
+    Lncc,
+    /// Information mutuelle locale (contrastes différents)
+    Im,
+}
+
 /// Où se font les calculs, tel qu'écrit sur la ligne de commande (`--device`).
 #[derive(Clone, Copy, ValueEnum)]
 enum DeviceArg {
@@ -696,6 +706,16 @@ enum Command {
         /// Avec --gnl : position x (mm) au-delà de laquelle la GNL est coupée (raccord en cosinus de 20 mm)
         #[arg(long)]
         gnl_xmax: Option<f64>,
+        /// Coût des termes B0 de l'étape 1 : LNCC locale, ou information mutuelle locale (contrastes différents ;
+        /// docs/ULF.md)
+        #[arg(long, value_enum, default_value_t = CoutArg::Lncc)]
+        cout: CoutArg,
+        /// Avec --cout im : σ des fenêtres gaussiennes de l'information mutuelle (mm)
+        #[arg(long, default_value_t = medoxide_ulf::im::SIGMA_IM_MM)]
+        im_sigma_mm: f64,
+        /// Avec --cout im : classes de l'histogramme par image
+        #[arg(long, default_value_t = medoxide_ulf::im::CLASSES_IM)]
+        im_classes: usize,
     },
     /// Reconstruction coupe-vers-volume en IRM fœtale (en développement)
     Svr {
@@ -1371,6 +1391,9 @@ fn main() -> ExitCode {
             gnl,
             gnl_lmin,
             gnl_xmax,
+            cout,
+            im_sigma_mm,
+            im_classes,
         } => {
             let mut options = medoxide_ulf::chaine::OptionsChaine {
                 graine: seed,
@@ -1382,6 +1405,14 @@ fn main() -> ExitCode {
                     l_min: gnl_lmin,
                     x_max: gnl_xmax.map(|x| (x, 20.0)),
                 }),
+                cout: match cout {
+                    CoutArg::Lncc => medoxide_ulf::im::Cout::Lncc,
+                    CoutArg::Im => medoxide_ulf::im::Cout::Im(medoxide_ulf::im::ReglagesIm {
+                        sigma_mm: im_sigma_mm,
+                        classes: im_classes,
+                        ..Default::default()
+                    }),
+                },
                 ..Default::default()
             };
             options.sr.hqs.n_iter = iterations;

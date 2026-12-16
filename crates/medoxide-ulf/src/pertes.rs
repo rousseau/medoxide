@@ -12,7 +12,7 @@
 //! Termes, non pondérés (u à l'échelle des données normalisées, k divisé par `echelle`) :
 //! - `fidelite` = moyenne((|F⁻¹k_reg| − |F⁻¹A(+b0)u|)²) + même terme pour inv avec −b0 ;
 //! - `image` = −[LNCC(|u|, |Aᴴ(+b0)k_reg|) + LNCC(|u|, |Aᴴ(−b0)k_inv|)], images corrigées détachées ;
-//! - `b0` = −LNCC(|Aᴴ(+b0)k_reg|, |Aᴴ(−b0)k_inv|) ;
+//! - `b0` = −LNCC(|Aᴴ(+b0)k_reg|, |Aᴴ(−b0)k_inv|), ou −IM locale avec [`Cout::Im`] ([`crate::im`]) ;
 //! - `lissage` = Σ_axes moyenne((∂²b0 / h²)²) (différences finies d'ordre 2) ;
 //! - `support` = moyenne(|u|²) hors du masque de support.
 
@@ -22,6 +22,7 @@ use ndarray::{Array3, Zip};
 use rustfft::num_complex::{Complex, Complex64};
 
 use crate::cpr::{ModeleCpr, Reel};
+use crate::im::{Cout, ImLocale};
 use crate::inr::{diffuser, moyenne};
 use crate::operateur::{Complexe, OperateurCpr};
 use crate::produit::produit;
@@ -153,6 +154,10 @@ pub struct Donnees<T: Reel> {
     pub k_inv: Array3<Complex<T>>,
     pub espacement_mm: [f64; 3],
     pub masque: Array3<bool>,
+    /// Coût des termes B0 (LNCC par défaut).
+    pub cout: Cout,
+    /// IM locale préparée, avec [`Cout::Im`].
+    pub im: Option<ImLocale>,
     device: Device,
     dtype: DType,
     k_reg_d: Complexe<3>,
@@ -165,12 +170,26 @@ pub struct Donnees<T: Reel> {
 }
 
 impl<T: Reel> Donnees<T> {
-    /// Prépare la paire (k-space bruts en complex128, temps des échantillons de lecture, espacement en mm).
+    /// Prépare la paire (k-space bruts en complex128, temps des échantillons de lecture, espacement en mm), termes B0 en
+    /// LNCC.
     pub fn nouveau(
         k_reg: &Array3<Complex64>,
         k_inv: &Array3<Complex64>,
         temps: &[f64],
         espacement_mm: [f64; 3],
+        device: &Device,
+    ) -> Self {
+        Self::nouveau_cout(k_reg, k_inv, temps, espacement_mm, Cout::Lncc, device)
+    }
+
+    /// Comme [`Donnees::nouveau`], avec le coût des termes B0. Avec l'IM, bornes et fenêtres sont préparées ici, sur
+    /// |F⁻¹k| des k-space normalisés (en `f64`) et le masque de support.
+    pub fn nouveau_cout(
+        k_reg: &Array3<Complex64>,
+        k_inv: &Array3<Complex64>,
+        temps: &[f64],
+        espacement_mm: [f64; 3],
+        cout: Cout,
         device: &Device,
     ) -> Self {
         let dims: [usize; 3] = k_reg.dim().into();
@@ -184,6 +203,18 @@ impl<T: Reel> Donnees<T> {
         let max = |a: &Array3<f64>| a.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let echelle = max(&img_reg).max(max(&img_inv));
         let masque = masque_support(&img_reg, &img_inv);
+        let im = match cout {
+            Cout::Lncc => None,
+            Cout::Im(reglages) => Some(ImLocale::nouveau(
+                &img_reg.mapv(|v| v / echelle),
+                &img_inv.mapv(|v| v / echelle),
+                &masque,
+                espacement_mm,
+                reglages,
+                device,
+                dtype,
+            )),
+        };
         let temps_t: Vec<T> = temps.iter().map(|&t| T::from_f64(t).unwrap()).collect();
         let modele = ModeleCpr::<T>::new(dims, &temps_t);
         let norm = |k: &Array3<Complex64>| {
@@ -226,6 +257,8 @@ impl<T: Reel> Donnees<T> {
             k_inv_d,
             espacement_mm,
             masque,
+            cout,
+            im,
             device: device.clone(),
             dtype,
             obs_reg,
@@ -255,6 +288,14 @@ impl<T: Reel> Donnees<T> {
         let n = x.dims()[0];
         let centre = x.clone() - diffuser(moyenne(x), n);
         moyenne(centre.powi_scalar(2)) * (n as f64 / (n - 1) as f64)
+    }
+
+    /// Similarité des termes B0 entre les deux images corrigées : LNCC ou IM locale selon [`Donnees::cout`], forme (1).
+    pub fn similarite_b0(&self, a: Tensor<3>, b: Tensor<3>) -> Tensor<1> {
+        match &self.im {
+            None => self.lncc(a, b),
+            Some(im) => im.im(a, b),
+        }
     }
 
     /// NCC locale moyenne (`local_normalized_cross_correlation`, eps = 1e-6), forme (1).
@@ -325,7 +366,7 @@ pub fn evaluer<T: Reel>(d: &Donnees<T>, u_re: &Tensor<3>, u_im: &Tensor<3>, b0: 
     let (abs_c_reg, abs_c_inv) = (abs(&feuilles[2]), abs(&feuilles[3]));
     let abs_u = module(u_re.clone(), u_im.clone());
     let image = (d.lncc(abs_u.clone(), abs_c_reg.clone().detach()) + d.lncc(abs_u, abs_c_inv.clone().detach())).neg();
-    let terme_b0 = d.lncc(abs_c_reg, abs_c_inv).neg();
+    let terme_b0 = d.similarite_b0(abs_c_reg, abs_c_inv).neg();
     let lissage = lissage(d, b0);
     let u2 = u_re.clone() * u_re.clone() + u_im.clone() * u_im.clone();
     let n: usize = d.dims.iter().product();
@@ -382,7 +423,7 @@ pub struct CoupureB0 {
 }
 
 /// Méthode B (`compare_methods.estimate_inr`, docs/ULF.md, P5) : termes non pondérés `b0` = −LNCC(|Aᴴ(+b0)k_reg|,
-/// |Aᴴ(−b0)k_inv|) et `lissage`, et la coupure du graphe. Les k-space sont ceux de `donnees`, normalisés : la LNCC ne
+/// |Aᴴ(−b0)k_inv|) (ou −IM, selon [`Donnees::cout`]) et `lissage`, et la coupure du graphe. Les k-space sont ceux de `donnees`, normalisés : la LNCC ne
 /// dépend pas de l'échelle (plancher compris), alors que fmi passe les k-space bruts.
 pub fn evaluer_b0<T: Reel>(d: &Donnees<T>, b0: &Tensor<3>) -> (Tensor<1>, Tensor<1>, CoupureB0) {
     let op = &d.operateur;
@@ -397,7 +438,7 @@ pub fn evaluer_b0<T: Reel>(d: &Donnees<T>, b0: &Tensor<3>) -> (Tensor<1>, Tensor
     };
     let feuilles = [feuille(&c_reg), feuille(&c_inv)];
     let abs = |f: &(Tensor<3>, Tensor<3>)| module(f.0.clone(), f.1.clone());
-    let terme_b0 = d.lncc(abs(&feuilles[0]), abs(&feuilles[1])).neg();
+    let terme_b0 = d.similarite_b0(abs(&feuilles[0]), abs(&feuilles[1])).neg();
     (
         terme_b0,
         lissage(d, b0),
