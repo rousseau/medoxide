@@ -9,6 +9,7 @@
 //! Reconstruction jointe T1w + T2w (J) : information mutuelle et recalage entre contrastes ([`contrastes`]),
 //! champ commun aux contrastes ([`jointe_contrastes`]), chaîne jointe depuis les sorties de deux chaînes ([`chaine_jointe`]).
 //! Chaîne complète d'un sujet, des fichiers ISMRMRD aux sorties écrites (S1.1, `medx ulf`) : [`chaine`].
+//! Super-résolution de plusieurs séances d'un sujet (MS) : [`seances`].
 
 pub mod bruit;
 pub mod chaine;
@@ -36,6 +37,7 @@ pub mod produit;
 pub mod recalage;
 pub mod reechantillonnage;
 pub mod robuste;
+pub mod seances;
 pub mod sensibilites;
 pub mod separable;
 pub mod sr;
