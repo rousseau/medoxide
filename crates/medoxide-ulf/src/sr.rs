@@ -112,10 +112,16 @@ fn erreur<T>(m: impl Into<String>) -> Result<T, ErreurSr> {
     Err(ErreurSr(m.into()))
 }
 
+/// Plan d'un nom d'acquisition : la partie après la dernière barre (`1216/yz` → `yz`, `yz` → `yz`). Une SR de
+/// plusieurs séances (docs/ULF.md, MS) nomme ses plans `<séance>/<plan>`.
+pub fn plan_du_nom(nom: &str) -> &str {
+    nom.rsplit('/').next().unwrap_or(nom)
+}
+
 /// Un plan : entrées de P6, sortie de l'étape 1, recalage.
 #[derive(Clone, Debug)]
 pub struct PlanEntree {
-    /// Un des [`PLANS`].
+    /// Un des [`PLANS`], précédé de `<séance>/` dans une SR de plusieurs séances ([`plan_du_nom`]).
     pub nom: String,
     pub entrees: Entrees,
     /// B0 (Hz), grille BR.
@@ -123,6 +129,13 @@ pub struct PlanEntree {
     /// Image de l'étape 1 (complexe, à l'échelle des données), grille BR.
     pub u: Array3<Complex64>,
     pub recalage: Recalage,
+}
+
+impl PlanEntree {
+    /// Le plan ([`PLANS`]) de cette acquisition, sans la séance.
+    pub fn plan(&self) -> &str {
+        plan_du_nom(&self.nom)
+    }
 }
 
 /// Réglages de la chaîne ; `Default` : ceux de P1.
@@ -241,13 +254,16 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         }
     }
     for p in &tries {
-        if !PLANS.contains(&p.nom.as_str()) {
+        if !PLANS.contains(&p.plan()) {
             return erreur(format!("plan inconnu : {} (attendus : {})", p.nom, PLANS.join(", ")));
         }
     }
-    tries.sort_by_key(|p| PLANS.iter().position(|n| *n == p.nom).unwrap());
-    if tries.windows(2).any(|w| w[0].nom == w[1].nom) || tries.is_empty() {
-        return erreur("chaque plan au plus une fois, au moins un plan");
+    // tri stable : par plan, et dans un même plan dans l'ordre reçu (séance de référence d'abord)
+    tries.sort_by_key(|p| PLANS.iter().position(|n| *n == p.plan()).unwrap());
+    let mut vus: Vec<&str> = tries.iter().map(|p| p.nom.as_str()).collect();
+    vus.sort_unstable();
+    if vus.windows(2).any(|w| w[0] == w[1]) || tries.is_empty() {
+        return erreur("chaque acquisition (séance et plan) au plus une fois, au moins un plan");
     }
     for p in &tries {
         if p.b0_hz.dim() != p.entrees.k_reg.dim() || p.u.dim() != p.entrees.k_reg.dim() {
@@ -256,7 +272,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     }
     // chaque plan garde sa matrice et son champ de vue ; la référence couvre le plus grand champ le long de chaque axe
     let fines: Vec<[usize; 3]> = tries.iter().map(|p| dims_fines(&p.entrees)).collect();
-    let noms: Vec<&str> = tries.iter().map(|p| p.nom.as_str()).collect();
+    let noms: Vec<&str> = tries.iter().map(|p| p.plan()).collect();
     let (dims_ref, n_fov) = grille_reference(&noms, &fines, reglages.extension);
 
     let bruits: Vec<ModeleBruit> = tries
@@ -264,14 +280,14 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         .map(|p| ModeleBruit::depuis_entrees(&p.entrees).map_err(|e| ErreurSr(format!("plan {} : {e}", p.nom))))
         .collect::<Result<_, _>>()?;
     let sigmas: Vec<f64> = bruits.iter().map(|b| b.sigma).collect();
-    let sigma_ref = if tries[0].nom == "yz" {
+    let sigma_ref = if tries[0].plan() == "yz" {
         sigmas[0]
     } else {
         sigmas.iter().copied().fold(f64::INFINITY, f64::min)
     };
     let b0 = &bruits[0];
     let rapport_hr = rapport_sigma_hr(&b0.profil, &b0.fenetre, fines[0][0]);
-    // deux acquisitions par plan
+    // deux acquisitions par plan (et par séance)
     let sigma_hr = sigma_ref / 2f64.sqrt() * rapport_hr / (tries.len() as f64).sqrt();
     let acq0 = b0.acq();
     let sigma_y = sigma_ref / (acq0.iter().map(|v| v * v).sum::<f64>() / acq0.len() as f64).sqrt();
@@ -282,7 +298,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     for (((p, sigma), bruit), &dims_hr) in tries.iter().zip(&sigmas).zip(&bruits).zip(&fines) {
         let e = &p.entrees;
         let (dims_br, pas_br): ([usize; 3], [f64; 3]) = (e.k_reg.dim().into(), e.espacement_mm);
-        let replis = replis_du_plan(&p.nom, dims_hr, dims_ref);
+        let replis = replis_du_plan(p.plan(), dims_hr, dims_ref);
         let k64 = [
             complexe_vers(&e.k_reg, &cpu, DType::F64),
             complexe_vers(&e.k_inv, &cpu, DType::F64),
@@ -322,7 +338,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 }
                 let dims_nat = crate::reechantillonnage::dims_etendues(dims_hr, &replis);
                 Some(
-                    crate::gnl_rp::GnlNative::pour_grille(&g.modele, &p.nom, dims_nat, [1.0; 3], g.x_max)
+                    crate::gnl_rp::GnlNative::pour_grille(&g.modele, p.plan(), dims_nat, [1.0; 3], g.x_max)
                         .map_err(ErreurSr)?,
                 )
             }

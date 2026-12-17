@@ -3198,3 +3198,82 @@ elle-même (+8,5 % en x) désigne la pleine échelle de x de son état, à véri
 Conséquence pour K2 : la correction à la source se fait dans Spinloop (conversion de la TSEv4, contrôle du Δk de chaque
 séquence contre son champ de vue, pleine échelle de x). Dans medoxide, il ne reste qu'à corriger les données déjà
 acquises : un facteur par axe et par plan, déduit des séquences jouées, plutôt qu'estimé sur l'image.
+
+## MS : super-résolution multi-séances, conception (2026-12-17, à valider)
+
+Demande de François (17 déc.) : combiner les trois séances longues du même sujet (sub-004, 8, 10 et 16 déc.) dans une
+seule super-résolution, pour gagner en rapport signal sur bruit. Un essai sans code a précédé : la moyenne des trois
+volumes SR (8 et 10 déc. recalés par affine sur le 16) est plus lisse mais pas plus nette, et en T2w elle perd en
+netteté. Moyenner des volumes déjà débruités par l'a priori n'apporte presque rien ; il faut combiner les **données**.
+
+### Données
+
+Pour un contraste, une paire (reg, inv) par plan et par séance : 3 séances × 3 plans × 2 = 18 acquisitions. Chaque
+séance a déjà sa chaîne J0 (`ulf_tour.sh`) : fichiers ISMRMRD, étape 1 (`etape1/<plan>.h5`), recalage intra-séance
+(`recalage.h5`, avec déformation de lecture) et volume `sr_a1.nii.gz` sur la grille de référence (avant GNL).
+
+Ce qui change d'une séance à l'autre :
+- la **pose de la tête** (le sujet est réinstallé) ;
+- l'**échelle par axe** : les 8 et 10 déc., les pleines échelles des gradients de l'état calibré étaient fausses
+  (K2a, K3) ; les volumes sont étirés de 5 à 9 % en x et y. Un essai par affine (12 paramètres, IM, SimpleITK) des SR
+  du 8 et du 10 sur celle du 16 trouve, en T1w, 1,08 / 1,06 / 1,00 et 1,09 / 1,05 / 1,00 (y / z / x de la machine
+  dans l'ordre de la grille) ;
+- le **champ B0** (shim, dérive) : déjà propre à chaque paire, estimé par l'étape 1 ;
+- le **gain** de chaque acquisition : déjà estimé par plan dans PnP-HQS ;
+- en T2w, un **contraste** un peu différent (TSEv4 des 8 et 10 déc. sans la calibration B1 du jour).
+
+### Modèle
+
+Le volume u vit dans la grille de référence de la séance de référence s₀ (celle donnée en premier, ici le 16 déc.).
+Pour l'acquisition (s, p), le recalage devient la composition de la pose de séance et du recalage intra-séance :
+
+x_ref = A_s (M_{s,p} (g + d_{s,p}(g) e₀) + t_{s,p}) + b_s,
+
+soit M' = A_s M_{s,p} et t' = A_s t_{s,p} + b_s, la déformation de lecture restant dans le repère natif. (A_s, b_s) est
+une affine (12 paramètres) qui porte la pose et l'échelle de la séance ; A_{s₀} = I. Le reste de l'assemblage ne change
+pas : sensibilités, K_p, poids w_p = σ_ref / σ_{s,p} (une séance plus bruitée pèse moins), gains par acquisition.
+σ_HR suit le nombre total de paires (√9 au lieu de √3), puisque `assembler` divise déjà par √(nombre de paires).
+
+**Pose de séance.** Estimée hors de la SR, par affine IM (SimpleITK, trois niveaux) du `sr_a1.nii.gz` de la séance
+sur celui de s₀, sur la grille d'indices (pas de 1 mm, origine au centre, sans tenir compte des en-têtes, qui
+diffèrent entre versions). `scripts/pose_seance.py` écrit (A_s, b_s) dans le repère de la grille (axes y, z, x). Pas
+d'affinage dans la SR dans cette première version.
+
+**GNL.** Dans J0, la GNL n'est pas dans R_p : elle corrige le volume après la SR. Les volumes avant GNL sont donc dans
+le repère déformé de la machine, et la tête n'est pas au même endroit d'une séance à l'autre : l'affine de séance ne
+représente la différence de GNL qu'à l'ordre 1. On le garde pour cette version (erreur attendue ≤ 1 mm, à mesurer par
+le critère 4) ; la GNL est appliquée au volume final avec la géométrie de s₀. Une version suivante mettrait la GNL dans
+R_p (variante A de G0), ce qui demande des recalages intra-séance sans déformation de lecture.
+
+### Ce qui change dans medoxide-ulf
+
+- `sr` : un plan est nommé `<séance>/<plan>` (`1216/yz`) ; [`PLANS`] reste la liste des plans, lue sur la partie après
+  la dernière barre. `assembler` trie par plan en gardant l'ordre des séances, refuse un nom en double (et non plus un
+  plan en double), prend la géométrie (replis, grille de référence, GNL native) sur le plan. Sans préfixe, rien ne
+  change.
+- `seances` (nouveau) : `Seance` (nom, dossier ISMRMRD, recalage, étape 1, pose), composition de la pose et du
+  recalage, construction des plans de toutes les séances, et `executer` (SR, volumes, GNL du volume, `sr.tsv`,
+  `provenance.json`, `poses.tsv`) ; les fonctions d'écriture de `chaine` sont partagées.
+- exemple `ulf_sr_seances` ; script `scripts/pose_seance.py` ; script `scripts/ulf_seances.sh` (poses puis SR).
+
+### Critères (écrits avant le code, à valider)
+
+1. **Rien ne change à une séance** : `ulf_sr_seances` avec la seule séance s₀ donne le volume de `ulf_sr` avec le même
+   recalage et la même étape 1, au même code, à 1e-5 près (relatif, max).
+2. **Composition** : test unitaire, pose connue (rotation, échelle, translation) : le point natif tombe au même endroit
+   de la référence par la composition que par les deux transformations l'une après l'autre (1e-9 mm).
+3. **Synthétique** : deux séances simulées depuis un même volume, la seconde déplacée par une pose connue, bruit
+   indépendant : la SR à deux séances (pose vraie) a une erreur RMS contre le volume vrai plus petite que celle d'une
+   séance seule, et le bruit dans un fond homogène baisse d'au moins 25 % (√2 attendu sans a priori).
+4. **Cerveau sub-004, réel**, contre le témoin = SR du 16 déc. seul au même code (critère 1) :
+   - écart aux données de chaque acquisition du 16 déc. ≤ 1,03 × témoin, et pour chaque acquisition des 8 et 10 déc.
+     ≤ 1,10 × l'écart de sa propre SR J0 (pose et échelle bien rendues) ;
+   - netteté : P95 de la largeur des bords cerveau / LCR (outils de fmi) pas pire que le témoin de plus de 0,2 mm ;
+   - bruit : écart type dans la substance blanche (masque SuperSynth érodé, champ lent retiré) en baisse d'au moins 20 %
+     en T1w ;
+   - contraste SG/SB (CNR, masques SuperSynth) au moins égal au témoin.
+5. **Durée et mémoire** : 18 acquisitions tiennent sur la PGX (mémoire unifiée) ; durée notée. La RTX (11 Go) n'est
+   pas visée.
+
+La SR multi-séances est retenue pour un contraste si 1 à 4 tiennent. Sinon on garde la SR d'une séance, et cette section
+dit pourquoi.
