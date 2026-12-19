@@ -4,7 +4,7 @@
 # Lancé par `spinloop_recon.tour run` (Spinloop) à travers `lance` :
 #
 #   lance rtx oxide/medoxide -b <branche> --vers garage:<bucket>/<nom>/calculs --nom <nom> -- \
-#       '[ULF_TOUR_CHAMP_Y=joint|polynomial] [ULF_TOUR_POLYNOME=yz,yx] [ULF_TOUR_GNL="--gnl-sha256 … --gnl-signes …"]
+#       '[ULF_TOUR_COUT=lncc|im] [ULF_TOUR_CHAMP_Y=joint|polynomial] [ULF_TOUR_POLYNOME=yz,yx] [ULF_TOUR_GNL="--gnl-sha256 … --gnl-signes …"]
 #        [ULF_TOUR_SANS_A_PRIORI=1] bash scripts/ulf_tour.sh garage:<bucket>/<nom>/tour [cuda|wgpu]'
 #
 # Le dossier Garage du tour contient `ismrmrd/` (six fichiers au format fmi écrits par `spinloop_recon.tour export` ;
@@ -15,6 +15,8 @@
 #
 # ULF_TOUR_ORIENTATION (défaut PLI ; « aucune » : affine identité) : sens du sujet le long des axes de la grille, pour l'affine RAS+ des volumes (`ulf_sr
 # --orientation`) ; sans elle, affine identité.
+# ULF_TOUR_COUT=lncc (défaut) | im : coût des termes B0 de l'étape 1 (`ulf_paire --cout`, docs/ULF.md, « Information
+# mutuelle dans medoxide ») ; avec im, σ 25 mm et 16 classes.
 # ULF_TOUR_CHAMP_Y=joint (défaut) : l'étape 1 de medoxide pour tous les plans (`ulf_paire --champ-joint 32`, le réglage
 # de la SR de P1). polynomial : les plans de ULF_TOUR_POLYNOME prennent `etape1_polynome/<plan>.h5`.
 # L'a priori : poids affinés de la référence P1 (privés, jamais publiés), convertis par `drunet_poids.py` avec le Python
@@ -24,6 +26,8 @@ SOURCE=${1:?dossier Garage du tour}
 DISPOSITIF=${2:-cuda}
 SORTIE=${SORTIE:?SORTIE non défini (lancer par lance)}
 CHAMP_Y=${ULF_TOUR_CHAMP_Y:-joint}
+COUT=${ULF_TOUR_COUT:-lncc}
+case $COUT in lncc|im) ;; *) echo "ULF_TOUR_COUT : lncc ou im" >&2; exit 2 ;; esac
 S=$PWD
 ENTREES=$(mktemp -d "${TMPDIR:-/tmp}/ulf-tour-XXXXXX")
 trap 'rm -rf "$ENTREES"; rm -f "${MEDOXIDE_ULF_A_PRIORI:-/nonexistent}"' EXIT
@@ -62,9 +66,9 @@ for reg in "$ENTREES"/ismrmrd/*.reg.h5; do
         echo "== $o ($plan) : champ polynomial de Spinloop"
         continue
     fi
-    echo "== $o ($plan) : ulf_paire"
+    echo "== $o ($plan) : ulf_paire, coût $COUT"
     "$X/ulf_paire" "$reg" "$ENTREES/ismrmrd/$o.inv.h5" "$E/$plan.h5" --dispositif "$DISPOSITIF" --graine 0 \
-        --champ-joint 32 > "$SORTIE/etape1_$plan.log" 2>&1 || { echo "ÉCHEC ulf_paire $o"; exit 1; }
+        --champ-joint 32 --cout "$COUT" > "$SORTIE/etape1_$plan.log" 2>&1 || { echo "ÉCHEC ulf_paire $o"; exit 1; }
     tail -1 "$SORTIE/etape1_$plan.log"
 done
 
