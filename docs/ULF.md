@@ -3199,7 +3199,7 @@ Conséquence pour K2 : la correction à la source se fait dans Spinloop (convers
 séquence contre son champ de vue, pleine échelle de x). Dans medoxide, il ne reste qu'à corriger les données déjà
 acquises : un facteur par axe et par plan, déduit des séquences jouées, plutôt qu'estimé sur l'image.
 
-## MS : super-résolution multi-séances, conception (2026-12-17, à valider)
+## MS : super-résolution multi-séances, conception (2026-12-17, validée le 2026-12-17) ; non retenue (2026-12-20)
 
 Demande de François (17 déc.) : combiner les trois séances longues du même sujet (sub-004, 8, 10 et 16 déc.) dans une
 seule super-résolution, pour gagner en rapport signal sur bruit. Un essai sans code a précédé : la moyenne des trois
@@ -3277,3 +3277,35 @@ R_p (variante A de G0), ce qui demande des recalages intra-séance sans déforma
 
 La SR multi-séances est retenue pour un contraste si 1 à 4 tiennent. Sinon on garde la SR d'une séance, et cette section
 dit pourquoi.
+
+### MS : résultats sur sub-004 (2026-12-19/20), non retenue
+
+Trois séances (8, 10 et 16 déc.), référence le 16, sur la PGX (`scripts/ulf_seances.sh`, 105f532). Le témoin (16 déc.
+seul, même code) redonne la SR J0 à 1e-4 près (critère 1 tenu). Mesures sur `sr_a1_gnl` dans les masques SuperSynth de
+la SR du 16 (SB 2+41, SG 3+42, érodés d'un voxel, champ lent retiré) :
+
+| | T1w témoin | T1w 3 séances | T2w témoin | T2w 3 séances |
+|---|---|---|---|---|
+| écart type relatif dans la SB | 3,86 % | 4,17 % | 16,3 % | 15,3 % |
+| contraste SG/SB | +0,58 % | +0,53 % | +38,3 % | +35,6 % |
+| CNR SG/SB | 0,203 | 0,207 | 2,89 | 2,81 |
+| gradient p99 / SB | 0,306 | 0,298 | 1,206 | 1,090 |
+| écart aux données des acquisitions du 16 | 1 | × 1,05–1,06 | 1 | × 1,02–1,03 |
+| durée PGX (GPU partagé) | 5 h 23 | 12 h 43 | 7 h 33 | 15 h 43 |
+
+Poses de séance (affine IM des `sr_a1`) : déterminant 0,85 et 0,91 en T1w (l'erreur d'échelle des 8 et 10 déc.),
+0,98 et 1,07 en T2w, translations jusqu'à 9,6 mm. La séance du 8 déc. colle nettement moins bien à ses données en T2w
+(1,54 et 1,40 contre 1,11–1,21).
+
+**Verdict** : critère 4 non tenu pour les deux contrastes. La SR à trois séances est plus lisse (gradients −3 % en
+T1w, −10 % en T2w), le contraste baisse, et le bruit ne baisse qu'en T2w (−6 %, loin des 40 % attendus). Causes
+probables, non départagées :
+- les poses : une affine par séance, estimée sur des volumes avant GNL, avec la tête à ± 10 mm d'une séance à l'autre,
+  ne remet pas les plans en correspondance au voxel près ;
+- σ_HR suit le nombre de paires (14,2 → 8,2) : l'a priori débruite moins, et ce que les séances ont d'incohérent
+  reste comme du grain fin ;
+- en T2w, le contraste des 8 et 10 déc. diffère (TSEv4 sans la calibration B1 du jour).
+
+On garde la SR d'une séance. Une suite éventuelle demanderait d'affiner les poses par plan et par séance dans la SR et de
+mettre la GNL dans R_p ; elle n'est pas engagée. Le code (`seances`, `ulf_sr_seances`) reste, sans effet sur la chaîne
+d'une séance.
