@@ -14,9 +14,9 @@ Pour chaque sujet et chaque ligne (jeu de poses) dont les poses existent, recons
 Q3 (Dice BOUNTI entre replis et entre graines) et Q4 (trous dans le cerveau segmenté) demandent les calculs de la campagne
 (`f52_campagne.py`) et la segmentation : ils ne sont pas mesurés ici.
 
-Lignes : `entete` (poses d'en-tête, plancher), `svrtk`, `niftymic`, `nesvor`, et `s2s`, `s2v` si leurs poses sont données.
+Lignes : `entete` (poses d'en-tête, plancher), `svrtk`, `niftymic`, `nesvor`, `gsvr`, et `s2s`, `s2v` si leurs poses sont données.
 Sources (relatives au dossier du sujet dans `--resultats`) : `svrtk` = dossier `svrtk_debug` (lecteur SVRTK), `niftymic` =
-`poses_niftymic.tsv` (fichiers bruts non gardés : lecteur TSV), `nesvor` = dossier `nesvor/coupes`, `s2s=` et `s2v=` : fichiers
+`poses_niftymic.tsv` (fichiers bruts non gardés : lecteur TSV), `nesvor` = dossier `nesvor/coupes`, `gsvr` = `f52/gsvr_passe1/poses_gsvr.tsv` (`run_gsvr.py`, lecteur TSV), `s2s=` et `s2v=` : fichiers
 TSV passés par `--medoxide s2s=poses_….tsv s2v=…`. Aucun identifiant de sujet dans le code : sujets passés en arguments ;
 tableau agrégé `<sortie>/matrice.tsv`.
 
@@ -75,6 +75,8 @@ def lignes_du_sujet(dossier, medoxide):
         lignes["niftymic"] = ("tsv", f"{dossier}/poses_niftymic.tsv")
     if os.path.exists(f"{dossier}/nesvor/coupes/0.nii.gz"):
         lignes["nesvor"] = ("nesvor", f"{dossier}/nesvor/coupes")
+    if os.path.exists(f"{dossier}/f52/gsvr_passe1/poses_gsvr.tsv"):
+        lignes["gsvr"] = ("tsv", f"{dossier}/f52/gsvr_passe1/poses_gsvr.tsv")
     for nom, fichier in medoxide.items():
         if os.path.exists(f"{dossier}/{fichier}"):
             lignes[nom] = ("tsv", f"{dossier}/{fichier}")
@@ -151,7 +153,7 @@ def main():
     parser.add_argument("--sans-q2", action="store_true")
     args = parser.parse_args()
     medoxide = dict(a.split("=", 1) for a in args.medoxide)
-    propres = {"svrtk": "svrtk.nii.gz", "nesvor": "nesvor/nesvor.nii.gz"}
+    propres = {"svrtk": "svrtk.nii.gz", "nesvor": "nesvor/nesvor.nii.gz", "gsvr": "f52/gsvr_passe1/gsvr.nii.gz"}
     rangs = []
     for sujet in args.sujets:
         stacks, masques = stacks_du_sujet(args.racine, sujet)

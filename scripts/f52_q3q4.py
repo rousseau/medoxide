@@ -16,8 +16,8 @@ Trois étapes, chacune sur la machine qui a ce qu'il faut :
   au-delà de l'étendue entre graines de s2s, ici l'étendue de Q3 entre ses 3 graines, et même signe sur au moins 4 sujets sur 6) ;
   M1 (Dice entre graines de s2s au même repli) est rapporté à part.
 
-Cases : s2s_g1..3, s2v (medoxide aux défauts ; s2v identique au bit entre graines), svrtk, nesvor (graine 1), et les croisées
-svrtkXm, nesvorXm, niftymicXm ; NiftyMIC (passe 1 pour le volume complet ; son repli sans1 antérieur à la campagne est
+Cases : s2s_g1..3, s2v (medoxide aux défauts ; s2v identique au bit entre graines), svrtk, nesvor (graine 1), gsvr (passe 1 ;
+`run_gsvr.py`, volume à fond remis à 0), et les croisées svrtkXm, nesvorXm, niftymicXm, gsvrXm ; NiftyMIC (passe 1 pour le volume complet ; son repli sans1 antérieur à la campagne est
 repris) ; volume complet seulement : enteteXm. Aucun identifiant de sujet dans le code.
 
 Usage :
@@ -44,8 +44,9 @@ sys.path.insert(0, SCRIPTS)
 
 GRAINES = ("s2s_g1", "s2s_g2", "s2s_g3")
 # colonnes « poses de medoxide, reconstruction de X » (f52_colonnes.py) : <m>_<x>
-COLONNES = tuple(f"{m}_{x}" for m in ("s2s", "s2v") for x in ("svrtk", "nesvor", "niftymic"))
-REPLIS = GRAINES + ("s2v", "svrtk", "nesvor", "niftymic", "svrtkXm", "nesvorXm", "niftymicXm") + COLONNES
+CONCURRENTS = ("svrtk", "nesvor", "niftymic", "gsvr")
+COLONNES = tuple(f"{m}_{x}" for m in ("s2s", "s2v") for x in CONCURRENTS)
+REPLIS = GRAINES + ("s2v",) + CONCURRENTS + tuple(f"{x}Xm" for x in CONCURRENTS) + COLONNES
 COMPLETS = REPLIS + ("enteteXm",)
 LABELS = [3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17]  # ceux de Q3 (evaluation_analyse.py)
 
@@ -63,8 +64,8 @@ def croiser(args):
             if not os.path.isdir(nifty):
                 nifty = f"{args.resultats}/{sujet}/niftymic_sans{k}/motion_correction"  # repli calculé avant la campagne
             for x, fmt, source in (("svrtk", "svrtk", f"{f52}/svrtk_sans{k}"), ("nesvor", "nesvor", f"{f52}/nesvor_sans{k}_g1/coupes"),
-                                   ("niftymic", "niftymic", nifty)):
-                if not os.path.isdir(source):
+                                   ("niftymic", "niftymic", nifty), ("gsvr", "tsv", f"{f52}/gsvr_sans{k}/poses_gsvr.tsv")):
+                if not os.path.exists(source):
                     print(f"{sujet} {x} sans{k} : poses absentes ({source})", flush=True)
                     continue
                 case = f"{args.banc}/{sujet}/replis/{x}_sans{k}__medoxide"
@@ -93,19 +94,22 @@ def sources(args, sujet):
         m = re.fullmatch(r"svrtk_(passe1|sans\d)", b)
         if m:
             out[("svrtk", None if m.group(1) == "passe1" else int(m.group(1)[4:]))] = f"{nom}/svrtk.nii.gz"
+        m = re.fullmatch(r"gsvr_(passe1|sans\d)", b)
+        if m:
+            out[("gsvr", None if m.group(1) == "passe1" else int(m.group(1)[4:]))] = f"{nom}/gsvr.nii.gz"
         m = re.fullmatch(r"niftymic_(passe1|sans\d)", b)
         if m and os.path.exists(f"{nom}/srr.nii.gz"):
             out[("niftymic", None if m.group(1) == "passe1" else int(m.group(1)[4:]))] = f"{nom}/srr.nii.gz"
     for f in glob.glob(f"{args.resultats}/{sujet}/niftymic_sans[0-9]/srr.nii.gz"):  # repli calculé avant la campagne
         out.setdefault(("niftymic", int(re.search(r"sans(\d)", f).group(1))), f)
-    for x in ("entete", "svrtk", "nesvor", "niftymic"):
+    for x in ("entete",) + CONCURRENTS:
         out[(f"{x}Xm", None)] = f"{banc}/{x}__medoxide/volume.nii.gz"
     for nom in glob.glob(f"{banc}/colonnes/*__*"):
-        m = re.fullmatch(r"(s2s|s2v)_(tous|sans\d)__(svrtk|nesvor|niftymic)", os.path.basename(nom))
+        m = re.fullmatch(r"(s2s|s2v)_(tous|sans\d)__(svrtk|nesvor|niftymic|gsvr)", os.path.basename(nom))
         if m:
             out[(f"{m.group(1)}_{m.group(3)}", None if m.group(2) == "tous" else int(m.group(2)[4:]))] = f"{nom}/volume.nii.gz"
     for nom in glob.glob(f"{banc}/replis/*__medoxide"):
-        m = re.fullmatch(r"(svrtk|nesvor|niftymic)_sans(\d)__medoxide", os.path.basename(nom))
+        m = re.fullmatch(r"(svrtk|nesvor|niftymic|gsvr)_sans(\d)__medoxide", os.path.basename(nom))
         if m:
             out[(f"{m.group(1)}Xm", int(m.group(2)))] = f"{nom}/volume.nii.gz"
     return {k: v for k, v in out.items() if os.path.exists(v)}
@@ -229,7 +233,7 @@ def agreger(args):
 
     def replis_valides(sujet, case, hs):
         x = case.removesuffix("Xm")
-        if x not in ("svrtk", "nesvor", "niftymic") or not args.banc:
+        if x not in CONCURRENTS or not args.banc:
             return hs
         return [h for h in hs if evaluable(f"{args.banc}/{sujet}/replis/{x}_sans{h}__medoxide")]
 
@@ -293,7 +297,7 @@ def agreger(args):
     etendue = float(np.nanmedian([max(v) - min(v) for s in args.sujets
                                   if len(v := [q(s, g)[0] for g in GRAINES if (s, g) in q3]) >= 2]))
     lignes = ["part\tconcurrent\tsujets\tmediane\tetendue_graines\tmeme_signe\tnette\tdetail"]
-    for x in ("svrtk", "nesvor", "niftymic"):
+    for x in CONCURRENTS:
         parts = {"mouvement": [], "reconstruction": [], "total": []}
         for s in args.sujets:
             (vx, hx), (vxm, hxm) = q(s, x), q(s, f"{x}Xm")
