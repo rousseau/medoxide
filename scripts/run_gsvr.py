@@ -8,6 +8,9 @@ modifier le dépôt :
   blocs (mêmes voisins aux égalités de distance près) ;
 - **mesures** : durée, pic de mémoire GPU allouée par torch (`torch.cuda.max_memory_allocated` ; nvidia-smi ne donne pas la mémoire
   de la GB10) ;
+- **mini-lots** : la configuration fixe `mini_batch_size: 500000`, mais `train.py` exige au moins autant de voxels dans les
+  masques (sinon `AssertionError`, essai du 21 déc. 2026 : 332 906 voxels sur un sujet de développement) ; par défaut ici, lot entier (`null`,
+  valeur par défaut du code d'après le commentaire de la configuration), `--mini-lot N` pour découper ;
 - **paramètres de mouvement** : `rotation_mc`, `translation_mc` (repère normalisé du modèle, non converti) écrits dans
   `<sortie>/mouvement_brut.npz` ; leur conversion en poses de medoxide reste à faire.
 
@@ -31,6 +34,7 @@ parser.add_argument("--masques", nargs="+", required=True)
 parser.add_argument("--sortie", required=True)
 parser.add_argument("--gsvr", default=os.path.expanduser("~/Exp/oxide/svr/Gaussian-Primitives-for-Fast-SVR"))
 parser.add_argument("--espacement", type=float, default=0.8)
+parser.add_argument("--mini-lot", type=int, default=None, help="mini_batch_size de GSVR ; défaut : lot entier")
 args = parser.parse_args()
 assert len(args.stacks) == len(args.masques)
 sys.path.insert(0, args.gsvr)
@@ -89,6 +93,7 @@ cfg["data"]["subject"]["input_stacks"] = [os.path.abspath(s) for s in args.stack
 cfg["data"]["subject"]["input_masks"] = [os.path.abspath(m) for m in args.masques]
 cfg["data"]["subject"]["slice_thickness"] = [round(float(nib.load(s).header.get_zooms()[2]), 4) for s in args.stacks]
 cfg["data"]["subject"]["name"] = "gsvr"
+cfg["gsvr"]["mini_batch_size"] = args.mini_lot
 with open(f"{sortie}/config.yaml", "w") as f:
     yaml.safe_dump(cfg, f, sort_keys=False)
 
