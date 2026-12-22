@@ -626,7 +626,7 @@ enum Command {
         /// (environ 1,4 pour un nouveau-né) ; 0 : aucun ; -1 : ramène les voxels à la résolution du modèle
         #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
         zoom: f64,
-        /// Écrit aussi les probabilités de chaque tissu (`_probseg.nii.gz`, 4D, plusieurs centaines de Mo)
+        /// Écrit aussi les probabilités de chaque tissu (`_probseg.nii.gz`, NIfTI vectoriel à 5 axes, plusieurs centaines de Mo)
         #[arg(long)]
         save_proba: bool,
         /// Machine de calcul

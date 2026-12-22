@@ -23,7 +23,7 @@ pub struct Fichiers {
     pub etiquettes: PathBuf,
     /// Masque du cerveau (`uint8`, 0 ou 1), s'il est demandé.
     pub masque: Option<PathBuf>,
-    /// Probabilités par classe (4D), écrites seulement avec [`crate::Options::probabilites`].
+    /// Probabilités par classe (NIfTI vectoriel à 5 axes, comme SIAM les écrit), écrites seulement avec [`crate::Options::probabilites`].
     pub probabilites: PathBuf,
     /// Chemin des fichiers d'une région, sans son nom : dossier et début, puis fin avant l'extension.
     region: (PathBuf, String, &'static str),

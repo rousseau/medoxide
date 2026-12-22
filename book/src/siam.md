@@ -30,7 +30,7 @@ Le code de SIAM est sous licence Apache 2.0. Ses poids n'ont pas de licence déc
 | `--folds` | Nombre de réseaux moyennés, de 1 à 5 ; 0 (défaut) : les cinq. |
 | `--regions` | Régions en plus des tissus, un modèle par région : `none` (défaut), `all`, ou une liste séparée par des virgules parmi `CSF`, `GM_AssN`, `GM_allen`, `WM`, `Cereb`, `deep_nuclei`, `Thal`, `Head`, `Skull`, `Lesion`. |
 | `--zoom` | Facteur appliqué à la taille des voxels déclarée au réseau : une tête de nouveau-né, plus petite que celles de l'entraînement, paraît plus grande avec 1,4. 0 (défaut) : aucun ; −1 : ramène les voxels à la résolution du modèle. |
-| `--save-proba` | Écrit aussi les probabilités de chaque tissu (4D). |
+| `--save-proba` | Écrit aussi les probabilités (fond et huit tissus), telles que SIAM les écrit : NIfTI vectoriel à 5 axes, le 4ᵉ de taille 1 (360 Mo pour une image de 290 × 290 × 203). |
 | `--device` | `auto` (défaut) : `cuda` si un GPU NVIDIA a 12 Go libres, sinon `mps` (GPU Apple), sinon `cpu`. |
 
 La résolution des sorties est toujours celle de l'image d'entrée.
@@ -51,15 +51,20 @@ donc des trous** du masque. Le tronc cérébral est dans la substance blanche.
 
 ## Essais
 
-Deux T2w néonatales publiques du dHCP (290 × 290 × 203 voxels de 0,5 mm, 43 semaines d'âge post-menstruel environ), sur le CPU
-d'une station Linux aarch64 (8 cœurs), un seul réseau (`--folds 1`) :
+Deux T2w néonatales publiques du dHCP (290 × 290 × 203 voxels de 0,5 mm, 43 semaines d'âge post-menstruel environ), sur une station
+Linux aarch64 à mémoire unifiée. Le GPU (CUDA) était partagé avec d'autres calculs : sur une machine libre, les durées seraient
+plus courtes. Chargement du modèle compris.
 
-| Réglages | Durée | Mémoire (pic) |
-|---|---|---|
-| `--lowres --zoom 1.4` | 32 s | 10,8 Go |
-| 0,5 mm | 230 à 235 s | 14,5 à 15,7 Go |
-| 0,5 mm, `--zoom 1.4` | 339 s | 17,4 Go |
+| Réglages | Machine | Durée | Mémoire GPU (pic) | Mémoire du processus (pic) |
+|---|---|---|---|---|
+| `--lowres --folds 1` | CUDA | 19 s | 3,5 Go | 4,9 Go |
+| `--lowres` | CUDA | 38 s | 4,6 Go | 8,0 Go |
+| `--folds 1` | CUDA | 34 s | 7,6 Go | 7,2 Go |
+| (défaut : 0,5 mm, cinq réseaux) | CUDA | 81 et 113 s | 7,6 Go | 10,5 Go |
+| `--zoom 1.2` | CUDA | 112 s | 8,1 Go | 10,9 Go |
+| `--zoom 1.4` | CUDA | 164 s | 8,7 Go | 12,6 Go |
+| `--folds 1` | CPU, 8 cœurs | 230 et 235 s | | 15,4 Go |
 
-Sur l'un de ces volumes, le masque du cerveau change peu d'un réglage à l'autre (Dice de 0,983 à 0,988 avec celui à 0,5 mm sans
-zoom), de même que la substance grise (0,947 à 0,966). C'est un accord de SIAM avec lui-même, pas une mesure d'exactitude :
-la comparaison à une segmentation de référence reste à faire, comme les mesures sur GPU.
+CPU et CUDA donnent les mêmes étiquettes à moins de 0,001 de Dice près. Sur l'un de ces volumes, avec cinq réseaux pris pour
+référence, le Dice du masque va de 0,983 (`--lowres --folds 1`) à 0,994 (`--zoom 1.2`), celui de la substance grise de 0,943 à
+0,981. C'est un accord de SIAM avec lui-même, pas une mesure d'exactitude.
