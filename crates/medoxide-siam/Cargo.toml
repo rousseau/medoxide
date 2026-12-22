@@ -1,0 +1,11 @@
+[package]
+name = "medoxide-siam"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# Lecture des volumes et de leur affine, chemins BIDS, dossier de cache, empreintes SHA-256. Pas de Burn : le réseau tourne dans PyTorch.
+medoxide-core = { path = "../medoxide-core" }
+ndarray = { workspace = true }
+# Écriture des étiquettes et du masque.
+nifti = { workspace = true }

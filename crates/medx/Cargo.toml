@@ -12,6 +12,7 @@ clap = { workspace = true }
 medoxide-bounti = { path = "../medoxide-bounti" }
 medoxide-core = { path = "../medoxide-core" }
 medoxide-fetalbet = { path = "../medoxide-fetalbet" }
+medoxide-siam = { path = "../medoxide-siam" }
 medoxide-svr = { path = "../medoxide-svr" }
 
 [features]

@@ -29,6 +29,9 @@ pub const SUFFIXE_BOUNTI_ETIQUETTES: &str = "_desc-bounti_dseg.nii.gz";
 pub const SUFFIXE_BOUNTI_TABLE: &str = "_desc-bounti_dseg.tsv";
 /// Suffixe du masque du cerveau (`medx bounti`).
 pub const SUFFIXE_BOUNTI_MASQUE: &str = "_desc-bounti_mask.nii.gz";
+/// Début des suffixes de `medx siam` : suivi de `_dseg.nii.gz`, ou d'un nom de région puis `_dseg.nii.gz`. La commande n'est
+/// pas dans [`COMMANDES`] : elle n'est pas encore décrite à guioxide.
+pub const SUFFIXE_SIAM: &str = "_desc-siam";
 
 /// Début des motifs de chemin d'une sortie par session, relatif à la racine du pipeline.
 pub const PREFIXE_SESSION: &str = "sub-{sub}[/ses-{ses}]/anat/sub-{sub}[_ses-{ses}]";

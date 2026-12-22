@@ -261,6 +261,30 @@ impl From<DeviceArg> for DeviceKind {
     }
 }
 
+/// Machine de `medx siam` : ce que PyTorch connaît, sans rapport avec les backends de Burn ([`DeviceArg`]).
+#[derive(Clone, Copy, ValueEnum)]
+enum SiamDeviceArg {
+    /// CUDA si un GPU NVIDIA a au moins 12 Go libres, sinon Metal, sinon le CPU
+    Auto,
+    /// GPU NVIDIA (12 Go libres au moins)
+    Cuda,
+    /// GPU Apple (Metal)
+    Mps,
+    /// CPU (long)
+    Cpu,
+}
+
+impl From<SiamDeviceArg> for medoxide_siam::Appareil {
+    fn from(d: SiamDeviceArg) -> Self {
+        match d {
+            SiamDeviceArg::Auto => Self::Auto,
+            SiamDeviceArg::Cuda => Self::Cuda,
+            SiamDeviceArg::Mps => Self::Mps,
+            SiamDeviceArg::Cpu => Self::Cpu,
+        }
+    }
+}
+
 // `Recon` porte beaucoup d'options et `Info` très peu : l'énumération est construite une seule fois par appel du programme, boxer une variante n'apporterait rien.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
@@ -560,6 +584,54 @@ enum Command {
         /// le GPU sous macOS (Metal), sinon le CPU (sous Linux, Vulkan refuse les tampons de 2 Go dont les réseaux ont besoin à 256³)
         #[arg(long, value_enum)]
         device: Option<DeviceArg>,
+    },
+    /// Segmentation de la tête en huit tissus et masque du cerveau, tout contraste, par SIAM v0.4 (moteur externe : demande
+    /// Python 3.11 à 3.13 ou `uv`, et environ 11 Go de disque au premier usage dans ~/.cache/medoxide/siam)
+    Siam {
+        /// Image 3D (NIfTI), de contraste quelconque. Hors BIDS
+        #[arg(long, conflicts_with = "bids", required_unless_present = "bids")]
+        input: Option<PathBuf>,
+        /// Étiquettes de sortie (NIfTI) ; la table `.tsv` et les réglages `.json` sont écrits à côté. Hors BIDS
+        #[arg(long, conflicts_with = "bids", required_unless_present = "bids")]
+        output: Option<PathBuf>,
+        /// Masque du cerveau (NIfTI), en plus des étiquettes. Hors BIDS
+        #[arg(long, conflicts_with = "bids")]
+        brain_mask: Option<PathBuf>,
+        /// Racine d'un jeu de données BIDS : segmente tous les `*_T2w.nii.gz` de `sub-X/ses-Y/anat/`, écrit dans
+        /// `<étude>/derivatives/medx-siam/sub-X/ses-Y/anat/` (`_desc-siam_dseg.nii.gz`, `_dseg.tsv`, `_dseg.json`,
+        /// `_desc-siam_mask.nii.gz`) ; `<étude>` est le parent de la racine si elle s'appelle `sourcedata`, sinon la racine elle-même
+        #[arg(long, requires = "participant")]
+        bids: Option<PathBuf>,
+        /// Identifiant du participant, sans préfixe `sub-` (avec --bids)
+        #[arg(long, conflicts_with = "output")]
+        participant: Option<String>,
+        /// Identifiant de la session, sans préfixe `ses-` (avec --bids)
+        #[arg(long, conflicts_with = "output")]
+        session: Option<String>,
+        /// Dossier racine de l'étude à la place de la racine BIDS ou de son parent : les dérivées vont dans
+        /// `<dossier>/derivatives/` (avec --bids)
+        #[arg(long, conflicts_with = "output")]
+        output_dir: Option<PathBuf>,
+        /// Premier étage seul, à 1 mm, au lieu de la cascade 1 mm puis 0,5 mm : plus rapide, moins fin
+        #[arg(long)]
+        lowres: bool,
+        /// Régions à segmenter en plus des tissus, chacune par un modèle téléchargé à part : `none`, `all`, ou des noms séparés
+        /// par des virgules (voir docs/models.md de SIAM)
+        #[arg(long, default_value = "none")]
+        regions: String,
+        /// Nombre de réseaux moyennés par modèle, de 1 (plus rapide) à 5 ; 0 : tous
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=5))]
+        folds: u8,
+        /// Facteur appliqué à la taille des voxels déclarée au réseau, pour les têtes plus petites que celles de l'entraînement
+        /// (environ 1,4 pour un nouveau-né) ; 0 : aucun ; -1 : automatique
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        zoom: f64,
+        /// Écrit aussi les probabilités de chaque tissu (`_probseg.nii.gz`, 4D, plusieurs centaines de Mo)
+        #[arg(long)]
+        save_proba: bool,
+        /// Machine de calcul
+        #[arg(long, value_enum, default_value_t = SiamDeviceArg::Auto)]
+        device: SiamDeviceArg,
     },
     /// Extraction du masque cérébral en IRM fœtale (portage de Fetal-BET)
     Fetalbet {
@@ -943,6 +1015,28 @@ fn bounti(
     ExitCode::SUCCESS
 }
 
+/// Segmente des images par SIAM ; en BIDS, `pipeline` est la racine des dérivées, où va `dataset_description.json`.
+fn siam(
+    taches: &[medoxide_siam::sortie::Tache],
+    pipeline: Option<&std::path::Path>,
+    options: &medoxide_siam::Options,
+) -> Result<(), medoxide_siam::SiamError> {
+    let moteur = medoxide_siam::Moteur::preparer(options)?;
+    eprintln!("medx siam : {} image(s), machine {}", taches.len(), moteur.appareil());
+    if let Some(pipeline) = pipeline {
+        let nom = medoxide_core::bids::PIPELINE_SIAM;
+        medoxide_core::bids::ecrire_description_derivee(pipeline, nom, &generateur("medx siam"))?;
+    }
+    moteur.segmenter(taches, options)?;
+    for t in taches {
+        println!("Étiquettes écrites dans {:?}", t.fichiers.etiquettes);
+        if let Some(masque) = &t.fichiers.masque {
+            println!("Masque du cerveau écrit dans {masque:?}");
+        }
+    }
+    Ok(())
+}
+
 fn multibounti(
     entree: &std::path::Path,
     sortie: &std::path::Path,
@@ -1070,6 +1164,55 @@ fn main() -> ExitCode {
                 Ok(calcul) => bounti(&entree, fichiers, weights.as_deref(), calcul),
                 Err(e) => {
                     eprintln!("medx bounti : {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Siam {
+            input,
+            output,
+            brain_mask,
+            bids,
+            participant,
+            session,
+            output_dir,
+            lowres,
+            regions,
+            folds,
+            zoom,
+            save_proba,
+            device,
+        } => {
+            use medoxide_siam::sortie::{taches_bids, Fichiers, Tache};
+            let options = medoxide_siam::Options {
+                basse_resolution: lowres,
+                regions,
+                reseaux: usize::from(folds),
+                zoom,
+                probabilites: save_proba,
+                appareil: device.into(),
+            };
+            let resultat = match (bids, input, output) {
+                (Some(racine), _, _) => taches_bids(
+                    &racine,
+                    output_dir.as_deref(),
+                    participant.as_deref().unwrap_or_default(),
+                    session.as_deref(),
+                )
+                .and_then(|(pipeline, taches)| siam(&taches, Some(&pipeline), &options)),
+                (None, Some(image), Some(etiquettes)) => {
+                    let fichiers = Fichiers::libres(&etiquettes, brain_mask.as_deref());
+                    siam(&[Tache { image, fichiers }], None, &options)
+                }
+                // clap l'interdit (`required_unless_present`) ; cas traité sans paniquer
+                _ => Err(medoxide_siam::SiamError::Option(
+                    "--input et --output, ou --bids, requis".to_string(),
+                )),
+            };
+            match resultat {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("medx siam : {e}");
                     ExitCode::FAILURE
                 }
             }
@@ -1790,6 +1933,46 @@ mod tests {
                 "01"
             ]),
             "--participant sans --bids"
+        );
+    }
+
+    /// `medx siam` : `--input --output` ou `--bids --participant`, jamais les deux ; nombre de réseaux de 0 à 5 ; zoom négatif
+    /// lu comme une valeur ; par défaut, tissus seuls à 0,5 mm avec tous les réseaux.
+    #[test]
+    fn the_siam_arguments_are_exclusive_or_required_as_documented() {
+        let essai =
+            |args: &[&str]| Cli::try_parse_from(["medx", "siam"].into_iter().chain(args.iter().copied())).is_ok();
+        let libre = ["--input", "a", "--output", "b"];
+        let bids = ["--bids", "j", "--participant", "1"];
+        let avec = |debut: &[&'static str], fin: &[&'static str]| essai(&[debut, fin].concat());
+        assert!(avec(&libre, &[]) && avec(&bids, &[]));
+        assert!(avec(
+            &libre,
+            &["--brain-mask", "m", "--lowres", "--regions", "all", "--save-proba"]
+        ));
+        assert!(avec(
+            &bids,
+            &["--session", "2", "--output-dir", "d", "--zoom", "-1", "--folds", "5"]
+        ));
+        assert!(!essai(&[]) && !essai(&["--input", "a"]) && !essai(&["--output", "b"]) && !essai(&["--bids", "j"]));
+        assert!(!avec(&libre, &bids) && !avec(&libre, &["--session", "2"]));
+        assert!(!avec(&bids, &["--input", "a"]) && !avec(&bids, &["--brain-mask", "m"]));
+        assert!(!avec(&libre, &["--folds", "6"]) && !avec(&libre, &["--device", "wgpu"]));
+        let cli = Cli::try_parse_from(["medx", "siam"].into_iter().chain(libre)).unwrap();
+        let Some(super::Command::Siam {
+            lowres,
+            regions,
+            folds,
+            zoom,
+            save_proba,
+            ..
+        }) = cli.command
+        else {
+            panic!("sous-commande attendue : siam");
+        };
+        assert_eq!(
+            (lowres, regions.as_str(), folds, zoom, save_proba),
+            (false, "none", 0, 0.0, false)
         );
     }
 

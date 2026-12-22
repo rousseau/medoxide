@@ -4134,6 +4134,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "medoxide-siam"
+version = "0.1.0"
+dependencies = [
+ "medoxide-core",
+ "ndarray 0.17.2",
+ "nifti",
+]
+
+[[package]]
 name = "medoxide-svr"
 version = "0.1.0"
 dependencies = [
@@ -4171,6 +4180,7 @@ dependencies = [
  "medoxide-bounti",
  "medoxide-core",
  "medoxide-fetalbet",
+ "medoxide-siam",
  "medoxide-svr",
 ]
 

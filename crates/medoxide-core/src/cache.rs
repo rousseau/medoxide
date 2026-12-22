@@ -105,8 +105,11 @@ fn hexadecimal(octets: &[u8]) -> String {
     octets.iter().map(|o| format!("{o:02x}")).collect()
 }
 
-/// SHA-256 d'un fichier, lu par blocs (les poids pèsent jusqu'à une centaine de mégaoctets).
-fn empreinte_fichier(chemin: &Path) -> std::io::Result<String> {
+/// SHA-256 d'un fichier en hexadécimal minuscule, lu par blocs (les poids pèsent jusqu'à quelques centaines de mégaoctets).
+///
+/// # Erreurs
+/// Celle de la lecture du fichier.
+pub fn empreinte_fichier(chemin: &Path) -> std::io::Result<String> {
     let mut fichier = File::open(chemin)?;
     let mut hachage = Sha256::new();
     let mut tampon = vec![0u8; 64 * 1024];
