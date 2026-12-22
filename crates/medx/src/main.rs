@@ -586,7 +586,7 @@ enum Command {
         device: Option<DeviceArg>,
     },
     /// Segmentation de la tête en huit tissus et masque du cerveau, tout contraste, par SIAM v0.4 (moteur externe : demande
-    /// Python 3.11 à 3.13 ou `uv`, et environ 11 Go de disque au premier usage dans ~/.cache/medoxide/siam)
+    /// `uv`, ou Python 3.12 ou 3.13, et environ 11 Go de disque au premier usage dans ~/.cache/medoxide/siam)
     Siam {
         /// Image 3D (NIfTI), de contraste quelconque. Hors BIDS
         #[arg(long, conflicts_with = "bids", required_unless_present = "bids")]

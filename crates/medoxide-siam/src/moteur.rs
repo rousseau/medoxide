@@ -54,8 +54,11 @@ const EMPREINTES: [(&str, [&str; 5]); 2] = [
     ),
 ];
 
-/// Pythons essayés quand `uv` n'est pas installé (nnU-Net demande au moins 3.11).
-const PYTHONS: [&str; 3] = ["python3.12", "python3.11", "python3.13"];
+/// Versions des paquets Python : SIAM ne fixe que celle de nnU-Net (voir l'en-tête du fichier).
+const CONTRAINTES: &str = include_str!("contraintes.txt");
+
+/// Pythons essayés quand `uv` n'est pas installé (les versions de [`CONTRAINTES`] demandent au moins 3.12).
+const PYTHONS: [&str; 2] = ["python3.12", "python3.13"];
 
 /// Télécharge les poids manquants. Arguments : régions, nombre de réseaux, `1` pour l'étage à 1 mm seul.
 const SCRIPT_POIDS: &str = "import sys
@@ -459,19 +462,21 @@ fn paquet() -> String {
     format!("siam-pred @ https://github.com/romainVala/SIAM/archive/{COMMIT}.tar.gz")
 }
 
-/// Environnement Python de SIAM, créé s'il manque. La marque `medoxide-installe` est écrite en dernier : une installation
-/// interrompue est reprise de zéro. Un verrou de fichier fait attendre un second `medx siam` lancé pendant l'installation.
+/// Environnement Python de SIAM, créé s'il manque. La marque `medoxide-installe`, écrite en dernier, dit ce qui est installé :
+/// une installation interrompue, ou faite avec d'autres versions, est reprise de zéro. Un verrou de fichier fait attendre un second `medx siam` lancé pendant l'installation.
 fn installer(cache: &Path) -> Result<PathBuf, SiamError> {
     let env = cache.join(format!("env-{}", &COMMIT[..12]));
     let marque = env.join("medoxide-installe");
-    if marque.is_file() {
+    let contenu = format!("{}\n{CONTRAINTES}", paquet());
+    let a_jour = || std::fs::read_to_string(&marque).is_ok_and(|m| m == contenu);
+    if a_jour() {
         return Ok(env);
     }
     std::fs::create_dir_all(cache).map_err(erreur_fichier(cache))?;
     let chemin_verrou = cache.join("installation.verrou");
     let verrou = std::fs::File::create(&chemin_verrou).map_err(erreur_fichier(&chemin_verrou))?;
     verrou.lock().map_err(erreur_fichier(&chemin_verrou))?;
-    if marque.is_file() {
+    if a_jour() {
         return Ok(env); // installé par un autre pendant l'attente
     }
     if env.exists() {
@@ -481,22 +486,20 @@ fn installer(cache: &Path) -> Result<PathBuf, SiamError> {
         "Installation de SIAM v{VERSION} dans {} (premier usage, environ 6 Go avec PyTorch).",
         env.display()
     );
-    let echec = |e: String| SiamError::Installation(format!("{e}, voir plus haut"));
+    let contraintes = cache.join("contraintes.txt");
+    ecrire_texte(&contraintes, CONTRAINTES)?;
+    let lancer = |c: &mut Command| executer(c).map_err(|e| SiamError::Installation(format!("{e}, voir plus haut")));
+    // création de l'environnement, puis début de la commande d'installation : la suite est la même pour uv et pour pip
     let python = env.join("bin/python");
+    let mut pip;
     if repond("uv") {
-        executer(
+        lancer(
             Command::new("uv")
                 .args(["venv", "--no-project", "--python", "3.12"])
                 .arg(&env),
-        )
-        .map_err(echec)?;
-        executer(
-            Command::new("uv")
-                .args(["pip", "install", "--python"])
-                .arg(&python)
-                .arg(paquet()),
-        )
-        .map_err(echec)?;
+        )?;
+        pip = Command::new("uv");
+        pip.args(["pip", "install", "--python"]).arg(&python);
     } else {
         let base = PYTHONS.into_iter().find(|p| repond(p)).ok_or_else(|| {
             SiamError::Installation(format!(
@@ -504,10 +507,12 @@ fn installer(cache: &Path) -> Result<PathBuf, SiamError> {
                 PYTHONS.join(", ")
             ))
         })?;
-        executer(Command::new(base).args(["-m", "venv"]).arg(&env)).map_err(echec)?;
-        executer(Command::new(&python).args(["-m", "pip", "install"]).arg(paquet())).map_err(echec)?;
+        lancer(Command::new(base).args(["-m", "venv"]).arg(&env))?;
+        pip = Command::new(&python);
+        pip.args(["-m", "pip", "install"]);
     }
-    std::fs::write(&marque, paquet()).map_err(erreur_fichier(&marque))?;
+    lancer(pip.arg("-c").arg(&contraintes).arg(paquet()))?;
+    std::fs::write(&marque, &contenu).map_err(erreur_fichier(&marque))?;
     Ok(env)
 }
 
