@@ -28,7 +28,7 @@ Le code de SIAM est sous licence Apache 2.0. Ses poids n'ont pas de licence déc
 |---|---|
 | `--lowres` | Premier étage seul, à 1 mm, au lieu de la cascade 1 mm puis 0,5 mm. |
 | `--folds` | Nombre de réseaux moyennés, de 1 à 5 ; 0 (défaut) : les cinq. |
-| `--regions` | Régions en plus des tissus, un modèle par région : `none` (défaut), `all`, ou une liste séparée par des virgules ([noms](https://github.com/romainVala/SIAM/blob/v0.4/docs/models.md)). |
+| `--regions` | Régions en plus des tissus, un modèle par région : `none` (défaut), `all`, ou une liste séparée par des virgules parmi `CSF`, `GM_AssN`, `GM_allen`, `WM`, `Cereb`, `deep_nuclei`, `Thal`, `Head`, `Skull`, `Lesion`. |
 | `--zoom` | Facteur appliqué à la taille des voxels déclarée au réseau : une tête de nouveau-né, plus petite que celles de l'entraînement, paraît plus grande avec 1,4. 0 (défaut) : aucun ; −1 : ramène les voxels à la résolution du modèle. |
 | `--save-proba` | Écrit aussi les probabilités de chaque tissu (4D). |
 | `--device` | `auto` (défaut) : `cuda` si un GPU NVIDIA a 12 Go libres, sinon `mps` (GPU Apple), sinon `cpu`. |

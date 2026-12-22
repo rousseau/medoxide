@@ -106,7 +106,7 @@ pub struct Options {
     pub regions: String,
     /// Nombre de réseaux moyennés par modèle (1 à 5) ; 0 : tous.
     pub reseaux: usize,
-    /// Facteur appliqué à la taille des voxels déclarée au réseau (0 : aucun ; −1 : automatique).
+    /// Facteur appliqué à la taille des voxels déclarée au réseau (0 : aucun ; −1 : ramène les voxels à la résolution du modèle).
     pub zoom: f64,
     /// Écrit aussi les probabilités par classe.
     pub probabilites: bool,

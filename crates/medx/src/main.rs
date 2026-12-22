@@ -616,14 +616,14 @@ enum Command {
         #[arg(long)]
         lowres: bool,
         /// Régions à segmenter en plus des tissus, chacune par un modèle téléchargé à part : `none`, `all`, ou des noms séparés
-        /// par des virgules (voir docs/models.md de SIAM)
+        /// par des virgules (CSF, GM_AssN, GM_allen, WM, Cereb, deep_nuclei, Thal, Head, Skull, Lesion)
         #[arg(long, default_value = "none")]
         regions: String,
         /// Nombre de réseaux moyennés par modèle, de 1 (plus rapide) à 5 ; 0 : tous
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=5))]
         folds: u8,
         /// Facteur appliqué à la taille des voxels déclarée au réseau, pour les têtes plus petites que celles de l'entraînement
-        /// (environ 1,4 pour un nouveau-né) ; 0 : aucun ; -1 : automatique
+        /// (environ 1,4 pour un nouveau-né) ; 0 : aucun ; -1 : ramène les voxels à la résolution du modèle
         #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
         zoom: f64,
         /// Écrit aussi les probabilités de chaque tissu (`_probseg.nii.gz`, 4D, plusieurs centaines de Mo)
