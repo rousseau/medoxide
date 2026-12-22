@@ -48,3 +48,18 @@ La résolution des sorties est toujours celle de l'image d'entrée.
 Étiquettes : 1 substance grise, 2 thalamus, 3 noyaux profonds, 4 substance blanche, 5 cervelet, 6 liquide cérébro-spinal,
 7 crâne, 8 reste de la tête. Le masque du cerveau réunit les étiquettes 1 à 5. Le liquide n'y est pas : les **ventricules sont
 donc des trous** du masque. Le tronc cérébral est dans la substance blanche.
+
+## Essais
+
+Deux T2w néonatales publiques du dHCP (290 × 290 × 203 voxels de 0,5 mm, 43 semaines d'âge post-menstruel environ), sur le CPU
+d'une station Linux aarch64 (8 cœurs), un seul réseau (`--folds 1`) :
+
+| Réglages | Durée | Mémoire (pic) |
+|---|---|---|
+| `--lowres --zoom 1.4` | 32 s | 10,8 Go |
+| 0,5 mm | 230 à 235 s | 14,5 à 15,7 Go |
+| 0,5 mm, `--zoom 1.4` | 339 s | 17,4 Go |
+
+Sur l'un de ces volumes, le masque du cerveau change peu d'un réglage à l'autre (Dice de 0,983 à 0,988 avec celui à 0,5 mm sans
+zoom), de même que la substance grise (0,947 à 0,966). C'est un accord de SIAM avec lui-même, pas une mesure d'exactitude :
+la comparaison à une segmentation de référence reste à faire, comme les mesures sur GPU.
