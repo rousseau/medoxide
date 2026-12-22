@@ -5,9 +5,10 @@ Ne recalcule aucune reconstruction ni segmentation : lit les poses et les volume
 - **Q2** (concordance aux intersections, ne dépend que des poses, donc de la ligne) pour chaque ligne et chaque graine, sur les
   mêmes coupes pour toutes les lignes complètes (intersection des coupes présentes), NiftyMIC (ligne partielle) sur ses coupes de
   cette intersection. Lignes : `entete` ; `s2s_g<n>` et `s2v_g<n>` (medoxide aux défauts, `f52/medoxide_<m>_tous_g<n>/poses.tsv`) ;
-  `nesvor_g<n>` (NeSVoR, graines 1 à 3 sur la machine de la campagne, `f52/nesvor_tous_g<n>/poses_nesvor.tsv`) ; `svrtk`, `niftymic`
+  `nesvor_g<n>` (NeSVoR, graines 1 à 3 sur la machine de la campagne, `f52/nesvor_tous_g<n>/poses_nesvor.tsv`) ; `gsvr` (passe 1,
+  `f52/gsvr_passe1/poses_gsvr.tsv`, poses telles que converties par `run_gsvr.py`) ; `svrtk`, `niftymic`
   et `nesvor_ancien` (poses calées des cases « × medoxide » de `f52_matrice.py`, dans `--banc`).
-- **Déterminisme de SVRTK et de NiftyMIC** : deux passages complets (`f52/<outil>_passe1`, `_passe2`) comparés au bit
+- **Déterminisme de SVRTK, de NiftyMIC et de GSVR** : deux passages complets (`f52/<outil>_passe1`, `_passe2`) comparés au bit
   (transformations par coupe et volume), et pour SVRTK au passage `--debug` antérieur. Ligne `niftymic_campagne` : poses du
   passage 1 de NiftyMIC (calées par `f52_q3q4.py croiser`).
 - **Netteté S brute** (gradient moyen normalisé, comme `f52_matrice.py` ; pas à lissage égal) des volumes propres de chaque ligne.
@@ -57,6 +58,8 @@ def lignes_du_sujet(f52, banc):
         d = f"{f52}/nesvor_tous_g{g}"
         if os.path.exists(f"{d}/poses_nesvor.tsv"):
             lignes[f"nesvor_g{g}"] = (f"{d}/poses_nesvor.tsv", "indices", f"{d}/nesvor.nii.gz")
+    if os.path.exists(f"{f52}/gsvr_passe1/poses_gsvr.tsv"):
+        lignes["gsvr"] = (f"{f52}/gsvr_passe1/poses_gsvr.tsv", "noms", f"{f52}/gsvr_passe1/gsvr.nii.gz")
     for nom, case in (("svrtk", "svrtk"), ("niftymic", "niftymic"), ("nesvor_ancien", "nesvor"), ("niftymic_campagne", "niftymic_campagne")):
         f = f"{banc}/{case}__medoxide/poses_calees.tsv"
         if os.path.exists(f):
@@ -67,9 +70,10 @@ def lignes_du_sujet(f52, banc):
 
 def determinisme(f52, ancien, outil="svrtk"):
     """(transformations identiques passe1/passe2, volume identique, transformations identiques à l'ancien passage, nombre de
-    fichiers de transformation) ; SVRTK : `transformation*.dof`, NiftyMIC : `motion_correction/*.tfm`."""
+    fichiers de transformation) ; SVRTK : `transformation*.dof`, NiftyMIC : `motion_correction/*.tfm`, GSVR : `poses_gsvr.tsv`."""
     p1, p2 = f"{f52}/{outil}_passe1", f"{f52}/{outil}_passe2"
-    motif, volume = ("transformation*.dof", "svrtk.nii.gz") if outil == "svrtk" else ("motion_correction/*.tfm", "srr.nii.gz")
+    motif, volume = {"svrtk": ("transformation*.dof", "svrtk.nii.gz"), "niftymic": ("motion_correction/*.tfm", "srr.nii.gz"),
+                     "gsvr": ("poses_gsvr.tsv", "gsvr.nii.gz")}[outil]
     if not (os.path.exists(f"{p1}/{volume}") and os.path.exists(f"{p2}/{volume}")):
         return None
     dofs = sorted(os.path.relpath(f, p1) for f in glob.glob(f"{p1}/{motif}"))
@@ -143,7 +147,7 @@ def main():
                 rangs.append({"sujet": sujet, "ligne": f"{nom}@{partielle}", "q2_toutes": float(toutes.mean()) if len(toutes) else float("nan"),
                               "q2_sans_stack0": float(sans0.mean()) if len(sans0) else float("nan"), "coupes": len(coupes),
                               "nettete_propre": float("nan")})
-        for outil, ancien in (("svrtk", f"{args.resultats}/{sujet}/svrtk_debug"), ("niftymic", "")):
+        for outil, ancien in (("svrtk", f"{args.resultats}/{sujet}/svrtk_debug"), ("niftymic", ""), ("gsvr", "")):
             d = determinisme(f52, ancien, outil)
             if d:
                 det.append({"sujet": sujet, "outil": outil, **d})
@@ -171,7 +175,7 @@ def main():
 
         bloc = []
         for m in ("s2s", "s2v"):
-            for x in ("svrtk", "nesvor", "niftymic", "niftymic_campagne"):
+            for x in ("svrtk", "nesvor", "niftymic", "niftymic_campagne", "gsvr"):
                 delta, etendue = [], []
                 for sujet in args.sujets:
                     vx, vm = val(sujet, x)[0], val(sujet, m, f"@{x}" if x in PARTIELLES else "")
@@ -205,8 +209,8 @@ def main():
     if os.path.exists(matrice):
         croisee = {(r["sujet"], r["poses"], r["reconstruction"]): float(r["nettete"]) for r in csv.DictReader(open(matrice), delimiter="\t")}
         sorties = []
-        for x in ("svrtk", "nesvor"):
-            propre = "svrtk" if x == "svrtk" else "nesvor_g1"
+        for x in ("svrtk", "nesvor", "gsvr"):
+            propre = {"svrtk": "svrtk", "nesvor": "nesvor_g1", "gsvr": "gsvr"}[x]
             for m in ("s2s", "s2v"):
                 mouv, recon = [], []
                 for sujet in args.sujets:

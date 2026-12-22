@@ -7,6 +7,8 @@ Parties (`--parties`, toutes par défaut), chacune sur les sujets donnés, sorti
 - `niftymic-replis` : NiftyMIC avec `--write-motion-correction` sur les replis qui n'en ont pas (`sans<i>`) ;
 - `niftymic-det` : NiftyMIC deux fois sur tous les stacks, avec ses transformations (`passe1`, `passe2`) ;
 - `nesvor` : NeSVoR graines 1, 2 et 3 sur tous les stacks et sur chaque repli, toutes sur la machine de la campagne ;
+- `gsvr` : GSVR (`run_gsvr.py`, GPU, réglages du dépôt) deux fois sur tous les stacks (`passe1`, `passe2` : déterminisme) et sur
+  chaque repli (`sans<i>`) : volume, poses par coupe converties et contrôle de leur sens (E103, décision du 21 décembre 2026) ;
 - `medoxide` : `medx svr recon` aux défauts (`--motion s2s` et `--motion s2v`), graines 1, 2 et 3 (`--s2s-seed`), tous les
   stacks et chaque repli : volume et poses.
 
@@ -20,7 +22,7 @@ amd64 : émulé sur aarch64, des heures par passage), NeSVoR 0.5.0 lancé depuis
 de sujet dans le code : sujets passés en arguments.
 
 Usage : python scripts/f52_campagne.py --racine data/svr/jeu_reel_tru_haste --resultats data/svr/results --sujets sub-A … \\
-            [--parties svrtk-replis nesvor medoxide] [--nesvor ~/Exp/oxide/svr/NeSVoR-0.5.0] [--medx target/release/medx] [--plan | --verifier]
+            [--parties svrtk-replis nesvor gsvr medoxide] [--nesvor ~/Exp/oxide/svr/NeSVoR-0.5.0] [--medx target/release/medx] [--plan | --verifier]
 """
 
 import argparse
@@ -34,9 +36,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from f52_matrice import stacks_du_sujet  # noqa: E402
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
-PARTIES = ["svrtk-replis", "svrtk-det", "niftymic-replis", "niftymic-det", "nesvor", "medoxide"]
+PARTIES = ["svrtk-replis", "svrtk-det", "niftymic-replis", "niftymic-det", "nesvor", "gsvr", "medoxide"]
 # durées indicatives par tâche (s), mesurées sur les passages déjà faits (journaux de F2.5) ; NiftyMIC émulé : ordre de grandeur
-DUREES = {"svrtk": 150, "niftymic-natif": 900, "niftymic-emule": 4 * 3600, "nesvor": 600, "s2s": 420, "s2v": 340}
+DUREES = {"svrtk": 150, "niftymic-natif": 900, "niftymic-emule": 4 * 3600, "nesvor": 600, "gsvr": 200, "s2s": 420, "s2v": 340}
 
 
 def replis(n):
@@ -76,6 +78,14 @@ def taches(args, sujet):
                              "--masques", *[masques[i] for i in indices], "--sortie", d, "--nesvor", args.nesvor,
                              "--graine", str(graine)], DUREES["nesvor"]))
 
+    def gsvr(nom, indices):
+        d = f"{f52}/gsvr_{nom}"
+        sortie.append((f"gsvr {nom}", f"{d}/poses_gsvr.tsv",
+                       ["bash", "-c", f'mkdir -p "{d}" && "{args.python_gsvr}" -I -W ignore "{SCRIPTS}/run_gsvr.py" --gsvr "{args.gsvr}"'
+                        + " --stacks " + " ".join(f'"{stacks[i]}"' for i in indices)
+                        + " --masques " + " ".join(f'"{masques[i]}"' for i in indices)
+                        + f' --sortie "{d}" > "{d}/gsvr.log" 2>&1'], DUREES["gsvr"]))
+
     def medoxide(nom, indices, mouvement, graine):
         d = f"{f52}/medoxide_{mouvement}_{nom}_g{graine}"
         sortie.append((f"medoxide {mouvement} {nom} graine {graine}", f"{d}/poses.tsv",
@@ -105,6 +115,11 @@ def taches(args, sujet):
         for nom, indices in [tous] + replis(n):
             for graine in (1, 2, 3):
                 nesvor(nom, indices, graine)
+    if "gsvr" in args.parties:
+        gsvr("passe1", tous[1])
+        gsvr("passe2", tous[1])
+        for nom, indices in replis(n):
+            gsvr(nom, indices)
     if "medoxide" in args.parties:
         for nom, indices in [tous] + replis(n):
             for mouvement in ("s2s", "s2v"):
@@ -135,6 +150,11 @@ def verifier(args):
                                env={**os.environ, "PYTHONPATH": args.nesvor})
             if r.returncode != 0:
                 manques.append(f"NeSVoR non importable depuis {args.nesvor} ({r.stderr.strip()[-200:]})")
+    if "gsvr" in args.parties:
+        r = subprocess.run([args.python_gsvr, "-c", "import torch, faiss, ants; assert torch.cuda.is_available()"],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(f"{args.gsvr}/train.py"):
+            manques.append(f"GSVR non utilisable ({args.gsvr}, {args.python_gsvr} : {r.stderr.strip()[-200:]})")
     if "medoxide" in args.parties and not os.path.exists(args.medx):
         manques.append(f"medx absent : {args.medx} (cargo build --release -p medx)")
     return manques
@@ -149,6 +169,9 @@ def main():
     parser.add_argument("--nesvor", default=os.path.expanduser("~/Exp/oxide/svr/NeSVoR-0.5.0"))
     parser.add_argument("--python-nesvor", default=os.path.expanduser("~/Exp/oxide/svr/nesvor-env/bin/python"),
                         help="interpréteur de l'environnement de NeSVoR")
+    parser.add_argument("--gsvr", default=os.path.expanduser("~/Exp/oxide/svr/Gaussian-Primitives-for-Fast-SVR"))
+    parser.add_argument("--python-gsvr", default=os.path.expanduser("~/Exp/oxide/svr/gsvr-env/bin/python"),
+                        help="interpréteur de l'environnement de GSVR")
     parser.add_argument("--medx", default=os.path.abspath("target/release/medx"))
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--verifier", action="store_true")

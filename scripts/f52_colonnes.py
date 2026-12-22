@@ -1,5 +1,5 @@
-"""Colonnes « poses de medoxide, reconstruction de X » de la matrice croisée F5.2.1 (docs/ROADMAP.md) : SVRTK, NeSVoR et NiftyMIC
-reconstruisent aux poses figées de medoxide.
+"""Colonnes « poses de medoxide, reconstruction de X » de la matrice croisée F5.2.1 (docs/ROADMAP.md) : SVRTK, NeSVoR, NiftyMIC et
+GSVR reconstruisent aux poses figées de medoxide.
 
 Lignes : s2s (graine 1) et s2v (déterministe), poses de `<resultats>/<sujet>/f52/medoxide_<m>_<repli>_g1/poses.tsv` (campagne de
 `f52_campagne.py`), sur tous les stacks (`tous`) et sur chaque repli (`sans<k>`). Cases : `<banc>/<sujet>/colonnes/<m>_<repli>__<x>/`
@@ -10,7 +10,8 @@ Lignes : s2s (graine 1) et s2v (déterministe), poses de `<resultats>/<sujet>/f5
 - `reconstruire --outil svrtk|nesvor|niftymic` : X reconstruit aux poses données, réglages par défaut sinon.
   SVRTK : `mirtk reconstruct … -transformations -no_registration` (Docker, comme `run_svrtk.py`) ; NeSVoR : `nesvor svr
   --input-slices --registration none --n-iter 1` (la première itération de sa SVR classique ne recale pas ; seule façon de figer les
-  poses) ; NiftyMIC : `niftymic_reconstruct_volume_from_slices --dir-input-mc` (Docker amd64, aucun recalage).
+  poses) ; NiftyMIC : `niftymic_reconstruct_volume_from_slices --dir-input-mc` (Docker amd64, aucun recalage) ; GSVR :
+  `run_gsvr.py --poses-figees` (mode coupes, `motion_correction: False`), qui lit directement le TSV de medoxide (pas d'export).
   Un volume présent n'est pas recalculé.
 
 Aucun identifiant de sujet dans le code.
@@ -36,7 +37,8 @@ sys.path.insert(0, SCRIPTS)
 from f52_matrice import stacks_du_sujet  # noqa: E402
 
 LIGNES = ("s2s", "s2v")
-OUTILS = ("svrtk", "nesvor", "niftymic")
+OUTILS = ("svrtk", "nesvor", "niftymic", "gsvr")
+SANS_EXPORT = ("gsvr",)  # lisent le TSV de medoxide
 
 
 def replis(n):
@@ -60,6 +62,8 @@ def exporter(args):
         stacks, masques = stacks_du_sujet(args.racine, sujet)
         for m, nom, indices, poses, base in cases(args, sujet):
             for x in args.outils:
+                if x in SANS_EXPORT:
+                    continue
                 d = f"{base}__{x}/poses"
                 if os.path.isdir(d) and os.listdir(d):
                     continue
@@ -127,16 +131,36 @@ def niftymic(args, stacks, masques, indices, case):
     return r.returncode
 
 
+def gsvr(args, stacks, masques, indices, case, poses):
+    """GSVR aux poses figées de medoxide ; sorties de GSVR dans `<case>/gsvr/`, volume (fond à 0) copié en `volume.nii.gz`."""
+    os.makedirs(case, exist_ok=True)
+    cmd = [args.python_gsvr, "-I", "-W", "ignore", f"{SCRIPTS}/run_gsvr.py", "--gsvr", args.gsvr, "--stacks",
+           *[stacks[i] for i in indices], "--masques", *[masques[i] for i in indices], "--sortie", f"{case}/gsvr",
+           "--poses-figees", poses]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    open(f"{case}/reconstruction.log", "w").write(r.stdout[-20000:] + "\n" + r.stderr[-5000:])
+    if r.returncode == 0:
+        shutil.copy(f"{case}/gsvr/gsvr.nii.gz", f"{case}/volume.nii.gz")
+    return r.returncode
+
+
 def reconstruire(args):
-    fonction = {"svrtk": svrtk, "nesvor": nesvor, "niftymic": niftymic}[args.outil]
+    fonction = {"svrtk": svrtk, "nesvor": nesvor, "niftymic": niftymic, "gsvr": gsvr}[args.outil]
     for sujet in args.sujets:
         stacks, masques = stacks_du_sujet(args.racine, sujet)
-        for m, nom, indices, _, base in cases(args, sujet):
+        for m, nom, indices, poses, base in cases(args, sujet):
             case = f"{base}__{args.outil}"
-            if os.path.exists(f"{case}/volume.nii.gz") or not os.path.isdir(f"{case}/poses"):
+            if os.path.exists(f"{case}/volume.nii.gz"):
                 continue
             debut = time.time()
-            code = fonction(args, stacks, masques, indices, case)
+            if args.outil in SANS_EXPORT:
+                if not os.path.exists(poses):
+                    continue
+                code = fonction(args, stacks, masques, indices, case, poses)
+            elif not os.path.isdir(f"{case}/poses"):
+                continue
+            else:
+                code = fonction(args, stacks, masques, indices, case)
             print(f"{time.strftime('%FT%T')} {sujet} {m} {nom} × {args.outil} : code {code}, {time.time() - debut:.0f} s", flush=True)
 
 
@@ -154,6 +178,8 @@ def main():
     p.add_argument("--plateforme", default="linux/arm64")
     p.add_argument("--nesvor", default=os.path.expanduser("~/Exp/oxide/svr/NeSVoR-0.5.0"))
     p.add_argument("--python-nesvor", default=os.path.expanduser("~/Exp/oxide/svr/nesvor-env/bin/python"))
+    p.add_argument("--gsvr", default=os.path.expanduser("~/Exp/oxide/svr/Gaussian-Primitives-for-Fast-SVR"))
+    p.add_argument("--python-gsvr", default=os.path.expanduser("~/Exp/oxide/svr/gsvr-env/bin/python"))
     args = p.parse_args()
     (exporter if args.etape == "exporter" else reconstruire)(args)
 
