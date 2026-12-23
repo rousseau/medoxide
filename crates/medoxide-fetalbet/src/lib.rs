@@ -358,7 +358,7 @@ pub fn default_model_path() -> Result<PathBuf, MaskError> {
 /// 1. lecture du volume (`input_path`) ;
 /// 2. rééchantillonnage à 1 mm dans le plan, puis normalisation par coupe ;
 /// 3. inférence par tuiles de 256×256 (recouvrement 50 %) avec le modèle dont
-///    les poids sont dans `model_path` (fichier `.bpk`, backend wgpu) ;
+///    les poids sont dans `model_path` (fichier `.bpk`), sur `device` ;
 /// 4. retour des logits sur la grille d'origine, puis argmax ;
 /// 5. écriture du masque (`uint8`, même affine que l'entrée) dans `output_path`.
 ///
@@ -373,17 +373,12 @@ pub fn default_model_path() -> Result<PathBuf, MaskError> {
 /// si l'entrée est invalide ; `MaskError::ModelDownload` si le téléchargement des
 /// poids par défaut échoue. Un fichier de poids présent mais invalide fait
 /// paniquer le chargement du modèle (code généré).
-/// Device du réseau : CUDA si le crate est compilé avec la feature `cuda` et qu'un pilote NVIDIA est chargé, sinon le GPU
-/// par wgpu (Metal sur Mac, Vulkan sous Linux ; à défaut de GPU, wgpu se rabat sur un rendu logiciel).
-fn appareil() -> Device {
-    #[cfg(feature = "cuda")]
-    if medoxide_core::machine::gpu_nvidia() {
-        return Device::cuda(0);
-    }
-    Device::wgpu(burn::tensor::DeviceKind::DefaultDevice)
-}
-
-pub fn segment(input_path: &Path, output_path: &Path, model_path: Option<&Path>) -> Result<(), MaskError> {
+pub fn segment(
+    input_path: &Path,
+    output_path: &Path,
+    model_path: Option<&Path>,
+    device: &Device,
+) -> Result<(), MaskError> {
     if let Some(chemin) = model_path {
         if !chemin.exists() {
             return Err(MaskError::ModelNotFound(chemin.to_path_buf()));
@@ -409,9 +404,8 @@ pub fn segment(input_path: &Path, output_path: &Path, model_path: Option<&Path>)
     let mut prep = resample_in_plane(&volume, spacing);
     normalize_slices(&mut prep);
 
-    let device = appareil();
-    let modele = model::Model::from_file(&model_path, &device);
-    let logits = infer_logits(&modele, &device, &prep);
+    let modele = model::Model::from_file(&model_path, device);
+    let logits = infer_logits(&modele, device, &prep);
 
     let masque = logits_to_mask(&logits, spacing, (nx, ny));
     write_mask(output_path, &masque, input_path)
@@ -452,6 +446,15 @@ pub fn taches_bids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le réseau tourne sur CPU, sans GPU : une coupe, poids au hasard (ceux publiés ne sont pas dans le dépôt).
+    #[test]
+    fn the_network_runs_on_the_cpu() {
+        let cpu = Device::flex();
+        let logits = infer_logits(&model::Model::new(&cpu), &cpu, &Array3::ones((20, 16, 1)));
+        assert_eq!(logits.dim(), (2, 20, 16, 1));
+        assert!(logits.iter().all(|v| v.is_finite()));
+    }
 
     /// Pile à `qform` seul (`sform_code = 0`) : `segment` ne lit de l'en-tête que les pas des voxels (`pixdim`), et le masque écrit reprend l'en-tête de la pile (`write_mask`) : même `qform`, donc, par la règle de `affine_nifti` (sform, sinon qform, sinon pixdim), la même affine que la pile. Le SVR lit ensuite pile et masque avec cette règle.
     #[test]
@@ -833,6 +836,7 @@ mod tests {
             Path::new("in.nii.gz"),
             Path::new("out.nii.gz"),
             Some(Path::new("n_existe_pas.bpk")),
+            &Device::flex(),
         );
         assert!(matches!(r, Err(MaskError::ModelNotFound(_))));
     }
@@ -849,6 +853,7 @@ mod tests {
             Path::new("n_existe_pas.nii.gz"),
             Path::new("/dossier_inexistant_medoxide/masque.nii.gz"),
             Some(Path::new(&format!("{racine}/models/attunet.bpk"))),
+            &Device::flex(),
         );
         assert!(matches!(r, Err(MaskError::OutputDirNotFound(_))), "{r:?}");
     }
@@ -862,7 +867,8 @@ mod tests {
 
         let debut = std::time::Instant::now();
         let poids = format!("{racine}/models/attunet.bpk");
-        segment(Path::new(&entree), &sortie, Some(Path::new(&poids))).unwrap();
+        let device = Device::wgpu(burn::tensor::DeviceKind::DefaultDevice);
+        segment(Path::new(&entree), &sortie, Some(Path::new(&poids)), &device).unwrap();
         let duree = debut.elapsed();
 
         let masque: Array3<u8> = read_volume(&sortie).unwrap().mapv(|v| v as u8);

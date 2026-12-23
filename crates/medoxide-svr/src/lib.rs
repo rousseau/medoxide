@@ -67,6 +67,8 @@ pub enum SvrError {
     MaskGridMismatch { path: PathBuf, detail: String },
     /// Le masque cérébral ne contient aucun voxel.
     EmptyMask(PathBuf),
+    /// Le stack contient des voxels NaN ou infinis, qui contamineraient tout le volume ; contient leur nombre.
+    NonFiniteVoxels { path: PathBuf, count: usize },
     /// L'affine d'un volume n'est pas inversible (ou contient des valeurs non finies).
     SingularVolumeAffine,
     /// Le stack n'a pas de masque cérébral attaché (nécessaire pour le placer dans un groupe).
@@ -124,6 +126,11 @@ impl std::fmt::Display for SvrError {
                 write!(f, "{} : masque incompatible avec le stack ({detail})", path.display())
             }
             SvrError::EmptyMask(p) => write!(f, "{} : masque vide", p.display()),
+            SvrError::NonFiniteVoxels { path, count } => write!(
+                f,
+                "{} : {count} voxel(s) NaN ou infini(s) ; les remplacer (par 0 dans le fond, par exemple) avant la reconstruction",
+                path.display()
+            ),
             SvrError::SingularVolumeAffine => write!(f, "affine de volume non inversible ou non finie"),
             SvrError::NoMask(p) => write!(f, "{} : pas de masque cérébral attaché", p.display()),
             SvrError::InvalidPsf => write!(f, "PSF invalide : écart type non strictement positif ou axe non fini"),
@@ -1027,6 +1034,13 @@ impl Stack {
         }
 
         let data = read_volume(path).map_err(lecture)?;
+        let count = data.iter().filter(|v| !v.is_finite()).count();
+        if count > 0 {
+            return Err(SvrError::NonFiniteVoxels {
+                path: path.to_path_buf(),
+                count,
+            });
+        }
         Ok(Stack {
             path: path.to_path_buf(),
             data,
@@ -1483,6 +1497,24 @@ mod tests {
         let lignes = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]; // colonne 1 nulle
         ecrire_3d(&f, &en_tete(lignes, [1.0, 0.0, 1.0], 1));
         assert!(matches!(Stack::read(&f), Err(SvrError::DegenerateAffine(_))));
+    }
+
+    /// Un voxel NaN ou infini est refusé à la lecture, avec leur nombre : un seul rendrait tout le volume NaN, ou ferait paniquer l'estimation du biais.
+    #[test]
+    fn rejects_non_finite_voxels() {
+        let t = Temp::new("non_finis");
+        let f = t.fichier("s.nii.gz");
+        let mut data = Array3::<f32>::from_elem((4, 3, 2), 1.0);
+        data[[1, 1, 0]] = f32::NAN;
+        data[[2, 1, 1]] = f32::INFINITY;
+        WriterOptions::new(&f)
+            .reference_header(&en_tete(DIAG, [1.0, 2.0, 3.0], 1))
+            .write_nifti(&data)
+            .unwrap();
+        assert!(matches!(
+            Stack::read(&f),
+            Err(SvrError::NonFiniteVoxels { count: 2, .. })
+        ));
     }
 
     #[test]

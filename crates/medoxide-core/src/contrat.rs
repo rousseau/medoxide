@@ -239,7 +239,7 @@ pub const FETALBET: Commande = Commande {
         None,
     )],
     gpu: "optional",
-    parametre_calcul: None,
+    parametre_calcul: Some("device"),
     chemins_libres: &["input", "output"],
     basiques: &[],
 };

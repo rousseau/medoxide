@@ -15,7 +15,7 @@ use crate::bias::{estimate_bias_fields, BiasConfig, BiasFields};
 use crate::consensus::{fuse_runs, S2sConsensus};
 use crate::diff::RobustConfig;
 use crate::poses_externes::PosesExternes;
-use crate::recon::{reconstruction_grid, GridSpec, ReconstructionProblem, SlicePoses};
+use crate::recon::{reconstruction_grid, Convergence, GridSpec, ReconstructionProblem, SlicePoses};
 use crate::s2s::{phase, register_slices_s2s, S2sConfig};
 use crate::{Stack, SvrError};
 
@@ -254,6 +254,15 @@ pub struct ReconstructionOutput {
     pub slices: Vec<SliceReport>,
     /// Coupes `(stack, coupe)` retirées de la reconstruction pour leur faible concordance (`s2s_exclude_fraction`, voir `slices_to_exclude`), triées ; vide si l'option est désactivée ou si le mouvement est estimé par coupe-volume.
     pub excluded: Vec<(usize, usize)>,
+    /// Arrêt du gradient conjugué de la dernière reconstruction, celle qui donne `volume`. `converged = false` : le volume n'est pas résolu à `cg_tolerance`.
+    pub convergence: Convergence,
+}
+
+/// Un volume et l'arrêt du gradient conjugué qui l'a donné.
+#[derive(Debug, Clone)]
+pub(crate) struct Reconstruction {
+    pub(crate) volume: Array3<f64>,
+    pub(crate) convergence: Convergence,
 }
 
 impl ReconstructionOutput {
@@ -380,7 +389,11 @@ impl ReconstructionOutput {
 ///
 /// # Erreurs
 /// [`SvrError::DuplicateStackName`] avec le nom répété.
-pub(crate) fn stack_names(stacks: &[Stack]) -> Result<Vec<String>, SvrError> {
+/// Noms des stacks dans les fichiers de sortie (nom de fichier sans extension), dans leur ordre. À appeler avant le calcul quand des tableaux seront écrits.
+///
+/// # Erreurs
+/// [`SvrError::DuplicateStackName`] si deux stacks ont le même nom.
+pub fn stack_names(stacks: &[Stack]) -> Result<Vec<String>, SvrError> {
     let noms: Vec<String> = stacks
         .iter()
         .map(|s| medoxide_core::bids::nom_de_pile(s.path()))
@@ -435,10 +448,11 @@ pub fn reconstruct(
                 let excluded = slices_to_exclude(&slices, config.s2s_exclude_fraction);
                 return Ok(ReconstructionOutput {
                     grid,
-                    volume,
+                    volume: volume.volume,
                     poses,
                     slices,
                     excluded,
+                    convergence: volume.convergence,
                 });
             }
             let biais = BiasConfig::default();
@@ -470,10 +484,11 @@ pub fn reconstruct(
             let excluded = slices_to_exclude(&slices, config.s2s_exclude_fraction);
             Ok(ReconstructionOutput {
                 grid,
-                volume,
+                volume: volume.volume,
                 poses,
                 slices,
                 excluded,
+                convergence: volume.convergence,
             })
         }
         Motion::SliceToVolume => {
@@ -486,17 +501,21 @@ pub fn reconstruct(
             let volume = if config.edge_kappa > 0.0 {
                 reconstruct_with_poses(&grid, stacks, &result.poses, config)?
             } else {
-                result.volume
+                Reconstruction {
+                    volume: result.volume,
+                    convergence: result.convergence,
+                }
             };
             let (utilises, volume) = scale_refinement(&grid, stacks.to_vec(), &result.poses, volume, config)?;
             let volume = robust_refinement(&grid, &utilises, &result.poses, volume, config)?;
             let slices = result.cycles.last().map(|r| r.slices.clone()).unwrap_or_default();
             Ok(ReconstructionOutput {
                 grid,
-                volume,
+                volume: volume.volume,
                 poses: result.poses,
                 slices,
                 excluded: Vec::new(),
+                convergence: volume.convergence,
             })
         }
     }
@@ -576,10 +595,11 @@ pub fn reconstruct_with_external_poses(
         .collect();
     Ok(ReconstructionOutput {
         grid,
-        volume,
+        volume: volume.volume,
         poses,
         slices: Vec::new(),
         excluded,
+        convergence: volume.convergence,
     })
 }
 
@@ -821,13 +841,13 @@ pub(crate) fn scale_refinement(
     grid: &GridSpec,
     stacks: Vec<Stack>,
     poses: &SlicePoses,
-    volume: Array3<f64>,
+    volume: Reconstruction,
     config: &ReconstructionConfig,
-) -> Result<(Vec<Stack>, Array3<f64>), SvrError> {
+) -> Result<(Vec<Stack>, Reconstruction), SvrError> {
     let (mut courants, mut courant) = (stacks, volume);
     for tour in 0..config.slice_scale_rounds {
-        let ref_volume =
-            crate::Volume::new(courant.mapv(|v| v as f32), grid.affine).expect("l'affine d'une grille est inversible");
+        let ref_volume = crate::Volume::new(courant.volume.mapv(|v| v as f32), grid.affine)
+            .expect("l'affine d'une grille est inversible");
         let echelles = crate::recon::estimate_slice_scales(&courants, poses, &ref_volume)?;
         if std::env::var_os("MEDX_S2S_TRACE").is_some() {
             let ln: Vec<f64> = echelles.iter().flatten().map(|s| s.ln()).collect();
@@ -854,12 +874,12 @@ pub(crate) fn robust_refinement(
     grid: &GridSpec,
     stacks: &[Stack],
     poses: &SlicePoses,
-    volume: Array3<f64>,
+    volume: Reconstruction,
     config: &ReconstructionConfig,
-) -> Result<Array3<f64>, SvrError> {
+) -> Result<Reconstruction, SvrError> {
     let mut courant = volume;
     for tour in 0..config.robust_rounds {
-        let (reduits, bilan) = trim_outliers(grid, stacks, poses, &courant, config.robust_threshold);
+        let (reduits, bilan) = trim_outliers(grid, stacks, poses, &courant.volume, config.robust_threshold);
         if std::env::var_os("MEDX_S2S_TRACE").is_some() {
             eprintln!(
                 "rejet robuste, tour {} : {} pixels sur {} écartés ({:.2} %), {} coupes entières",
@@ -979,25 +999,25 @@ pub(crate) fn reconstruct_with_poses(
     stacks: &[Stack],
     poses: &SlicePoses,
     config: &ReconstructionConfig,
-) -> Result<Array3<f64>, SvrError> {
+) -> Result<Reconstruction, SvrError> {
     let mut problem =
         ReconstructionProblem::with_poses_covered(grid, stacks, poses, config.alpha, config.min_stack_coverage)?;
     let x0 = problem.initial_guess();
-    if config.edge_kappa > 0.0 {
-        Ok(problem
-            .conjugate_gradient_edge_preserving(
-                &x0,
-                config.cg_max_iterations,
-                config.cg_tolerance,
-                config.edge_outer,
-                config.edge_kappa,
-            )
-            .x)
+    let resultat = if config.edge_kappa > 0.0 {
+        problem.conjugate_gradient_edge_preserving(
+            &x0,
+            config.cg_max_iterations,
+            config.cg_tolerance,
+            config.edge_outer,
+            config.edge_kappa,
+        )
     } else {
-        Ok(problem
-            .conjugate_gradient(&x0, config.cg_max_iterations, config.cg_tolerance)
-            .x)
-    }
+        problem.conjugate_gradient(&x0, config.cg_max_iterations, config.cg_tolerance)
+    };
+    Ok(Reconstruction {
+        convergence: resultat.convergence(),
+        volume: resultat.x,
+    })
 }
 
 /// Réglages du recalage coupe-coupe correspondant à `config`.

@@ -12,7 +12,7 @@ use crate::diff::{
     VolumeTensors, SIGMA_SIMILARITE_LOCALE_MM,
 };
 use crate::recon::{
-    adjoint_sums, normalized_adjoint_with_poses, GridSpec, ReconstructionProblem, SlicePoses, SUPPORT_MIN,
+    adjoint_sums, normalized_adjoint_with_poses, Convergence, GridSpec, ReconstructionProblem, SlicePoses, SUPPORT_MIN,
 };
 use crate::{Stack, SvrError, Volume};
 
@@ -1054,6 +1054,8 @@ pub struct LoopResult {
     pub poses: SlicePoses,
     /// Dernière reconstruction, sur la grille.
     pub volume: Array3<f64>,
+    /// Arrêt du gradient conjugué de cette dernière reconstruction.
+    pub convergence: Convergence,
     /// Rapport du recalage de chaque cycle (`config.cycles` rapports).
     pub cycles: Vec<AlignmentReport>,
     /// Itérations du gradient conjugué de chaque reconstruction faite (`config.cycles + 1` valeurs, moins celles sautées par `skip_unused_reconstructions`).
@@ -1083,6 +1085,7 @@ pub fn reconstruct_with_motion_correction(
 ) -> Result<LoopResult, SvrError> {
     let mut poses = initial.clone();
     let mut x: Option<Array3<f64>> = None;
+    let mut convergence = None;
     let mut hors_stack: Vec<Option<Array3<f64>>> = vec![None; stacks.len()]; // démarrage à chaud de chaque reconstruction « sans le stack s »
     let (mut rapports, mut iterations, mut remplacements) = (Vec::new(), Vec::new(), Vec::new());
     for c in 0..=config.cycles {
@@ -1101,6 +1104,7 @@ pub fn reconstruct_with_motion_correction(
             let depart = x.take().unwrap_or_else(|| probleme.initial_guess());
             let resultat = probleme.conjugate_gradient(&depart, config.cg_max_iterations, config.cg_tolerance);
             iterations.push(resultat.iterations);
+            convergence = Some(resultat.convergence());
             observateur(c, &resultat.x, &poses);
             Some(resultat)
         };
@@ -1150,6 +1154,7 @@ pub fn reconstruct_with_motion_correction(
     Ok(LoopResult {
         poses,
         volume: x.expect("au moins une reconstruction"),
+        convergence: convergence.expect("au moins une reconstruction"),
         cycles: rapports,
         cg_iterations: iterations,
         pose_replacements: remplacements,

@@ -535,6 +535,28 @@ pub struct CgResult {
     pub converged: bool,
 }
 
+/// Arrêt du gradient conjugué, sans la solution : ce qu'il faut garder pour savoir si un volume est résolu à la tolérance demandée.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Convergence {
+    /// Nombre d'itérations effectuées.
+    pub iterations: usize,
+    /// Résidu relatif `‖b − H x‖ / ‖b‖` à l'arrêt.
+    pub relative_residual: f64,
+    /// `true` si la tolérance a été atteinte avant la limite d'itérations.
+    pub converged: bool,
+}
+
+impl CgResult {
+    /// Résumé de l'arrêt (itérations, résidu final, tolérance atteinte ou non).
+    pub fn convergence(&self) -> Convergence {
+        Convergence {
+            iterations: self.iterations,
+            relative_residual: self.residual_history.last().copied().unwrap_or(f64::NAN),
+            converged: self.converged,
+        }
+    }
+}
+
 /// Produit scalaire de deux tableaux de même forme.
 fn dot(a: &Array3<f64>, b: &Array3<f64>) -> f64 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
@@ -603,6 +625,18 @@ impl<'a> ReconstructionProblem<'a> {
             if !d {
                 *v = 0.0;
             }
+        }
+        // Second membre nul (données toutes nulles) : la solution est 0, et le résidu relatif serait 0/0.
+        if norme_b == 0.0 {
+            x.fill(0.0);
+            observateur(0, &x);
+            return CgResult {
+                objective_history: vec![self.evaluate(&x).value()],
+                x,
+                iterations: 0,
+                residual_history: vec![0.0],
+                converged: true,
+            };
         }
         observateur(0, &x);
         let depart = self.evaluate(&x);
@@ -1690,6 +1724,46 @@ mod tests {
             assert_eq!(r.iterations, k);
         }
         assert!(suivi.windows(2).all(|w| w[1] < w[0]), "{suivi:?}");
+    }
+
+    /// Données toutes nulles : la solution est 0, atteinte sans itération (sans garde, le résidu relatif 0/0 rendait un volume NaN).
+    #[test]
+    fn conjugate_gradient_on_zero_data_returns_zero() {
+        let t = Temp::new("cg_donnees_nulles");
+        let (grille, mut stacks) = petit_probleme(&t);
+        for s in &mut stacks {
+            s.data.fill(0.0);
+        }
+        let probleme = ReconstructionProblem::new(&grille, &stacks, 0.7).unwrap();
+        let r = probleme.conjugate_gradient(&Array3::from_elem(grille.dims, 3.0), 20, 1e-4);
+        assert!(r.x.iter().all(|&v| v == 0.0));
+        assert!(r.converged && r.iterations == 0);
+        assert_eq!(r.convergence().relative_residual, 0.0);
+    }
+
+    /// Une limite d'itérations trop basse se lit dans le résultat de la chaîne ; une limite suffisante, avec une tolérance large, aussi.
+    #[test]
+    fn the_pipeline_reports_whether_the_solver_converged() {
+        use crate::pipeline::{reconstruct_with_poses, ReconstructionConfig};
+        let t = Temp::new("convergence");
+        let (grille, stacks) = petit_probleme(&t);
+        let poses = SlicePoses::identity(&stacks);
+        let arret = |max, tol| {
+            let config = ReconstructionConfig {
+                alpha: 0.7,
+                min_stack_coverage: 1,
+                cg_max_iterations: max,
+                cg_tolerance: tol,
+                ..Default::default()
+            };
+            reconstruct_with_poses(&grille, &stacks, &poses, &config)
+                .unwrap()
+                .convergence
+        };
+        let court = arret(1, 1e-9);
+        assert!(!court.converged && court.iterations == 1 && court.relative_residual > 1e-9);
+        let long = arret(300, 1e-3);
+        assert!(long.converged && long.iterations < 300 && long.relative_residual <= 1e-3);
     }
 
     /// Zéro itération : le départ restreint au domaine, avec un historique d'une valeur.
@@ -4404,7 +4478,8 @@ mod tests {
             robust_rounds: 1,
             ..Default::default()
         };
-        let x = crate::pipeline::reconstruct_with_poses(&grille, &propres, &vraies, &config).unwrap();
+        let depart = crate::pipeline::reconstruct_with_poses(&grille, &propres, &vraies, &config).unwrap();
+        let x = depart.volume.clone();
         // corruption : coupe sombre (stack 0), pics (stack 1)
         let masque_u8 = |s: &Stack| s.brain_mask().unwrap().voxels().mapv(u8::from);
         let (kc, kp) = (propres[0].dim().2 / 2, propres[1].dim().2 / 2);
@@ -4496,9 +4571,13 @@ mod tests {
             robust_rounds: 0,
             ..config.clone()
         };
-        let rendu = robust_refinement(&grille, &corrompus, &vraies, x.clone(), &zero).unwrap();
+        let rendu = robust_refinement(&grille, &corrompus, &vraies, depart.clone(), &zero)
+            .unwrap()
+            .volume;
         assert_eq!(rendu, x, "(f) 0 tour : volume inchangé");
-        let un_tour = robust_refinement(&grille, &corrompus, &vraies, x.clone(), &config).unwrap();
+        let un_tour = robust_refinement(&grille, &corrompus, &vraies, depart.clone(), &config)
+            .unwrap()
+            .volume;
         let ecart = un_tour
             .iter()
             .zip(x.iter())
@@ -4511,7 +4590,7 @@ mod tests {
     /// la branche avec correction de biais en fait autant (volume différent de celui à 0 tour).
     #[test]
     fn the_pipeline_applies_the_robust_refinement_after_the_final_reconstruction() {
-        use crate::pipeline::{reconstruct, robust_refinement, Motion, ReconstructionConfig};
+        use crate::pipeline::{reconstruct, robust_refinement, Motion, Reconstruction, ReconstructionConfig};
         let t = Temp::new("rejet_robuste_pipeline");
         let (stacks, _) = jeu_de_blobs_pour_s2s(&t);
         let device = burn::tensor::Device::flex().autodiff();
@@ -4543,7 +4622,16 @@ mod tests {
             ..base.clone()
         };
         let avec = reconstruct(&stacks, &un, &device).unwrap();
-        let attendu = robust_refinement(&zero.grid, &stacks, &zero.poses, zero.volume.clone(), &un).unwrap();
+        let depart = Reconstruction {
+            volume: zero.volume.clone(),
+            convergence: zero.convergence,
+        };
+        let attendu = robust_refinement(&zero.grid, &stacks, &zero.poses, depart, &un).unwrap();
+        assert_eq!(
+            avec.convergence, attendu.convergence,
+            "arrêt de la dernière reconstruction"
+        );
+        let attendu = attendu.volume;
         assert_eq!(
             ecart(&avec.volume, &attendu),
             0.0,
@@ -4581,7 +4669,7 @@ mod tests {
     /// Câblage de l'échelle par coupe dans `pipeline::reconstruct` (blobs, coupe-coupe, un balayage) : avec `slice_scale_rounds = 1`, le volume rendu égale EXACTEMENT `scale_refinement` appliqué au volume et aux poses du même appel à 0 tour (branches sans et avec correction de biais), et diffère du volume à 0 tour.
     #[test]
     fn the_pipeline_applies_the_slice_scale_refinement_after_the_final_reconstruction() {
-        use crate::pipeline::{reconstruct, scale_refinement, Motion, ReconstructionConfig};
+        use crate::pipeline::{reconstruct, scale_refinement, Motion, Reconstruction, ReconstructionConfig};
         let t = Temp::new("echelle_pipeline");
         let (propres, _) = jeu_de_blobs_pour_s2s(&t);
         let facteurs = facteurs_injectes(&propres, 0.15, 4242);
@@ -4621,7 +4709,16 @@ mod tests {
             ..base.clone()
         };
         let avec = reconstruct(&stacks, &un, &device).unwrap();
-        let (_, attendu) = scale_refinement(&zero.grid, stacks.clone(), &zero.poses, zero.volume.clone(), &un).unwrap();
+        let depart = Reconstruction {
+            volume: zero.volume.clone(),
+            convergence: zero.convergence,
+        };
+        let (_, attendu) = scale_refinement(&zero.grid, stacks.clone(), &zero.poses, depart, &un).unwrap();
+        assert_eq!(
+            avec.convergence, attendu.convergence,
+            "arrêt de la dernière reconstruction"
+        );
+        let attendu = attendu.volume;
         assert_eq!(
             ecart(&avec.volume, &attendu),
             0.0,
@@ -4938,7 +5035,9 @@ mod tests {
                 min_stack_coverage: 1,
                 ..Default::default()
             };
-            let obtenu = reconstruct_with_poses(&grille, &stacks, &poses, &config).unwrap();
+            let obtenu = reconstruct_with_poses(&grille, &stacks, &poses, &config)
+                .unwrap()
+                .volume;
             let ecart = relatif(&obtenu, &direct(alpha, max, tol));
             assert!(
                 ecart < 1e-9,
@@ -4991,6 +5090,11 @@ mod tests {
             poses: vraies.clone(),
             slices: rapports.clone(),
             excluded: vec![(0, 5), (1, 3)],
+            convergence: Convergence {
+                iterations: 12,
+                relative_residual: 5e-5,
+                converged: true,
+            },
         };
         // (a) volume
         let chemin = t.fichier("volume.nii.gz");
@@ -5194,6 +5298,11 @@ mod tests {
             poses,
             slices: Vec::new(),
             excluded: Vec::new(),
+            convergence: Convergence {
+                iterations: 300,
+                relative_residual: 0.25,
+                converged: false,
+            },
         };
         let fichiers = crate::sortie::fichiers_bids(&t.fichier("etude/sourcedata"), None, "01", Some("A")).unwrap();
         let generateur = Generateur::new("medx svr recon")
@@ -5222,6 +5331,10 @@ mod tests {
             "\"MotionMode\": \"s2s\"",
             "\"ResolutionMm\": 0.8",
             "\"alpha\": 0.05",
+            "\"Solver\"",
+            "\"Iterations\": 300",
+            "\"RelativeResidual\": 0.25",
+            "\"Converged\": false",
             "\"CommandLine\": \"medx svr recon --bids etude/sourcedata\"",
             "\"MotionConvention\"",
             "coupe → monde = M · A · T(0, 0, k)",
@@ -5263,7 +5376,9 @@ mod tests {
             min_stack_coverage: 1,
             ..Default::default()
         };
-        let obtenu = reconstruct_with_poses(&grille, &stacks, &poses, &config).unwrap();
+        let obtenu = reconstruct_with_poses(&grille, &stacks, &poses, &config)
+            .unwrap()
+            .volume;
         let mut p = ReconstructionProblem::with_poses(&grille, &stacks, &poses, 0.7).unwrap();
         let x0 = p.initial_guess();
         let direct = p.conjugate_gradient_edge_preserving(&x0, 25, 1e-6, 2, 1.5).x;
@@ -5277,7 +5392,8 @@ mod tests {
                 ..config.clone()
             },
         )
-        .unwrap();
+        .unwrap()
+        .volume;
         let q = ReconstructionProblem::with_poses(&grille, &stacks, &poses, 0.7).unwrap();
         let tik_direct = q.conjugate_gradient(&q.initial_guess(), 25, 1e-6).x;
         assert_eq!(tikhonov, tik_direct);
@@ -7161,7 +7277,9 @@ mod tests {
                             .collect();
                         std::fs::create_dir_all(dossier).unwrap();
                         for (etiquette, piles) in [("base", &travail), ("oracle", &oracle)] {
-                            let x = crate::pipeline::reconstruct_with_poses(&grille, piles, &poses, &reglages).unwrap();
+                            let x = crate::pipeline::reconstruct_with_poses(&grille, piles, &poses, &reglages)
+                                .unwrap()
+                                .volume;
                             let h = en_tete(&grille.affine, [grille.resolution_mm as f32; 3]);
                             WriterOptions::new(
                                 Path::new(dossier).join(format!("{modele}_{a}_{graine}_{etiquette}.nii.gz")),
@@ -7605,7 +7723,9 @@ mod tests {
         let grille = reconstruction_grid(&tous, config.resolution_mm, config.margin_mm).unwrap();
         let champs = crate::bias::estimate_bias_fields(&tous, &poses, &crate::bias::BiasConfig::default()).unwrap();
         let corriges = crate::pipeline::correct_stacks(&tous, &champs, config.s2s_bias_min_reduction);
-        let volume = crate::pipeline::reconstruct_with_poses(&grille, &corriges, &poses, &config).unwrap();
+        let volume = crate::pipeline::reconstruct_with_poses(&grille, &corriges, &poses, &config)
+            .unwrap()
+            .volume;
         ecrire_image_grille(
             Path::new(&std::env::var("MEDOXIDE_SORTIE").expect("MEDOXIDE_SORTIE")),
             &volume,
@@ -9208,7 +9328,8 @@ mod tests {
             &sans.poses,
             &base,
         )
-        .unwrap();
+        .unwrap()
+        .volume;
         let ecart_volume = |a: &Array3<f64>, b: &Array3<f64>| {
             a.iter()
                 .zip(b.iter())
@@ -9262,7 +9383,8 @@ mod tests {
             &sans_b.poses,
             &avec_biais,
         )
-        .unwrap();
+        .unwrap()
+        .volume;
         assert!(
             ecart_volume(&avec_b.volume, &attendu_b) < 1e-9,
             "avec correction de biais, l'exclusion doit porter sur les stacks corrigés : {}",
@@ -9274,7 +9396,8 @@ mod tests {
             &sans_b.poses,
             &avec_biais,
         )
-        .unwrap();
+        .unwrap()
+        .volume;
         assert!(
             ecart_volume(&sur_bruts, &attendu_b) > 1e-9,
             "la correction de biais doit changer le volume (sinon le test ne distingue pas stacks corrigés et bruts)"

@@ -15,6 +15,7 @@ La commande reste silencieuse pendant le calcul, puis affiche `Masque écrit dan
 | `--input` | Volume NIfTI d'entrée. |
 | `--output` | Masque NIfTI de sortie. Son dossier doit exister. |
 | `--model` | Poids du modèle (facultatif). À défaut : variable `MEDOXIDE_MODEL`, puis le cache, où ils sont téléchargés au premier lancement ([Installation](installation.md#poids-du-modèle)). |
+| `--device` | Machine de calcul : `cuda`, `wgpu` ou `cpu`. À défaut : CUDA si medx est compilé avec et qu'un GPU NVIDIA est là, sinon le GPU sous macOS, sinon le CPU. |
 
 ## Entrée et sortie
 
