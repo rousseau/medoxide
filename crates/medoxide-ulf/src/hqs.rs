@@ -7,11 +7,16 @@
 //! 3. étape « données » : (M Aᴴ A M + α_k) u = M Aᴴ y + α_k z, gradient conjugué depuis z ;
 //! 4. étape « a priori » : z = M · D(u, σ_k) (sans a priori : z = M u).
 //!
+//! Attache robuste (facultative, [`crate::robuste`]) : à partir de l'itération `debut`, avant l'étape « données », les
+//! facteurs de Cauchy de chaque acquisition sont recalculés sur les résidus de z (moindres carrés repondérés).
+//!
 //! Sorties : z et u de la dernière itération ; le volume final est u + α (z − u), α = 1 ou 0,5 ([`melange`]).
 
 use burn::prelude::*;
 
 use crate::multiplan::{gradient_conjugue, normal, second_membre, PlanSr};
+use crate::poids::PonderationK;
+use crate::robuste::{facteurs_plan, part_attenuee, ReglagesRobustes};
 use crate::sensibilites::{appliquer_profil, echelle_plan, mettre_a_jour, mettre_a_l_echelle, normaliser_echelles};
 
 /// Réglages de PnP-HQS (`mo_sr1mm` : `N_ITER`, `CG_ITER`, `LAM`, `SIGMA_START`, `SIGMA_END`, `PHASE_MM`).
@@ -30,6 +35,8 @@ pub struct ReglagesHqs {
     pub gain: bool,
     /// Sensibilités figées (pas de mise à jour).
     pub sensibilites_figees: bool,
+    /// Attache robuste aux résidus ; `None` (défaut) : moindres carrés.
+    pub robuste: Option<ReglagesRobustes>,
 }
 
 impl Default for ReglagesHqs {
@@ -44,6 +51,7 @@ impl Default for ReglagesHqs {
             lissage_phase_mm: 4.0,
             gain: true,
             sensibilites_figees: false,
+            robuste: None,
         }
     }
 }
@@ -82,6 +90,26 @@ pub struct Iteration {
     pub k: usize,
     pub sigma_k: f64,
     pub gains: Vec<f64>,
+    /// Attache robuste : part des voxels de la grille mesurée dont le facteur est sous 1/2, (reg, inv) par plan ; vide
+    /// avant `debut` ou sans attache robuste.
+    pub attenues: Vec<[f64; 2]>,
+}
+
+/// Recalcule les facteurs robustes de chaque plan sur les résidus de `z` ; retourne la part atténuée par acquisition.
+pub fn mettre_a_jour_robustes(plans: &mut [PlanSr], z: &Tensor<3>, reglages: &ReglagesRobustes) -> Vec<[f64; 2]> {
+    plans
+        .iter_mut()
+        .map(|p| {
+            let f = facteurs_plan(&p.op, &p.r.direct(z), &p.y, reglages);
+            let parts = [part_attenuee(&f[0]), part_attenuee(&f[1])];
+            let base = p.k.take().unwrap_or_else(|| {
+                let (device, dtype) = (p.y[0].re.device(), p.y[0].re.dtype());
+                PonderationK::uniforme(p.y[0].re.dims(), &device, dtype)
+            });
+            p.k = Some(base.avec_facteurs(f));
+            parts
+        })
+        .collect()
 }
 
 /// PnP-HQS : `init` (grille de référence), `masque` (support), σ_HR et σ_y (bruit des données sur la grille fine et
@@ -110,6 +138,10 @@ where
         } else {
             mettre_a_jour_sensibilites(plans, &z, reglages.lissage_phase_mm, reglages.gain)
         };
+        let attenues = match &reglages.robuste {
+            Some(r) if k >= r.debut => mettre_a_jour_robustes(plans, &z, r),
+            _ => Vec::new(),
+        };
         let b = second_membre(plans) * masque.clone();
         let sigma_k = reglages.sigma(k, sigma_hr);
         let alpha = reglages.lam * (sigma_y / sigma_k).powi(2);
@@ -121,7 +153,12 @@ where
             reglages.n_cg,
         );
         z = debruiteur(&u, sigma_k) * masque.clone();
-        suivi(&Iteration { k, sigma_k, gains });
+        suivi(&Iteration {
+            k,
+            sigma_k,
+            gains,
+            attenues,
+        });
     }
     (z, u)
 }

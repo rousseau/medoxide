@@ -4,7 +4,11 @@
 //! - Profil : écart-type du bruit (par partie réelle et imaginaire, images de la TF inverse centrée unitaire) en fonction
 //!   de la position de lecture, estimé dans le fond (complément du support de l'objet érodé d'un voxel) par
 //!   1,4826 × MAD coupe par coupe, coupes manquantes remplies par la plus proche, puis lissage gaussien.
-//! - σ_p : moyenne quadratique du profil, estimé sur la paire fenêtrée, sur le masque de l'objet.
+//! - Miroir (M1, fmi `ae6d2e7`) : inv est acquise avec la lecture inversée, son profil est celui de reg retourné
+//!   (x ↔ N−1−x). L'estimation regroupe reg[x] et inv[N−1−x] et rend le profil dans l'orientation de reg ;
+//!   [`profil_miroir`] donne celui de chaque acquisition ou de la paire.
+//! - σ_p : moyenne quadratique du profil de la paire ([`Acq::Paire`]), estimé sur la paire fenêtrée, sur le masque de
+//!   l'objet.
 //! - ρ : rapport des écarts-types du bruit après et avant zéro-remplissage à 1 mm, au centre de la lecture ; fmi le
 //!   tire de quatre réalisations, on en calcule ici l'espérance exacte.
 //!
@@ -23,16 +27,40 @@ pub const VOXELS_FOND_MIN: usize = 200;
 /// Écart-type (échantillons) du lissage du profil.
 pub const LISSAGE_PROFIL: f64 = 3.0;
 
+/// Acquisition dont on veut le profil (`mirror_profile` de fmi).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Acq {
+    /// reg : le profil tel qu'estimé.
+    Reg,
+    /// inv (lecture inversée) : le profil retourné.
+    Inv,
+    /// Grandeur commune à la paire : moyenne quadratique des deux, √((p² + p̃²) / 2).
+    Paire,
+}
+
+/// Profil de lecture de l'acquisition `acq`, à partir du profil dans l'orientation de reg ([`profil_bruit`]).
+pub fn profil_miroir(profil: &[f64], acq: Acq) -> Vec<f64> {
+    let n = profil.len();
+    match acq {
+        Acq::Reg => profil.to_vec(),
+        Acq::Inv => profil.iter().rev().copied().collect(),
+        Acq::Paire => (0..n)
+            .map(|i| ((profil[i] * profil[i] + profil[n - 1 - i] * profil[n - 1 - i]) / 2.0).sqrt())
+            .collect(),
+    }
+}
+
 /// Modèle de bruit d'un plan.
 #[derive(Clone, Debug)]
 pub struct ModeleBruit {
-    /// Profil le long de la lecture (paire non fenêtrée), N₀ valeurs.
+    /// Profil le long de la lecture (paire non fenêtrée, orientation de reg), N₀ valeurs ; celui de chaque acquisition :
+    /// [`ModeleBruit::profil_de`].
     pub profil: Vec<f64>,
     /// Lignes acquises (ky, kz) : k-space brut non nul pour au moins une position de lecture.
     pub lignes: Array2<bool>,
     /// Fenêtre de lecture (centrée sur l'écho de reg), N₀ valeurs.
     pub fenetre: Vec<f64>,
-    /// σ_p : bruit dans l'objet (paire fenêtrée).
+    /// σ_p : bruit dans l'objet (paire fenêtrée, profil de la paire).
     pub sigma: f64,
 }
 
@@ -56,7 +84,7 @@ impl ModeleBruit {
         let support = masque_support(&img_reg.mapv(|z| z.norm()), &img_inv.mapv(|z| z.norm()));
         let profil = profil_bruit(&image(k_reg_brut), &image(k_inv_brut), &support)?;
         let profil_fenetre = profil_bruit(&img_reg, &img_inv, &support)?;
-        let sigma = sigma_objet(&profil_fenetre, masque);
+        let sigma = sigma_objet(&profil_miroir(&profil_fenetre, Acq::Paire), masque);
         let lignes = k_reg_brut.map_axis(Axis(0), |l| l.iter().any(|z| z.re != 0.0 || z.im != 0.0));
         Ok(Self {
             profil,
@@ -64,6 +92,11 @@ impl ModeleBruit {
             fenetre,
             sigma,
         })
+    }
+
+    /// Profil de lecture de l'acquisition `acq` (`NoiseModel.profile_of`).
+    pub fn profil_de(&self, acq: Acq) -> Vec<f64> {
+        profil_miroir(&self.profil, acq)
     }
 
     /// Modèle de bruit d'une paire d'entrées (P6).
@@ -82,7 +115,7 @@ impl ModeleBruit {
     /// Espérance de la norme² de deux réalisations du bruit dans le k-space mesuré (`NoiseModel.sample_kspace`, tirée
     /// deux fois par `mo_register_fine` et `mo_register_warp` pour normaliser l'attache) : 2 × Σ acq² × E|k|², avec
     /// E|k|² = 2 · moyenne(profil²) / fraction des lignes acquises (bruit blanc complexe modulé par le profil, TF
-    /// unitaire).
+    /// unitaire). Le profil de reg et celui de inv ont la même moyenne de p² : le miroir n'y change rien.
     pub fn norme2_attendue(&self) -> f64 {
         let fraction = self.lignes.iter().filter(|&&l| l).count() as f64 / self.lignes.len() as f64;
         let p2 = self.profil.iter().map(|p| p * p).sum::<f64>() / self.profil.len() as f64;
@@ -135,7 +168,9 @@ pub fn ecart_type_mad(v: &mut [f64]) -> f64 {
     MAD_GAUSS * mediane_basse(v)
 }
 
-/// Profil du bruit le long de la lecture (`estimate_noise_profile`) à partir des deux images complexes.
+/// Profil du bruit le long de la lecture (`estimate_noise_profile`) à partir des deux images complexes, dans
+/// l'orientation de reg : la coupe i regroupe le fond de reg en i et celui de inv en N−1−i (miroir, M1) ; chaque
+/// acquisition n'y contribue que si son fond y a au moins [`VOXELS_FOND_MIN`] voxels.
 pub fn profil_bruit(
     img_reg: &Array3<Complex64>,
     img_inv: &Array3<Complex64>,
@@ -145,15 +180,14 @@ pub fn profil_bruit(
     let n = bg.len_of(Axis(0));
     let mut prof: Vec<Option<f64>> = vec![None; n];
     for (i, p) in prof.iter_mut().enumerate() {
-        let m = bg.index_axis(Axis(0), i);
-        let nb = m.iter().filter(|&&b| b).count();
-        if nb < VOXELS_FOND_MIN {
-            continue;
-        }
         // ordre de `torch.cat` : reg (réel, imaginaire), inv (réel, imaginaire) ; sans effet sur la médiane
-        let mut vals = Vec::with_capacity(4 * nb);
-        for img in [img_reg, img_inv] {
-            let coupe = img.index_axis(Axis(0), i);
+        let mut vals = Vec::new();
+        for (img, j) in [(img_reg, i), (img_inv, n - 1 - i)] {
+            let m = bg.index_axis(Axis(0), j);
+            if m.iter().filter(|&&b| b).count() < VOXELS_FOND_MIN {
+                continue;
+            }
+            let coupe = img.index_axis(Axis(0), j);
             for part in [|z: &Complex64| z.re, |z: &Complex64| z.im] {
                 Zip::from(&coupe).and(&m).for_each(|z, &b| {
                     if b {
@@ -162,7 +196,9 @@ pub fn profil_bruit(
                 });
             }
         }
-        *p = Some(ecart_type_mad(&mut vals));
+        if !vals.is_empty() {
+            *p = Some(ecart_type_mad(&mut vals));
+        }
     }
     let valides: Vec<usize> = (0..n).filter(|&i| prof[i].is_some()).collect();
     if valides.is_empty() {
@@ -198,7 +234,7 @@ pub fn lisser_repete(v: &[f64], sigma: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Moyenne quadratique du profil sur les voxels du masque (`estimate_sigma`).
+/// Moyenne quadratique du profil sur les voxels du masque (`estimate_sigma` ; profil de la paire pour σ_p).
 pub fn sigma_objet(profil: &[f64], masque: &Array3<bool>) -> f64 {
     let (mut s, mut n) = (0.0, 0usize);
     for (i, coupe) in masque.axis_iter(Axis(0)).enumerate() {
@@ -235,7 +271,7 @@ fn variance_lecture(profil: &[f64], fenetre: &[f64], n_sortie: usize) -> Vec<f64
         .collect()
 }
 
-/// Espérance de ρ (`sigma_hr_ratio`) : écart-type de la partie réelle du bruit après zéro-remplissage vers `n_hr`
+/// Espérance de ρ (`sigma_hr_ratio`, bruit tiré pour reg : profil de reg) : écart-type de la partie réelle du bruit après zéro-remplissage vers `n_hr`
 /// positions de lecture (moitié centrale), sur celui avant (moitié centrale). Les axes de phase, stationnaires,
 /// donnent un facteur Σ lignes / N₁₂ de chaque côté ; avec le facteur 1 / S² du zéro-remplissage, il reste n_hr / n.
 pub fn rapport_sigma_hr(profil: &[f64], fenetre: &[f64], n_hr: usize) -> f64 {

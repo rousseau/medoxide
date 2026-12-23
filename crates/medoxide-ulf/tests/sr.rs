@@ -181,3 +181,73 @@ fn reconstruire_reduit_l_ecart_aux_donnees() {
     let r = reconstruire(&p, Some(&modele), &reglages(1), &device, |_| {}).unwrap();
     assert!(r.volumes.iter().all(|(_, v)| v.iter().all(|x| x.is_finite())));
 }
+
+fn reglages_courts(n_iter: usize) -> ReglagesSr {
+    let mut r = ReglagesSr {
+        extension: 72,
+        ..ReglagesSr::default()
+    };
+    r.hqs.n_iter = n_iter;
+    r
+}
+
+/// SR de plusieurs séances (MS, critère 1) : préfixer les acquisitions d'un nom de séance ne change rien.
+#[test]
+fn prefixe_de_seance_ne_change_rien() {
+    let device = Device::flex();
+    let sans = plans();
+    let avec: Vec<PlanEntree> = plans()
+        .into_iter()
+        .map(|mut p| {
+            p.nom = format!("1216/{}", p.nom);
+            p
+        })
+        .collect();
+    let a = reconstruire(&sans, None, &reglages_courts(2), &device, |_| {}).unwrap();
+    let b = reconstruire(&avec, None, &reglages_courts(2), &device, |_| {}).unwrap();
+    assert_eq!(
+        b.poids.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+        ["1216/yz", "1216/xy", "1216/zx"]
+    );
+    for ((_, va), (_, vb)) in a.volumes.iter().zip(&b.volumes) {
+        let max = va.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let ecart = va.iter().zip(vb).fold(0f32, |m, (x, y)| m.max((x - y).abs()));
+        assert!(ecart <= 1e-5 * max, "écart {ecart} (max {max})");
+    }
+    for (x, y) in a.ecarts.iter().zip(&b.ecarts) {
+        assert_eq!(x.2, y.2);
+    }
+}
+
+/// Deux séances de même géométrie et de bruits indépendants : acquisitions triées par plan puis par séance (la
+/// référence d'abord), σ_HR divisé par √2, nom en double refusé.
+#[test]
+fn deux_seances() {
+    let device = Device::flex();
+    let seance = |s: &str, graine: u64| -> Vec<PlanEntree> {
+        ["zx", "yz", "xy"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let mut p = plan(n, graine + i as u64);
+                p.nom = format!("{s}/{n}");
+                p
+            })
+            .collect()
+    };
+    let une = seance("b", 1);
+    let mut deux = seance("b", 1);
+    deux.extend(seance("a", 11));
+    let r1 = reconstruire(&une, None, &reglages_courts(2), &device, |_| {}).unwrap();
+    let r2 = reconstruire(&deux, None, &reglages_courts(2), &device, |_| {}).unwrap();
+    assert_eq!(
+        r2.poids.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+        ["b/yz", "a/yz", "b/xy", "a/xy", "b/zx", "a/zx"]
+    );
+    assert_eq!(r2.ecarts.len(), 12);
+    assert!((r1.sigma_hr / r2.sigma_hr - 2f64.sqrt()).abs() < 1e-9);
+    assert!(r2.volumes.iter().all(|(_, v)| v.iter().all(|x| x.is_finite())));
+    let mut double = seance("a", 1);
+    double.extend(seance("a", 5));
+    assert!(reconstruire(&double, None, &reglages_courts(0), &device, |_| {}).is_err());
+}

@@ -20,27 +20,80 @@ use crate::bruit::{rapport_sigma_hr, ModeleBruit};
 use crate::drunet::{debruiter_volume, Drunet};
 use crate::entrees::Entrees;
 use crate::hqs::{ecart_aux_donnees, melange, pnp_hqs, Iteration, ReglagesHqs};
-use crate::initialisation::{support, vers_reference, zero_remplissage};
+use crate::initialisation::{support, vers_reference_replis, zero_remplissage};
 use crate::multiplan::PlanSr;
 use crate::operateur::Complexe;
 use crate::operateur_sr::OperateurSr;
 use crate::poids::{poids_zone, PonderationK, AXE_X_REF};
 use crate::reechantillonnage::{Recalage, Reechantillonneur};
-use crate::sensibilites::{profil_lecture, sensibilites_initiales};
+use crate::sensibilites::{profils_lecture, sensibilites_initiales};
 use crate::separable::interpoler;
 
-/// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier).
-pub const PLANS: [&str; 3] = ["yz", "xy", "zx"];
+/// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier). Un plan est nommé par les
+/// axes de la machine de sa lecture puis de sa phase 1 ; la phase 2 est l'axe restant. Les trois premiers sont ceux de
+/// fmi ; `yx` (lecture y, phase 1 x, phase 2 z) est l'orientation o3 du tour de référence de Spinloop, dont o1 et o2
+/// sont `yz` et `zx` ; les deux derniers complètent les six permutations. Le plan `yz` est la référence.
+pub const PLANS: [&str; 6] = ["yz", "xy", "zx", "yx", "zy", "xz"];
+
+/// Axes de la machine (lecture, phase 1, phase 2) d'un plan connu : ses deux lettres, puis l'axe restant.
+pub fn axes_du_plan(plan: &str) -> Option<[char; 3]> {
+    if !PLANS.contains(&plan) {
+        return None;
+    }
+    let mut c = plan.chars();
+    let (a, b) = (c.next()?, c.next()?);
+    let reste = ['x', 'y', 'z'].into_iter().find(|v| *v != a && *v != b)?;
+    Some([a, b, reste])
+}
 /// Axes du débruitage 2,5D (`PRIOR_AXES`).
 pub const AXES_A_PRIORI: [usize; 3] = [0, 1, 2];
 
-/// Axe natif qui encode x en phase (`FOLD_AXIS`) : replié quand la grille est étendue.
+/// Axe natif qui encode x en phase (`FOLD_AXIS`) : replié quand la grille est étendue. Aucun quand x est la lecture
+/// (plans `xy` et `xz`).
 pub fn axe_repli(plan: &str) -> Option<usize> {
-    match plan {
-        "yz" => Some(2),
-        "zx" => Some(1),
-        _ => None,
+    let axes = axes_du_plan(plan)?;
+    axes.iter().position(|a| *a == 'x').filter(|&i| i > 0)
+}
+
+/// Grille fine (1 mm) d'un plan, par axe natif : son champ de vue (pas × matrice) arrondi au millimètre.
+pub fn dims_fines(e: &Entrees) -> [usize; 3] {
+    let d: [usize; 3] = e.k_reg.dim().into();
+    std::array::from_fn(|a| (e.espacement_mm[a] * d[a] as f64).round() as usize)
+}
+
+/// Axes de la référence, rangée comme le plan yz : (y, z, x).
+const AXES_REF: [char; 3] = ['y', 'z', 'x'];
+
+/// Grille de référence (1 mm, repère du plan yz) des plans `noms` de grilles fines `fines` : le long de chaque axe, le
+/// plus grand champ de vue des plans ; selon x, au moins `extension` (étendue au-delà du champ de vue, côté inférieur
+/// par le support). Rend aussi le plus grand champ de vue selon x (le support en dépend). Avec des plans de même champ
+/// de vue, c'est la grille d'avant les champs par plan : (champ, champ, `extension`).
+pub fn grille_reference(noms: &[&str], fines: &[[usize; 3]], extension: usize) -> ([usize; 3], usize) {
+    let mut dims = [0usize; 3];
+    for (nom, f) in noms.iter().zip(fines) {
+        let axes = axes_du_plan(nom).expect("plan connu");
+        for (i, l) in AXES_REF.iter().enumerate() {
+            let a = axes.iter().position(|b| b == l).expect("trois axes");
+            dims[i] = dims[i].max(f[a]);
+        }
     }
+    let n_fov = dims[AXE_X_REF];
+    dims[AXE_X_REF] = n_fov.max(extension);
+    (dims, n_fov)
+}
+
+/// Axes repliés d'un plan de grille fine `dims_hr` dans la référence `dims_ref` : chaque axe de phase (natif 1 ou 2)
+/// dont le champ de vue est plus court que la référence le long du même axe de la machine, étendu à celle-ci. La
+/// lecture n'est jamais repliée (le filtre de réception coupe ce qui la dépasse). Avec des plans de même champ de vue,
+/// seul l'axe qui encode x en phase l'est, depuis `extension` ([`axe_repli`]).
+pub fn replis_du_plan(nom: &str, dims_hr: [usize; 3], dims_ref: [usize; 3]) -> Vec<(usize, usize)> {
+    let axes = axes_du_plan(nom).expect("plan connu");
+    (1..3)
+        .filter_map(|a| {
+            let i = AXES_REF.iter().position(|l| *l == axes[a]).expect("trois axes");
+            (dims_ref[i] > dims_hr[a]).then_some((a, dims_ref[i]))
+        })
+        .collect()
 }
 
 /// Erreur de la chaîne.
@@ -59,10 +112,16 @@ fn erreur<T>(m: impl Into<String>) -> Result<T, ErreurSr> {
     Err(ErreurSr(m.into()))
 }
 
+/// Plan d'un nom d'acquisition : la partie après la dernière barre (`1216/yz` → `yz`, `yz` → `yz`). Une SR de
+/// plusieurs séances (docs/ULF.md, MS) nomme ses plans `<séance>/<plan>`.
+pub fn plan_du_nom(nom: &str) -> &str {
+    nom.rsplit('/').next().unwrap_or(nom)
+}
+
 /// Un plan : entrées de P6, sortie de l'étape 1, recalage.
 #[derive(Clone, Debug)]
 pub struct PlanEntree {
-    /// `yz`, `xy` ou `zx`.
+    /// Un des [`PLANS`], précédé de `<séance>/` dans une SR de plusieurs séances ([`plan_du_nom`]).
     pub nom: String,
     pub entrees: Entrees,
     /// B0 (Hz), grille BR.
@@ -70,6 +129,13 @@ pub struct PlanEntree {
     /// Image de l'étape 1 (complexe, à l'échelle des données), grille BR.
     pub u: Array3<Complex64>,
     pub recalage: Recalage,
+}
+
+impl PlanEntree {
+    /// Le plan ([`PLANS`]) de cette acquisition, sans la séance.
+    pub fn plan(&self) -> &str {
+        plan_du_nom(&self.nom)
+    }
 }
 
 /// Réglages de la chaîne ; `Default` : ceux de P1.
@@ -83,6 +149,17 @@ pub struct ReglagesSr {
     pub plancher_poids: Option<f64>,
     /// Volumes rendus : u + α (z − u).
     pub alphas: Vec<f64>,
+    /// GNL dans R_p (G1, variante A de G0) ; `None` : sans GNL. Exclut la déformation de lecture du recalage.
+    pub gnl: Option<ReglagesGnl>,
+    /// Acquisitions écartées de l'attache : (plan, 0 pour reg ou 1 pour inv). Elles servent encore aux sensibilités.
+    pub exclues: Vec<(String, usize)>,
+}
+
+/// GNL de la SR : modèle (avec son `l_min`) et coupure facultative (x_max, raccord en mm, `--gnl-xmax` de G0).
+#[derive(Clone, Debug)]
+pub struct ReglagesGnl {
+    pub modele: crate::gnl::ModeleGnl,
+    pub x_max: Option<(f64, f64)>,
 }
 
 impl Default for ReglagesSr {
@@ -92,6 +169,8 @@ impl Default for ReglagesSr {
             extension: 320,
             plancher_poids: Some(0.1),
             alphas: vec![1.0, 0.5],
+            gnl: None,
+            exclues: Vec::new(),
         }
     }
 }
@@ -126,6 +205,9 @@ pub struct ResultatSr {
     pub gains: Vec<f64>,
     /// (plan, σ_p, w_p).
     pub poids: Vec<(String, f64, f64)>,
+    /// Attache robuste : facteurs (reg, inv) de chaque plan sur la grille mesurée, recalculés sur le z final ; vide sans
+    /// attache robuste.
+    pub facteurs_robustes: Vec<(String, [Array3<f32>; 2])>,
     pub rapport_hr: f64,
     pub sigma_hr: f64,
     pub sigma_y: f64,
@@ -166,48 +248,46 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     let dtype = DType::F32;
     let cpu = Device::flex();
     let mut tries: Vec<&PlanEntree> = plans.iter().collect();
-    for p in &tries {
-        if !PLANS.contains(&p.nom.as_str()) {
-            return erreur(format!("plan inconnu : {} (attendus : yz, xy, zx)", p.nom));
+    for (nom, a) in &reglages.exclues {
+        if *a > 1 || !tries.iter().any(|p| &p.nom == nom) {
+            return erreur(format!("acquisition écartée inconnue : {nom}:{a}"));
         }
     }
-    tries.sort_by_key(|p| PLANS.iter().position(|n| *n == p.nom).unwrap());
-    if tries.windows(2).any(|w| w[0].nom == w[1].nom) || tries.is_empty() {
-        return erreur("chaque plan au plus une fois, au moins un plan");
-    }
-    let dims_br: [usize; 3] = tries[0].entrees.k_reg.dim().into();
-    let pas_br = tries[0].entrees.espacement_mm;
-    // grille fine à 1 mm, même champ de vue
-    let dims_hr: [usize; 3] = std::array::from_fn(|a| (pas_br[a] * dims_br[a] as f64).round() as usize);
     for p in &tries {
-        let d: [usize; 3] = p.entrees.k_reg.dim().into();
-        if d != dims_br || p.b0_hz.dim() != p.entrees.k_reg.dim() || p.u.dim() != p.entrees.k_reg.dim() {
+        if !PLANS.contains(&p.plan()) {
+            return erreur(format!("plan inconnu : {} (attendus : {})", p.nom, PLANS.join(", ")));
+        }
+    }
+    // tri stable : par plan, et dans un même plan dans l'ordre reçu (séance de référence d'abord)
+    tries.sort_by_key(|p| PLANS.iter().position(|n| *n == p.plan()).unwrap());
+    let mut vus: Vec<&str> = tries.iter().map(|p| p.nom.as_str()).collect();
+    vus.sort_unstable();
+    if vus.windows(2).any(|w| w[0] == w[1]) || tries.is_empty() {
+        return erreur("chaque acquisition (séance et plan) au plus une fois, au moins un plan");
+    }
+    for p in &tries {
+        if p.b0_hz.dim() != p.entrees.k_reg.dim() || p.u.dim() != p.entrees.k_reg.dim() {
             return erreur(format!("plan {} : grilles BR incohérentes", p.nom));
         }
     }
-    let n_fov = dims_hr[AXE_X_REF];
-    if reglages.extension < n_fov {
-        return erreur(format!(
-            "extension {} plus petite que le champ de vue {n_fov}",
-            reglages.extension
-        ));
-    }
-    let mut dims_ref = dims_hr;
-    dims_ref[AXE_X_REF] = reglages.extension;
+    // chaque plan garde sa matrice et son champ de vue ; la référence couvre le plus grand champ le long de chaque axe
+    let fines: Vec<[usize; 3]> = tries.iter().map(|p| dims_fines(&p.entrees)).collect();
+    let noms: Vec<&str> = tries.iter().map(|p| p.plan()).collect();
+    let (dims_ref, n_fov) = grille_reference(&noms, &fines, reglages.extension);
 
     let bruits: Vec<ModeleBruit> = tries
         .iter()
         .map(|p| ModeleBruit::depuis_entrees(&p.entrees).map_err(|e| ErreurSr(format!("plan {} : {e}", p.nom))))
         .collect::<Result<_, _>>()?;
     let sigmas: Vec<f64> = bruits.iter().map(|b| b.sigma).collect();
-    let sigma_ref = if tries[0].nom == "yz" {
+    let sigma_ref = if tries[0].plan() == "yz" {
         sigmas[0]
     } else {
         sigmas.iter().copied().fold(f64::INFINITY, f64::min)
     };
     let b0 = &bruits[0];
-    let rapport_hr = rapport_sigma_hr(&b0.profil, &b0.fenetre, dims_hr[0]);
-    // deux acquisitions par plan
+    let rapport_hr = rapport_sigma_hr(&b0.profil, &b0.fenetre, fines[0][0]);
+    // deux acquisitions par plan (et par séance)
     let sigma_hr = sigma_ref / 2f64.sqrt() * rapport_hr / (tries.len() as f64).sqrt();
     let acq0 = b0.acq();
     let sigma_y = sigma_ref / (acq0.iter().map(|v| v * v).sum::<f64>() / acq0.len() as f64).sqrt();
@@ -215,11 +295,10 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
     let mut out = Vec::with_capacity(tries.len());
     let mut init: Option<Tensor<3>> = None;
     let (mut profils_bruit, mut acqs) = (Vec::new(), Vec::new());
-    for ((p, sigma), bruit) in tries.iter().zip(&sigmas).zip(&bruits) {
+    for (((p, sigma), bruit), &dims_hr) in tries.iter().zip(&sigmas).zip(&bruits).zip(&fines) {
         let e = &p.entrees;
-        let repli = axe_repli(&p.nom)
-            .filter(|_| reglages.extension > n_fov)
-            .map(|a| (a, reglages.extension));
+        let (dims_br, pas_br): ([usize; 3], [f64; 3]) = (e.k_reg.dim().into(), e.espacement_mm);
+        let replis = replis_du_plan(p.plan(), dims_hr, dims_ref);
         let k64 = [
             complexe_vers(&e.k_reg, &cpu, DType::F64),
             complexe_vers(&e.k_inv, &cpu, DType::F64),
@@ -230,7 +309,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
         let acq = reel_vers(&bruit.acq(), device, dtype);
         let op = OperateurSr::new(dims_hr, &e.temps, b0_hr, acq.clone(), device, dtype)
             .avec_sensibilites(c0[0].clone(), c0[1].clone());
-        let k = reglages.plancher_poids.map(|plancher| {
+        let mut k = reglages.plancher_poids.map(|plancher| {
             PonderationK::new(
                 &poids_zone(&p.recalage, dims_br, pas_br, plancher),
                 dims_br,
@@ -238,12 +317,40 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 dtype,
             )
         });
-        let r = Reechantillonneur::new(&p.recalage, dims_ref, dims_hr, repli, device, dtype);
+        let fixes: [f64; 2] = std::array::from_fn(|a| {
+            if reglages.exclues.contains(&(p.nom.clone(), a)) {
+                0.0
+            } else {
+                1.0
+            }
+        });
+        if fixes != [1.0; 2] {
+            let base = k.unwrap_or_else(|| PonderationK::uniforme(dims_br, device, dtype));
+            k = Some(base.avec_fixes(fixes));
+        }
+        let gnl = match &reglages.gnl {
+            Some(g) => {
+                if !p.recalage.deformation.is_empty() {
+                    return erreur(format!(
+                        "plan {} : GNL et déformation de lecture, l'une ou l'autre",
+                        p.nom
+                    ));
+                }
+                let dims_nat = crate::reechantillonnage::dims_etendues(dims_hr, &replis);
+                Some(
+                    crate::gnl_rp::GnlNative::pour_grille(&g.modele, p.plan(), dims_nat, [1.0; 3], g.x_max)
+                        .map_err(ErreurSr)?,
+                )
+            }
+            None => None,
+        };
+        let r =
+            Reechantillonneur::avec_replis_gnl(&p.recalage, dims_ref, dims_hr, &replis, gnl.as_ref(), device, dtype);
         // initialisation : zéro-remplissage de |u| (calculé en f64 comme `m0_zero_fill_1mm`), ramené dans la référence
         let zf = zero_remplissage(&reel_vers(&p.u.mapv(|z| z.norm()), &cpu, DType::F64), dims_hr)
             .cast(dtype)
             .to_device(device);
-        let ri = vers_reference(&zf, &p.recalage, dims_ref, repli, dtype);
+        let ri = vers_reference_replis(&zf, &p.recalage, dims_ref, &replis, dtype);
         init = Some(match init {
             Some(s) => s + ri,
             None => ri,
@@ -257,7 +364,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 complexe_vers(&e.k_reg, device, dtype),
                 complexe_vers(&e.k_inv, device, dtype),
             ],
-            profil: Some(profil_lecture(&bruit.profil, dims_hr[0])),
+            profil: Some(profils_lecture(&bruit.profil, dims_hr[0])),
         });
         profils_bruit.push(bruit.profil.clone());
         acqs.push(acq);
@@ -285,11 +392,25 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
     a_priori: Option<&Drunet>,
     reglages: &ReglagesSr,
     device: &Device,
-    mut suivi: S,
+    suivi: S,
 ) -> Result<ResultatSr, ErreurSr> {
     let t0 = Instant::now();
     let mut pb = assembler(plans, reglages, device)?;
     let secondes_assemblage = t0.elapsed().as_secs_f64();
+    let mut r = reconstruire_assemble(&mut pb, a_priori, reglages, suivi);
+    r.secondes_assemblage = secondes_assemblage;
+    Ok(r)
+}
+
+/// PnP-HQS, volumes et écarts aux données d'un problème déjà assemblé ([`assembler`]), dont les opérateurs ont pu être
+/// modifiés (champs de la reconstruction jointe J1, `jointe_contrastes`). `secondes_assemblage` vaut 0.
+pub fn reconstruire_assemble<S: FnMut(&Iteration)>(
+    pb: &mut Probleme,
+    a_priori: Option<&Drunet>,
+    reglages: &ReglagesSr,
+    mut suivi: S,
+) -> ResultatSr {
+    let secondes_assemblage = 0.0;
     let t1 = Instant::now();
     let mut gains = vec![1.0; pb.plans.len()];
     let (z, u) = pnp_hqs(
@@ -309,6 +430,18 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
         },
     );
     let secondes_hqs = t1.elapsed().as_secs_f64();
+    let facteurs_robustes = match &reglages.hqs.robuste {
+        Some(rr) => pb
+            .noms
+            .iter()
+            .zip(&pb.plans)
+            .map(|(n, p)| {
+                let [f0, f1] = crate::robuste::facteurs_plan(&p.op, &p.r.direct(&z), &p.y, rr);
+                (n.clone(), [vers_hote(f0), vers_hote(f1)])
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let mut volumes = Vec::new();
     let mut ecarts = Vec::new();
     for &alpha in &reglages.alphas {
@@ -319,7 +452,7 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
         }
         volumes.push((alpha, vers_hote(v)));
     }
-    Ok(ResultatSr {
+    ResultatSr {
         volumes,
         ecarts,
         gains,
@@ -329,12 +462,13 @@ pub fn reconstruire<S: FnMut(&Iteration)>(
             .zip(&pb.sigmas)
             .map(|(n, s)| (n.clone(), *s, pb.sigma_ref / s))
             .collect(),
+        facteurs_robustes,
         rapport_hr: pb.rapport_hr,
         sigma_hr: pb.sigma_hr,
         sigma_y: pb.sigma_y,
         secondes_assemblage,
         secondes_hqs,
-    })
+    }
 }
 
 /// Lit un fichier de recalage HDF5 : un groupe par plan avec `m` (3 × 3), `t` (3, mm) et, s'il y a une déformation de
@@ -381,7 +515,7 @@ pub fn lire_recalage(chemin: &Path) -> Result<BTreeMap<String, Recalage>, Erreur
         );
     }
     if out.is_empty() {
-        return erreur(format!("{} : aucun plan (yz, xy, zx)", chemin.display()));
+        return erreur(format!("{} : aucun plan ({})", chemin.display(), PLANS.join(", ")));
     }
     Ok(out)
 }
@@ -423,7 +557,7 @@ pub fn paires_du_dossier(
     fichiers.sort();
     for f in fichiers {
         let a = medoxide_ismrmrd::lire(&f).map_err(|e| ErreurSr(format!("{} : {e:?}", f.display())))?;
-        let (Some(plan), Some(pol)) = (a.plan.clone(), a.polarite_lecture) else {
+        let (Some(plan), Some(pol)) = (crate::entrees::plan_de(&a), a.polarite_lecture) else {
             return erreur(format!("{} : plan ou polarité de lecture absents", f.display()));
         };
         let i = if pol == Polarite::Normale { 0 } else { 1 };

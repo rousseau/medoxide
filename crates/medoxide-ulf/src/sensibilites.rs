@@ -12,6 +12,7 @@
 use burn::prelude::*;
 use burn::tensor::{DType, TensorData};
 
+use crate::bruit::{profil_miroir, Acq};
 use crate::operateur::{Complexe, OperateurCpr};
 use crate::operateur_sr::OperateurSr;
 use crate::separable::{flou, interpoler};
@@ -115,11 +116,19 @@ pub fn mettre_a_jour(
     [phases[0].mul_reel(&g), phases[1].mul_reel(&g.recip())]
 }
 
-/// Multiplie les sensibilités par le profil de lecture (`profil` : n_hr valeurs, axe 0 de la grille fine).
-pub fn appliquer_profil(c: &[Complexe<3>; 2], profil: &[f64]) -> [Complexe<3>; 2] {
+/// Profils du récepteur de reg et de inv sur la grille fine (`Plane.readout_profiles`) : celui de inv est retourné sur
+/// la grille BR avant l'interpolation (qui n'est pas symétrique sur la grille fine) ; tous deux normalisés par le
+/// maximum du profil (le même pour les deux).
+pub fn profils_lecture(profil: &[f64], n_hr: usize) -> [Vec<f64>; 2] {
+    [Acq::Reg, Acq::Inv].map(|a| profil_lecture(&profil_miroir(profil, a), n_hr))
+}
+
+/// Multiplie les sensibilités (reg, inv) par le profil de lecture de chaque acquisition (`profils` : n_hr valeurs
+/// chacun, axe 0 de la grille fine ; [`profils_lecture`]).
+pub fn appliquer_profil(c: &[Complexe<3>; 2], profils: &[Vec<f64>; 2]) -> [Complexe<3>; 2] {
     let (device, dtype) = (c[0].re.device(), c[0].re.dtype());
-    let p = Tensor::<3>::from_data(TensorData::new(profil.to_vec(), [profil.len(), 1, 1]), (&device, dtype));
-    [c[0].mul_reel(&p), c[1].mul_reel(&p)]
+    let t = |p: &Vec<f64>| Tensor::<3>::from_data(TensorData::new(p.clone(), [p.len(), 1, 1]), (&device, dtype));
+    [c[0].mul_reel(&t(&profils[0])), c[1].mul_reel(&t(&profils[1]))]
 }
 
 /// Échelle de moindres carrés d'un plan : Re⟨A v, y⟩ / ‖A v‖², bornée à 1e-3 (`v` : R_p u).

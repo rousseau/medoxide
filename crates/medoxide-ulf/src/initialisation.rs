@@ -60,10 +60,22 @@ pub fn vers_reference(
     repli: Option<(usize, usize)>,
     dtype: DType,
 ) -> Tensor<3> {
+    let replis: Vec<(usize, usize)> = repli.into_iter().collect();
+    vers_reference_replis(v, recalage, dims_ref, &replis, dtype)
+}
+
+/// Comme [`vers_reference`], avec plusieurs axes repliés ((axe natif, n_ext) chacun).
+pub fn vers_reference_replis(
+    v: &Tensor<3>,
+    recalage: &Recalage,
+    dims_ref: [usize; 3],
+    replis: &[(usize, usize)],
+    dtype: DType,
+) -> Tensor<3> {
     let device = v.device();
     let mut source = v.clone();
     let mut dims_nat = v.dims();
-    if let Some((axe, n_ext)) = repli {
+    for &(axe, n_ext) in replis {
         let n = dims_nat[axe];
         let avant = n_ext / 2 - n / 2;
         let apres = n_ext - n - avant;

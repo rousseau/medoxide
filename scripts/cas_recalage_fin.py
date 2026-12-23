@@ -45,6 +45,24 @@ from sr1mm_operators import LR_SHAPE, SCALE
 # depuis, `--block 4`) ; le découpage ne change pas le calcul
 RF.BLOCK = RW.BLOCK = int(os.environ.get("MEDOXIDE_ULF_BLOC", "4"))
 
+# MEDOXIDE_ULF_FMI_RECALCUL=1 : le déplacement de lecture de fmi (`readout_displacement`, 18 monômes sur toute la
+# grille native) passe par un point de contrôle : ses intermédiaires ne sont plus gardés pour l'autodiff mais
+# recalculés à la rétropropagation, par les mêmes opérations (valeurs identiques). Sans cela, `mo_register_warp` ne
+# tient pas dans les 11 Go de la RTX, quel que soit BLOCK.
+if os.environ.get("MEDOXIDE_ULF_FMI_RECALCUL"):
+    import torch.utils.checkpoint
+
+    import mo_operators
+
+    _deplacement = mo_operators.readout_displacement
+
+    def _deplacement_recalcule(g, coeffs, dense=None):
+        if not torch.is_grad_enabled():
+            return _deplacement(g, coeffs, dense)
+        return torch.utils.checkpoint.checkpoint(_deplacement, g, coeffs, dense, use_reentrant=False)
+
+    mo_operators.readout_displacement = _deplacement_recalcule
+
 DEPARTS = {
     "fin": ("registration_kappa.pt", "sr1mm_yz+xy+zx_k_f320i_p_a1", ("xy", "zx")),
     "deformation": ("registration_fine.pt", "sr1mm_yz+xy+zx_kr_f320i_p_w0.1_l0.05_a1", ("yz", "xy", "zx")),

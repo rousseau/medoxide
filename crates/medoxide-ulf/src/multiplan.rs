@@ -17,21 +17,21 @@ use crate::reechantillonnage::Reechantillonneur;
 pub struct PlanSr {
     pub r: Reechantillonneur,
     pub op: OperateurSr,
-    /// Pondération K_p ; absente : attache non pondérée.
+    /// Pondération K_{p,a} (W² commun, facteurs robustes par acquisition) ; absente : attache non pondérée.
     pub k: Option<PonderationK>,
     /// w_p = σ_ref / σ_p.
     pub poids: f64,
     /// Mesures (reg, inv), grille BR.
     pub y: [Complexe<3>; 2],
-    /// Profil du récepteur le long de la lecture (grille fine), appliqué aux sensibilités à chaque mise à jour ;
-    /// absent : pas de profil.
-    pub profil: Option<Vec<f64>>,
+    /// Profils du récepteur le long de la lecture (reg, inv ; grille fine), appliqués aux sensibilités à chaque mise à
+    /// jour ; absents : pas de profil.
+    pub profil: Option<[Vec<f64>; 2]>,
 }
 
 impl PlanSr {
     fn ponderer(&self, y: &[Complexe<3>; 2]) -> [Complexe<3>; 2] {
         match &self.k {
-            Some(k) => [k.appliquer(&y[0]), k.appliquer(&y[1])],
+            Some(k) => [k.appliquer_acq(0, &y[0]), k.appliquer_acq(1, &y[1])],
             None => y.clone(),
         }
     }

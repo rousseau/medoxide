@@ -50,11 +50,17 @@ pub fn document() -> Json {
             Json::Liste(
                 contrat::COMMANDES
                     .iter()
+                    .filter(|c| decrite(c))
                     .map(|c| commande(c, sous_commande(&cli, c.argv)))
                     .collect(),
             ),
         ),
     ])
+}
+
+/// La commande est-elle compilée ? `medx ulf` n'existe qu'avec la feature `ulf`.
+fn decrite(c: &Commande) -> bool {
+    cfg!(feature = "ulf") || c.id != "ulf"
 }
 
 /// La sous-commande de clap de chemin `argv` (`["svr", "recon"]`).
@@ -181,6 +187,21 @@ fn sortie(s: &contrat::Sortie) -> Json {
     Json::objet(m)
 }
 
+/// Objet `bids` : les quatre arguments BIDS de clap, ou `{"mode": "none"}` pour une commande sans mode BIDS
+/// (`medx ulf` ; ajout au schéma, sans changement de version).
+fn bids(c: &Commande) -> Json {
+    if c.mode_bids == "none" {
+        return Json::objet([("mode", Json::texte("none"))]);
+    }
+    Json::objet([
+        ("mode", Json::texte(c.mode_bids)),
+        ("root", Json::texte("--bids")),
+        ("participant", Json::texte("--participant")),
+        ("session", Json::texte("--session")),
+        ("output_dir", Json::texte("--output-dir")),
+    ])
+}
+
 /// Une commande : clap pour la ligne de commande, la table pour le reste.
 fn commande(c: &Commande, clap: &Command) -> Json {
     let parametres: Vec<Json> = clap
@@ -205,16 +226,7 @@ fn commande(c: &Commande, clap: &Command) -> Json {
         ("stage", Json::texte(c.etape)),
         ("pipeline", Json::texte(c.pipeline)),
         ("generated_by", Json::texte(c.genere_par)),
-        (
-            "bids",
-            Json::objet([
-                ("mode", Json::texte("supported")),
-                ("root", Json::texte("--bids")),
-                ("participant", Json::texte("--participant")),
-                ("session", Json::texte("--session")),
-                ("output_dir", Json::texte("--output-dir")),
-            ]),
-        ),
+        ("bids", bids(c)),
         ("inputs", Json::Liste(c.entrees.iter().map(entree).collect())),
         ("outputs", Json::Liste(c.sorties.iter().map(sortie).collect())),
         ("parameters", Json::Liste(parametres)),
@@ -275,7 +287,18 @@ mod tests {
         assert_eq!(texte(cle(&d, "schema")), "oxide-describe/1");
         assert_eq!(texte(cle(cle(&d, "tool"), "name")), "medx");
         let ids: Vec<&str> = commandes(&d).iter().map(|c| texte(cle(c, "id"))).collect();
-        assert_eq!(ids, ["fetalbet", "svr.qc", "svr.recon", "bounti"]);
+        if !cfg!(feature = "ulf") {
+            assert_eq!(ids, ["fetalbet", "svr.qc", "svr.recon", "bounti"]);
+            return;
+        }
+        assert_eq!(ids, ["fetalbet", "svr.qc", "svr.recon", "bounti", "ulf"]);
+        let ulf = &commandes(&d)[4];
+        assert_eq!(texte(cle(cle(ulf, "bids"), "mode")), "none");
+        assert_eq!(texte(cle(ulf, "pipeline")), "medx-ulf");
+        let sorties = liste(cle(ulf, "outputs"));
+        assert_eq!(texte(cle(&sorties[0], "cardinality")), "run");
+        assert_eq!(texte(cle(&sorties[4], "pattern")), "etape1/{plane}.h5");
+        assert_eq!(texte(cle(&sorties[4], "cardinality")), "per_plane");
         let recon = &commandes(&d)[2];
         assert_eq!(texte(cle(recon, "pipeline")), "medx-svr");
         assert_eq!(texte(cle(recon, "generated_by")), "medx svr recon");
@@ -293,7 +316,7 @@ mod tests {
     fn every_clap_option_is_described_with_its_default() {
         let cli = Cli::command();
         let d = document();
-        for (c, json) in contrat::COMMANDES.iter().zip(commandes(&d)) {
+        for (c, json) in contrat::COMMANDES.iter().filter(|c| decrite(c)).zip(commandes(&d)) {
             let clap = sous_commande(&cli, c.argv);
             let params = liste(cle(json, "parameters"));
             for a in clap.get_arguments().filter(|a| a.get_long().is_some()) {
@@ -489,11 +512,13 @@ mod tests {
                     .iter()
                     .map(|(a, r)| resoudre(motif, &sub, Some(&ses), Some((a, r))))
                     .collect(),
+                Cardinalite::Execution | Cardinalite::ParPlan => unreachable!("commandes BIDS seulement"),
             }
         };
         let mut manquants = Vec::new();
         let mut declares: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
-        for c in contrat::COMMANDES {
+        // `medx ulf` n'a pas de mode BIDS : ses sorties sont vérifiées par les tests de `medoxide_ulf::chaine`.
+        for c in contrat::COMMANDES.iter().filter(|c| c.mode_bids != "none") {
             for e in c.entrees {
                 let racine = match e.pipeline {
                     Some(p) => jeu.join("derivatives").join(p),

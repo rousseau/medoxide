@@ -1887,3 +1887,1425 @@ Le partage du GPU ne coûtait donc presque rien : de 30 à 290 s sur le total. D
 G6.1 et G6.2 restent plus lents que fmi (non analysé : quelques dizaines de secondes par sujet). G6.3 est plus rapide
 que fmi sur CUDA. Sur Metal, les étages sur l'attache aux données prennent environ 2,3 fois la durée sur CUDA.
 
+## S1.1 : commande `medx ulf` (conception, 2026-12-03)
+
+Premier jalon du branchement de la chaîne ULF sur oxide (S1, mi-janvier 2027) : la chaîne de `ulf_sr` (étape 1 de
+chaque plan, `recalage::recaler`, `sr::reconstruire`, écriture) devient une fonction de bibliothèque de `medoxide-ulf`
+(module `chaine`), que l'exemple `ulf_sr` et la nouvelle sous-commande `medx ulf` appellent toutes deux. Aucune méthode
+ne change : les volumes doivent être ceux de `ulf_sr`.
+
+### Ce qui change
+
+- **`medoxide_ulf::chaine`** : `executer(ismrmrd, sortie, options, a_priori, device, journal)` ; options : graine,
+  nombre d'itérations, déformation de lecture, dossier de l'étape 1 et fichier de recalage facultatifs (pour reprendre).
+  Écrit toutes les sorties, y compris l'étape 1 et le recalage quand ils sont donnés (le dossier de sortie se suffit
+  pour reprendre), et `provenance.json`. Les noms de fichiers viennent de `medoxide_core::contrat` (source unique,
+  comme pour les commandes BIDS).
+- **`medx ulf <dossier ISMRMRD> -o <sortie>`** : options `--device`, `--seed`, `--iterations`, `--stage1 <dossier>`,
+  `--registration <h5>`, `--no-deformation`, `--no-prior`, `--weights <a priori>` (défaut : `MEDOXIDE_ULF_A_PRIORI`,
+  vérifié par SHA-256). Noms d'options en anglais comme le reste de `medx` (`--stage1` et `--registration` pour
+  `--etape1` et `--recalage` de `ulf_sr`).
+- **Sorties** (dans `<sortie>`) : `sr_a1.nii.gz`, `sr_a0.5.nii.gz` (affine actuelle : diagonale, pas de 1 mm ; le repère
+  de la machine et le RAS de l'ADR 0029 de Spinloop feront une PR suivante), `sr.tsv`, `recalage.h5`,
+  `etape1/<plan>.h5`, `provenance.json`.
+- **`medx --describe`** : entrée `ulf`. Le schéma `oxide-describe/1` ne décrit aujourd'hui que des commandes BIDS
+  (guioxide, `docs/donnees.md`, section 5, « Portée ») ; `medx ulf` n'en a pas (les données ISMRMRD ne sont pas du
+  BIDS). Ajouts proposés, sans changer de version (champs et valeurs nouveaux seulement) : `"bids": {"mode": "none"}`,
+  cardinalités `run` (un fichier par exécution, motif relatif au dossier `-o`) et `per_plane` (`{plane}` parmi les plans
+  trouvés), natures `registration` et `reconstruction` (fichiers HDF5). À faire valider côté guioxide.
+- **Feature cargo `ulf` de `medx`**, activée par défaut (décision structurante, voir plus bas).
+
+### Critères (écrits avant le code)
+
+Règle des seuils de G6 : max(seuil fixe, 2 × dispersion), la dispersion étant celle de `ulf_sr` lui-même sur GPU
+(additions atomiques).
+
+1. **(a) Mêmes volumes que `ulf_sr`.** sub000, PGX, CUDA, depuis l'étape 1 de Rust de G5.3 (`--stage1`), sans
+   déformation (comme G6.5) : `medx ulf` (branche) contre `ulf_sr <dossier> calcul` de `main` (a97c0cd), et deux
+   exécutions de ce `ulf_sr` pour la dispersion. Volume (α = 1 et 0,5) : écart relatif L2 ≤ max(1e-6, 2 × dispersion) ;
+   positions du recalage sur la grille native, max ≤ max(1e-4 mm, 2 × dispersion) ; écarts aux données par plan
+   ≤ max(1e-6, 2 × dispersion) en relatif. Rapporté sans seuil : écart à G6.5 (même calcul, RTX).
+2. **(b) Sorties déclarées écrites.** Chaque sortie de `ulf` dans `medx --describe` (table `medoxide_core::contrat`)
+   existe après une exécution, sur le cas synthétique (test) et sur l'essai réel ; les fichiers écrits sont tous
+   déclarés.
+3. **(c) Provenance.** `provenance.json` contient : outil, version et commit de medoxide, ligne de commande et options,
+   graine, dispositif, SHA-256 de chaque fichier d'entrée (ISMRMRD, et étape 1 et recalage s'ils sont donnés) et des
+   poids de l'a priori, durées par étape (étape 1 par plan, recalage, assemblage, PnP-HQS, total) ; vérifié par test.
+4. **(d) Plates-formes.** Tests sans données privées (cas synthétique de `tests/sr.rs` : chaîne avec étape 1 et recalage
+   donnés, sorties, provenance, reprise) verts sur macOS arm64 et Linux x86_64 (CI) et Linux aarch64 (PGX) ;
+   `cargo fmt`, `clippy -D warnings`.
+5. **Essai réel** : `medx ulf` de bout en bout (étape 1 calculée, graine 0) sur sub000, PGX, CUDA ; durées par étape
+   et écarts à G6.5 rapportés, sans seuil.
+
+### Décision structurante : feature `ulf` de `medx`
+
+`medx` dépendrait de `medoxide-ulf`, donc de `hdf5-metno` statique : la compilation de HDF5 demande `cmake`, que la
+RTX n'a pas (`bench/chaine.sh` y compile `medx`). Proposition : feature `ulf` activée par défaut (`medx` complet
+partout où `cmake` existe : Mac, PGX, CI) ; `--no-default-features` donne le `medx` d'avant (sans HDF5) là où `cmake`
+manque. Autres voies : feature désactivée par défaut (aucune machine ne change, mais `medx ulf` absent d'un build
+ordinaire), binaire séparé, ou `cmake` installé sur la RTX (`setup/install.sh`).
+
+**Décision (2026-12-03, François)** : feature `ulf` activée par défaut, et `cmake` installé par `setup/install.sh`
+d'oxide sur les trois architectures (apt sous Linux, Homebrew sous macOS), vérifié par `bin/oxide doctor`.
+
+## S1.1 : résultats (2026-12-04)
+
+Code : `chaine.rs` (`executer`, `OptionsChaine`, `APriori`, `Lancement`), sous-commande `medx ulf`, entrée `ulf` de
+`medoxide_core::contrat` et de `medx --describe` ; l'exemple `ulf_sr` garde ses options et appelle `executer` ; test
+`tests/chaine.rs` ; scripts `s11_essai.sh`, `s11_c.sh`, `compare_s11.py`.
+
+**(a) Mêmes volumes que `ulf_sr` : tenu, 11 mesures sur 11** (calcul `1203-094912-medoxide-s11-essai`, PGX, CUDA,
+sub000, étape 1 de G5.3, sans déformation). B : `medx ulf` (7c8c340) ; A1, A2 : `ulf_sr` de `main` (a97c0cd), lancés
+en même temps ; seuil max(seuil fixe, 2 × |A2 − A1|).
+
+| Mesure | B − A1 | A2 − A1 (dispersion) | seuil |
+|---|---|---|---|
+| positions yz / xy / zx (mm, max) | 6,3e-6 / 1,7e-4 / 1,6e-4 | 8,8e-6 / 1,6e-4 / 1,5e-4 | 1e-4 / 3,2e-4 / 2,9e-4 |
+| volume, α = 1 / 0,5 (L2 relatif) | 7,1e-6 / 6,7e-6 | 6,4e-6 / 5,9e-6 | 1,3e-5 / 1,2e-5 |
+| écarts aux données (relatif, six) | ≤ 5,4e-7 | ≤ 4,4e-7 | 1e-6 |
+
+Sur GPU, deux exécutions de `ulf_sr` ne sont pas identiques (additions atomiques) : l'écart de `medx ulf` à `ulf_sr`
+est de l'ordre de cette dispersion. Rapporté sans seuil : B (PGX) contre G6.5 (même calcul, RTX) : positions
+≤ 7,2e-5 mm, volume 1,7e-5 / 1,5e-5, écarts aux données ≤ 1,1e-6 ; la chaîne est reproductible d'un GPU à l'autre au
+niveau de la dispersion.
+
+**(b) Sorties déclarées écrites : tenu.** Test `la_chaine_ecrit_les_sorties_declarees_et_la_provenance` : les fichiers du
+dossier de sortie sont exactement ceux de la table (trois plans), en exécution comme en reprise ; essais réels B et C :
+`sr_a1.nii.gz`, `sr_a0.5.nii.gz`, `sr.tsv`, `recalage.h5`, `etape1/{yz,xy,zx}.h5`, `provenance.json`, rien d'autre.
+
+**(c) Provenance : tenu.** `provenance.json` : outil, version et commit (`7c8c34032fc2` pour B), ligne de commande,
+options (graine, itérations, extension, plancher, α, déformation, reprise, a priori), dispositif, plans, SHA-256 des six
+fichiers ISMRMRD, des étapes 1 reprises et du recalage repris, chemin et SHA-256 des poids de l'a priori, durées
+(étape 1 par plan, recalage, assemblage, PnP-HQS, total). Vérifié par le test sur le cas synthétique et lu sur B et C.
+
+**(d) Plates-formes : tenu.** `cargo fmt`, `clippy -D warnings` (avec et sans `--no-default-features` pour `medx`),
+`cargo test --release` : CI verte (macOS arm64, Linux x86_64), vert sur la PGX (Linux aarch64, calcul
+`1203-092832-medoxide-s11-tests`).
+
+**Essai réel, durées par machine** (sub000, CUDA, sans déformation ; rapportées sans seuil) :
+
+| Exécution | Machine | Étape 1 (3 plans) | Recalage | SR finale (assemblage + PnP-HQS) | Total |
+|---|---|---|---|---|---|
+| B, `medx ulf --stage1` | PGX (CPU chargé par des `surfx run`) | reprise | 5605 s | 21 + 4894 s | 10 547 s |
+| A1, A2, `ulf_sr` de `main` | PGX, deux à la fois | reprise | 13 778 / 13 918 s | 42 + 12 932 / 43 + 12 971 s | 26 820 / 26 970 s |
+| C, `medx ulf` puis reprise `--stage1` | RTX (libre) | 169 + 179 + 199 s | 3781 s | 64 + 3252 s | 546 + 7111 s |
+| G6.5, `ulf_sr` (rappel) | RTX (GPU partagé) | reprise | 2530 s | 2169 s | 4764 s |
+
+Le GB10 de la PGX est ici 1,5 à 2 fois plus lent que la 2080 Ti pour la SR (itération PnP-HQS ≈ 400 s contre
+≈ 270 s), avec un CPU partagé ; la RTX libre est elle-même plus lente que lors de G6.5 (recalage 3781 s contre 2530 s),
+sans explication pour l'instant.
+
+**C contre G6.5** (étape 1 calculée par `medx ulf`, graine 0, au lieu de celle de G5.3) : positions à 0,05 / 0,63 /
+0,43 mm (yz / xy / zx), volume à 1,3e-2 / 1,4e-2 (α = 1 / 0,5), écarts aux données à moins de 0,5 % (1,5048 / 1,8061 /
+1,5275 à α = 1). C'est l'ordre déjà vu en G5 (« de bout en bout ») : l'étape 1 fixe la SR à 1 % près.
+
+**Mémoire sur la RTX (11 Go) : limite connue, non corrigée.** La chaîne d'un seul tenant (étape 1 calculée puis
+recalage dans le même processus) manque de mémoire GPU dans la première SR intermédiaire du recalage : calculs
+`1203-173317-medoxide-s11-c` (154 Mo refusés) et `1204-204303-medoxide-s11-c4` (1,37 Go refusés, étape 1 en
+150 + 145 + 145 s, RTX seule). `ulf_sr` a la même limite (même ordre des étapes) ; G6.5 n'y était pas exposé, son
+étape 1 étant reprise. Essayé sans succès : `device.memory_cleanup()` après l'étape 1 (68d4251, annulé ensuite) ; les
+pools de CubeCL gardent ce que l'étape 1 a alloué. Contournement : deux appels, l'étape 1 puis la reprise
+`--stage1 <sortie>/etape1` dans un nouveau processus (C : calculs `1203-173317-medoxide-s11-c` puis
+`1203-175159-medoxide-s11-c2`). Sur la PGX (128 Go) et sur Metal, la question ne se pose pas. Suite possible :
+`medx ulf` qui lance l'étape 1 dans un processus fils.
+
+## G1 : GNL (non-linéarité des gradients), conception (2026-12-04)
+
+Rien n'est codé. La GNL entre dans la chaîne de `medx ulf`. Le modèle est celui de Lucile, v2-final : un fichier JSON
+privé, harmoniques solides réelles l ≤ 4, R0 = 160 mm, repère des voies de gradient. Il n'est **jamais** dans le dépôt
+ni dans un message : medoxide lit un chemin donné (`--gnl <modele.json>` ou `MEDOXIDE_ULF_GNL`), et seule son empreinte
+SHA-256 va dans `provenance.json`.
+
+### Références
+
+- **Modèle et évaluation** : fmi `main`, `jungle/lucile/distortion_correction/gnl_clean/`. `gnlcal/harmonics.py` définit
+  S_lm(r) = (|r|/R0)^l Y_lm(θ, φ) avec les harmoniques sphériques réelles orthonormées (m > 0 : √2 (−1)^m Re Y_l^m ;
+  m < 0 : √2 (−1)^m Im Y_l^|m| ; S_1,−1 ∝ y, S_10 ∝ z, S_11 ∝ x). Le déplacement est d_k(r) = Σ c[k][lm] S_lm(r), en mm,
+  pris à la position vraie r ; la position encodée est q = r + d(r).
+- **Correction par paire** (« two-step ») : `gnlcal/correct.py`, `run_correction.py`. L'image de la paire, B0 retiré et
+  GNL encore présente sur la grille encodée q, est ramenée par out(r) = I(q(r)) · det ∇q, avec q = r + d(r), une seule
+  interpolation B-spline cubique (`scipy.ndimage.map_coordinates`, ordre 3).
+- **GNL dans R_p** (variante A de G0) : fmi `g0/sr-gnl` @ `bea9a12`, `jungle/francois/super_resolution/mo_gnl.py`. R_p lit
+  u (positions vraies) en chaque voxel natif q par r(q) = G⁻¹(q), avec G(r) = r + d(r) inversé par Newton (jacobien par
+  différences centrées, h = 0,5 mm) sur une grille grossière de 4 mm. Le déplacement r − q et le poids
+  1 / det ∇G(r(q)) sont ensuite interpolés de façon trilinéaire. Le poids est nul là où det ∇G ≤ 0,1 ou là où Newton
+  ne converge pas (au-delà de x ≈ +105 mm). L'option `x_max` ramène la correction à zéro (raccord cosinus).
+
+### Décisions (François, 2026-12-04)
+
+1. **Les deux.** La variante A de G0 entre dans R_p de la SR : l'attache reste aux k-spaces bruts. Le « two-step » de
+   Lucile sert de sortie de contrôle par plan, en parité avec `run_correction.py`.
+2. **l ≥ 2 seulement dans R_p.** Les termes l = 1 ne sont pas appliqués ; κ du recalage G6 les absorbe, comme dans G0
+   (κ ≈ moment de phase joué ×1,107 de la TSE de Magripy, `oxide/claude/ulf-modele-direct-unifie.md`). `l_min` reste
+   un réglage (défaut 2).
+3. **Validation sur les séances fantôme Spinloop** (Garage, postérieures à la calibration du 29/10), contre le CT de
+   référence (`garage:spinloop/exams/references/promri-170-90/ground-truth-2026-07/`), sans attendre les séances
+   TSEv2 du 2/11. **Voir « Données de validation » plus bas : aucune séance du 9 au 12/11 ne s'y prête.**
+
+### Remise à l'échelle des termes l = 1 : pas nécessaire, mais il reste une question d'échelle
+
+Avec l ≥ 2 seulement, la partie linéaire du modèle n'est pas appliquée : il n'y a rien à ramener à l'échelle de l'état
+calibré. Il reste un effet du second ordre. Les termes l ≥ 2 sont évalués aux positions natives nominales, et ces
+positions dépendent de l'échelle d'encodage de la séquence.
+- Pour la TSEv2 de Magripy, qui a servi à l'ajustement, le moment de phase joué vaut 1,107 fois le moment demandé.
+- Pour Spinloop, il vaut le moment demandé à 0,2 % près (`docs/machine/phase-moment-report.md`).
+
+Le modèle est ajusté en positions vraies : l'effet ne porte que sur le point où d est lu, pas sur ses coefficients. Il
+reste borné par |∇d| × (κ − 1) × |r|. Il sera mesuré (critère 2) et noté.
+
+### Conception
+
+- **Module `gnl`** dans `medoxide-ulf`. `ModeleGnl` (lecture du JSON, contrôle du repère, `l_min`), évaluation des S_lm
+  en `f64` sur l'hôte (polynômes homogènes de degré ≤ 4 : formules fermées, ou récurrence des fonctions de Legendre
+  associées), `deplacement(r)`, jacobien.
+- **R_p.** `GnlNative` comme dans G0 : inversion de G par Newton sur une grille grossière de 4 mm qui couvre la grille
+  native, puis interpolation trilinéaire du déplacement et du poids. C'est le point d'insertion prévu dans le calcul des
+  coordonnées sources de R_p depuis G2. L'adjoint suit sans changement (même interpolation, même poids).
+- **Contrôle « two-step »** : pour chaque plan, u de l'étape 1 ramenée par q = r + d(r), B-spline cubique, × det ∇q.
+  Sortie `gnl/<plan>.nii.gz` de `medx ulf --gnl`, avec le déplacement `gnl/<plan>_d_mm.nii.gz`. `l_min` est réglable pour
+  la parité (1 comme `run_correction.py`, 2 comme R_p).
+- **`medx ulf --gnl <modele.json> [--gnl-lmin 2] [--gnl-xmax <mm>]`** ; `provenance.json` reçoit l'empreinte du modèle,
+  `l_min` et `x_max`, jamais les coefficients.
+- **Lecture du JSON.** Le workspace n'a pas de lecteur JSON (`medoxide_core::json` ne fait qu'écrire). Deux voies :
+  `serde_json` en dépendance directe (il est déjà dans `Cargo.lock`, tiré par Burn), ou un petit lecteur dans
+  `medoxide_core::json`. **Décision (François, 2026-12-04, 21:34 UTC) : `serde_json`** en dépendance directe de
+  `medoxide-ulf` (déjà dans `Cargo.lock` par Burn).
+
+### Critères (écrits avant le code)
+
+1. **Harmoniques** : S_lm de Rust contre `harmonics.solid_harmonics` (scipy) sur 2000 points tirés dans une boule de
+   200 mm (cas versionné, `scripts/cas_gnl.py`), l ≤ 4 : écart ≤ 1e-12 relatif en `f64`. d(r) du modèle v2-final : ≤ 1e-12 mm près.
+2. **Carte de déplacement et inversion** : sur la grille native de chaque plan de sub000 (géométrie seule),
+   déplacement r(q) − q de `GnlNative` contre celui de `mo_gnl.GnlNative.displace` (fmi `g0/sr-gnl`) : ≤ 1e-6 mm
+   (max) ; poids ≤ 1e-6 relatif ; mêmes voxels à poids nul. Rapporté sans seuil : l'effet d'une erreur d'échelle
+   d'encodage de 10,7 % (κ − 1) sur d, dans la région de la tête (x ≤ 105 mm).
+3. **R_p avec GNL** : contre `FoldedResampler` de fmi `g0/sr-gnl` (même recalage, l_min = 2), direct et adjoint
+   ≤ 1e-5 relatif (seuil de G2.1) ; produit scalaire ≤ 1e-12 en `f64`.
+4. **Contrôle « two-step »** : à u de l'étape 1 identique, image ramenée contre `correct.correct_volume` (two-step) :
+   seuil fixé après une mesure `f32` / `f64` de la référence elle-même (attendu : ≤ 1e-5 relatif dans l'objet).
+5. **SR avec GNL** : sur sub000 (données antérieures à la calibration, comme G0), `ulf_sr` / `medx ulf --gnl` avec le
+   recalage de fmi contre `mo_sr1mm --gnl` de G0 : critère de G4.4 (enveloppe des ré-exécutions de fmi). Isole le
+   portage de la question de validité des données.
+6. **Validation géométrique** : erreur aux patchs du CT, comme dans `correction_results.ipynb`, sur une séance
+   postérieure à la calibration ; **en attente de données** (plus bas).
+7. **Plates-formes** : tests sans données privées (S_lm contre des formules cartésiennes, inversion sur un modèle
+   synthétique, R_p avec un champ synthétique, produit scalaire) sur les trois architectures.
+
+### Données de validation : aucune séance multi-plans reg/inv du 9 au 12/11
+
+Inventaire des `raw.h5` de `garage:spinloop/exams/phantom/promri-170-90` (en-têtes ISMRMRD : matrice, `axes`,
+`read_sign`), du 9 au 12/11 :
+- les acquisitions 3D (115 × 115 × 45 ou 230 × 115 × 45) sont toutes dans le seul plan `yzx`, et toutes en lecture
+  normale (`read_sign` = 1) : ce sont des répétitions, pas des paires reg/inv ;
+- les seules paires de polarités opposées sont `x-read-pos` / `x-read-neg` : 115 × 32 × 16, axes `xyz`, basse
+  résolution, un plan.
+
+Il n'y a donc ni paire reg/inv en 3D, ni trois plans : ni l'étape 1 (qui veut une paire), ni la SR (qui veut trois
+plans) ne tournent sur ces séances. Plus tard, le 27/11 (séances `T0715`, `T0753`, `T0824`, `T1143` / `T1217`), il y a
+des paires 3D reg/inv 230 × 115 × 45 (lecture suréchantillonnée ×2), dans le seul plan `yzx`. Elles permettraient une
+validation par plan (étape 1, contrôle « two-step », erreur aux patchs du CT), pas la SR. Le choix est posé à François.
+
+**Décision (François, 2026-12-04, 21:34 UTC) : (a) + (b).** Tout de suite, validation plan par plan sur les paires 3D
+reg/inv `yzx` du 27/11 : étape 1, contrôle « two-step », erreur aux patchs du CT. La validation de la SR avec GNL se
+fera sur une séance fantôme Spinloop dédiée, trois plans en reg/inv : celle du jalon S1, à préparer côté Spinloop.
+Le critère 6 se lit donc par plan pour l'instant.
+
+## G1 : résultats (2026-12-04, en cours)
+
+**Critère 1, harmoniques : tenu** (`tests/gnl.rs`, cas `tests/donnees/gnl_harmoniques.h5` écrit par
+`scripts/cas_gnl.py` avec fmi `main`) : écart relatif L2 à `solid_harmonics` 6,8e-16 sur 2000 points, l ≤ 4, origine
+comprise. Évaluation par la récurrence cartésienne (sans angles), contrôlée aussi contre les formules de l ≤ 2 (1e-15),
+le laplacien nul et l'homogénéité de degré l. Le déplacement d(r) du modèle v2-final attend la lecture du JSON
+(décision sur `serde_json`).
+
+**Critère 2, G⁻¹ sur la grille native : tenu** (calcul `1204-223957-medoxide-g1-c2`, RTX ; cas
+`scripts/cas_gnl_native.py`, fmi `g0/sr-gnl` @ bea9a12, en `float64`, modèle v2-final, l_min = 2 ; fichiers de cas
+privés, hors du dépôt). Grilles natives étendues de G0 (yz 230 × 230 × 320, xy 230³, zx 230 × 320 × 230), un point sur
+cinq :
+
+| | yz | xy | zx | seuil |
+|---|---|---|---|---|
+| position vraie, écart max (mm), sans x_max | 5,6e-8 | 3,2e-14 | 5,6e-8 | 1e-6 |
+| idem, x_max = 105 mm (raccord 20 mm) | 1,1e-13 | 3,2e-14 | 1,1e-13 | 1e-6 |
+| poids, écart relatif max (sans x_max ; avec) | 2,2e-13 ; 1,1e-14 | 1,5e-13 ; 6,8e-15 | 2,2e-13 ; 1,1e-14 | 1e-6 |
+| poids nuls différents | 0 | 0 | 0 | 0 |
+| grille grossière sans antécédent fiable | 0,39 % | 0 | 0,39 % | |
+
+L'écart de 5,6e-8 mm est la tolérance de Newton (1e-6 mm) traversée dans un ordre d'opérations différent, aux points
+proches de la zone non inversible. Inversion : 3 à 4 s par plan sur un cœur.
+
+**Échelle d'encodage (rapporté sans seuil).** Sur une boule de 100 mm (x ≤ 105 mm), le modèle donne |d| (l ≥ 2) de
+1,29 mm en médiane et de 7,9 mm au plus. Si les positions natives nominales sont fausses de 10,7 %, d change :
+- sur l'axe y seul : 0,11 mm en médiane, 0,53 mm au P95, 0,94 mm au plus ;
+- sur l'axe z seul : 0,14 / 0,73 / 1,31 mm ;
+- sur les trois axes : 0,45 / 1,31 / 2,91 mm.
+
+Pour les séances Spinloop (moment de phase à 0,2 %), les positions nominales sont justes : la remise à l'échelle n'est
+pas nécessaire, comme décidé. Pour les données de la TSE de Magripy (sub000, subB, comme dans G0), d est lu à des
+positions de phase fausses de 10,7 %. C'est une erreur de l'ordre du demi-millimètre, que la variante A de G0 avait
+aussi ; le critère 5 la reproduit à l'identique.
+
+**Critère 3, R_p avec GNL : non tenu tel qu'écrit, tenu au seuil amendé de G2.1** (calcul
+`1204-224828-medoxide-g1-c3b`, RTX, CPU ; cas `scripts/cas_gnl_rp.py`, `FoldedResampler(..., gnl=GnlNative(...))` de
+fmi `g0/sr-gnl` en `float32`, recalage de fmi de sub000, grille de référence étendue à 320, l_min = 2, sans x_max ;
+fichier de cas privé) :
+
+| | yz | xy | zx | seuil écrit | seuil amendé de G2.1 |
+|---|---|---|---|---|---|
+| direct (L2 relatif) | 4,6e-6 | 5,7e-6 | 5,6e-6 | 1e-5 | 5e-5 |
+| adjoint | 1,19e-5 | 1,18e-5 | 1,45e-5 | 1e-5 | 5e-5 |
+| produit scalaire, `f64` (modèle synthétique, `rp_gnl_produit_scalaire`) | ≤ 1e-12 | | | 1e-12 | |
+
+Le critère renvoyait au « seuil de G2.1 » en recopiant sa valeur d'origine (1e-5). G2.1 a été amendé à 5e-5 le 30/11
+pour la même cause : fmi calcule les coordonnées de `grid_sample` en `float32`, alors que Rust les calcule en `f64`
+(sans GNL, R_p était à 1,5–2,1e-5 de fmi). Avec la GNL, la position vraie interpolée par `GnlNative` passe aussi par le
+`float32` de PyTorch dans fmi. **Amendement proposé** : seuil du critère 3 = celui de G2.1 amendé (5e-5), produit
+scalaire inchangé.
+**Décision (François, 2026-12-05, 06:54 UTC) : amendement accepté.** Critère 3 tenu au seuil de 5e-5 (direct 5,7e-6,
+adjoint 1,5e-5 au plus).
+
+**Critère 4, contrôle « two-step » : tenu.** `gnl::corriger_two_step` : q = r + d(r) en chaque voxel, det ∇q par
+`numpy.gradient`, B-spline cubique de `scipy.ndimage.map_coordinates(order=3, mode="constant")` reproduite (préfiltre
+de bord en miroir, coefficients prolongés en miroir, zéro hors de [0, n − 1]). Les deux calculs sont en `f64` : la
+mesure `f32` / `f64` prévue pour fixer le seuil n'a pas lieu d'être.
+- B-spline seule contre scipy, 500 points dedans et dehors : 1,1e-15.
+- Cas synthétique versionné (`scripts/cas_gnl_two_step.py synthetique`, modèle synthétique) : image 7,8e-16 (l_min = 1)
+  et 7,5e-16 (l_min = 2), det ∇q 3e-15.
+- Étape 1 de sub000, plan yz, modèle réel, l_min = 1 comme `run_correction.py` (calcul `1205-075756-medoxide-g1-c4`,
+  cas privé) : 1,0e-15, en 0,2 s.
+
+**`medx ulf --gnl <modele.json> [--gnl-lmin 2] [--gnl-xmax <mm>]`** (ou `MEDOXIDE_ULF_GNL`) : la GNL entre dans R_p de
+toutes les SR de la chaîne (finale et intermédiaires du recalage) ; chaque plan reçoit le contrôle `gnl/<plan>.nii.gz`
+(module de l'étape 1 corrigée, ordre x, y, z du repère des gradients, pas natifs). Sortie facultative de la table du
+contrat (`requise: false`). La GNL exclut la déformation de lecture (refus sans `--no-deformation`). `provenance.json` :
+chemin et SHA-256 du modèle, `l_min`, `x_max`, durée du contrôle ; jamais les coefficients (test
+`la_chaine_avec_gnl_ecrit_le_controle_two_step`).
+
+**Critère 6 par plan : mesure précisée avant le calcul (2026-12-05).** Le notebook de Lucile ne chiffre pas d'erreur
+aux patchs ; son README compare les images corrigées à l'IRM 1,5 T posée (NCC, Dice). Mesure retenue, celle de
+`mo_phantom_deformation.py` de G0 (blocs) adaptée à un seul plan :
+- **Images.** Pour chaque paire 3D reg/inv `yzx` du 27/11 : |u| de l'étape 1 (B0 retiré, GNL présente) et |u| corrigée
+  par le « two-step » (l_min = 2), rééchantillonnées à 1 mm dans le repère des gradients (B-spline cubique).
+- **Référence.** L'IRM 1,5 T du fantôme sur la grille du CT (`phantom_MRI04_iso1mm_N4.nii.gz`, vérité terrain
+  2026-07). Elle est posée sur chaque image par un recalage rigide (48 permutations signées essayées par corrélation,
+  puis affinage SimpleITK), dans la région x ≤ 105 mm.
+- **Blocs.** Blocs de 24 mm tous les 8 mm dans le fantôme ; décalage par corrélation croisée (recherche ± 12 mm,
+  affinage parabolique) ; on garde les blocs structurés (pic de NCC > 0,6), comme G0.
+- **Ce qu'on rapporte.** RMS, P95 et maximum de |d| sur les blocs x ≤ 105 mm, avant et après la GNL, par paire.
+- **Critère.** Le RMS après la GNL est plus petit qu'avant sur chaque paire. Les chiffres sont rapportés tels quels.
+  L'erreur résiduelle mêle B0 et recalage rigide ; il n'y a pas de seuil absolu, faute de référence de dispersion.
+
+
+## Tour de Spinloop et G1 (GNL) : conception et critères (2026-12-03)
+
+Demande de François (projet Spinloop, 3 déc.) : reconstruire de bout en bout un tour de référence joué par Spinloop
+(S31, 3 déc., fantôme : trois orientations, une paire T1w A et une paire TSEv4 Leiden dans chacune, 12 volumes sur 12),
+avec la GNL de l'équipe. Deux écarts à ce que la chaîne savait faire, et la GNL.
+
+**1. Les orientations de Spinloop.** La chaîne ne connaissait que les plans de fmi (`yz`, `xy`, `zx` : lectures selon
+y, x et z). Le tour de Spinloop ne lit jamais selon x : o1 = `yz`, o2 = `zx`, o3 = `yx` (lecture y, phase 1 x, phase 2 z).
+La permutation des axes ([`recalage::permutation_plan`]) et l'axe replié ([`sr::axe_repli`]) ne sont plus une table :
+ils se déduisent des lettres du plan ([`sr::axes_du_plan`] : lecture, phase 1, puis l'axe restant ; la référence est
+rangée (y, z, x) comme le plan yz, et l'axe replié est celui qui code x en phase). Les trois plans de fmi redonnent
+exactement l'ancienne table (test `plans_de_spinloop`), donc rien ne change pour eux. Les six permutations sont
+acceptées ; `yz` reste la référence obligatoire. Pour `yx`, x est la phase 1 (axe natif 1, replié), le plan est carré
+(115 × 115 × 45) comme l'exige `iso2mm`.
+
+**2. G1 : la GNL appliquée au volume super-résolu** (module [`gnl`], options `--gnl…` de `ulf_sr`). La conception de
+G2 prévoyait d'insérer la GNL dans le calcul des coordonnées sources de R_p. Plus simple et équivalent au rééchantillonnage
+près : le déplacement d(r) vient des seules bobines, il est le même pour les trois plans (lus ou codés en phase) et ne
+change pas avec la polarité (Baldwin 2007 ; Quillien, fmi). Les plans étant recalés sur le plan yz, lui-même déformé, la
+SR rend l'objet vu à travers d : on le ramène sur la grille vraie par rappel, V(r) = V_d(r + d(r)) · det(I + ∇d(r)),
+comme `correct_pair.py` de fmi sans son terme B0 (déjà traité par A_{p,a}). Convention : celle de `spinloop_calib.gnl`
+(ADR 0035 de Spinloop : harmoniques solides réelles sans phase de Condon-Shortley, signes par axe), modèle désigné par
+son empreinte (`--gnl-sha256`), jamais versionné. Repère de la référence : axes (y, z, x) de la machine, 1 mm, indice
+N/2 au centre du champ de vue (`--gnl-centre`, l'isocentre par défaut), indice croissant avec la coordonnée de la
+machine (convention de l'export de Spinloop, `spinloop_recon.ulf_pairs` : phases tournées pour que l'indice croisse
+avec k). Au-delà de `--gnl-limite-x` le long du tunnel (valeur de la machine, privée), d est gelé à sa valeur à la limite.
+`--gnl-sans-lineaire` retire les termes l = 1 : ils sont relatifs aux échelles des gradients des données de l'ajustement
+(TSEv2), alors que l'état calibré de Spinloop porte ses propres échelles (M11) ; la lecture, elle, est en plus recalée
+par κ.
+
+Ce qui n'est pas vérifié : que l'indice de la référence croisse bien avec chaque coordonnée de la machine pour des
+fichiers de Spinloop (un signe faux sur un axe appliquerait d au point symétrique). Sur le fantôme centré de S31, d reste
+sous le millimètre (moins de 1 mm à moins de 80 mm de l'isocentre selon le modèle) : la correction y est petite, et
+cette donnée ne peut pas trancher le signe ; un placement décentré le pourrait.
+
+**Critères (écrits avant le code).**
+
+1. Parité de d(r) avec `spinloop_calib.gnl` : coefficients synthétiques et d(r) attendus versionnés dans les deux dépôts
+   (`tests/donnees/gnl_parite.json`, `python/spinloop-calib/tests/data/gnl_parity.json` de Spinloop), deux jeux de signes,
+   26 points : ≤ 1e-9 mm.
+2. Correction d'un volume : un modèle nul rend le volume ; un modèle d'échelle pure (l = 1) donne la dilatation attendue,
+   jacobien compris (≤ 1e-5 relatif) ; au-delà de la limite, le déplacement est gelé.
+3. Plans : les permutations et axes repliés de fmi inchangés ; `yx` → permutation [0, 2, 1], axe replié 1.
+4. Le modèle est refusé s'il n'a pas l'empreinte demandée, avant tout calcul.
+5. Tour S31 sur la RTX (`scripts/ulf_tour.sh`, lancé par `spinloop_recon.tour run`), rapporté sans seuil : écart aux
+   données par plan, recalage (NCC, κ), bilan de la GNL (|d| max et rms dans l'objet, det min).
+
+**Résultats des critères 1 à 4 (2026-12-03)** : `tests/gnl.rs`, 6 tests verts (Linux x86_64, CPU) ; parité au 1e-9 mm
+sur les 52 valeurs (26 points × 2 jeux de signes) ; dilatation à 1e-5 près, det = 1 + a à 1e-9.
+
+## M1 : profil de bruit en miroir pour inv, conception (validée le 2026-12-03)
+
+fmi a changé l'estimation du profil de bruit le long de la lecture (commit `ae6d2e7`, branche
+`fix/noise-profile-mirror`, pas encore dans `main` de fmi). Le portage suit fmi @ 904827d, qui précède ce changement.
+
+**Pourquoi.** inv est acquise avec la lecture inversée. Le profil du filtre du récepteur y est donc le miroir de celui
+de reg (x ↔ N−1−x). fmi le mesure ainsi :
+
+- corrélation des profils propres de reg et de inv : 0,99 – 1,00 après miroir, contre 0,71 – 0,91 au même indice ;
+- mesure faite en yz et zx, sur les deux sujets.
+
+L'ancienne estimation regroupait reg[x] et inv[x], et appliquait aux deux acquisitions ce profil symétrisé, faux pour
+chacune.
+
+**Référence.** fmi @ 904827d, plus les seules parties de `ae6d2e7` qui touchent la chaîne : `utils_denoise.py` et
+`super_resolution/mo_sr1mm.py`. Le correctif s'applique sans conflit sur 904827d (vérifié). Les cas de test sont
+produits par `cas_sr.sh`, avec une option qui applique le correctif à l'extraction de fmi.
+
+### Ce qui change dans medoxide-ulf
+
+Inventaire, fait sur 904827d plus le correctif :
+
+1. **`bruit::profil_bruit`** : regroupe reg[x] et inv[N−1−x]. L'image et le fond de inv sont retournés le long de la
+   lecture. Le profil est rendu dans l'orientation de reg.
+2. **`ModeleBruit::profil_de(acq)`** : `reg` (tel quel), `inv` (retourné) ou `paire` (moyenne quadratique des deux :
+   √((p² + p̃²)/2), où p̃ est le profil retourné).
+3. **σ dans l'objet** (`sigma_objet`, donc w_p et σ_y) : calculé avec le profil `paire`, comme `estimate_sigma` de fmi.
+   Il change, parce que le masque de l'objet n'est pas symétrique le long de la lecture.
+4. **Profil appliqué aux sensibilités** : un profil par acquisition. Celui de inv est retourné sur la grille BR (115
+   positions), puis interpolé sur la grille 1 mm, comme `Plane.readout_profiles` de fmi. Concerne :
+   - la SR (`MultiPlan.profil` devient une paire) ;
+   - le recalage fin et la déformation, qui reprennent ces sensibilités.
+5. **Code inchangé, valeurs changées**, puisque le profil estimé change :
+   - ρ (`rapport_sigma_hr` : fmi tire le bruit de reg) ;
+   - normes du bruit (écart aux données, `n2` du recalage) : elles ne dépendent que de la somme de p², que le miroir
+     conserve.
+6. **Non touchés** :
+   - l'étape 1, qui ne lit pas le modèle de bruit ;
+   - les simulations de fmi (`--simulate-from`, `utils_sim`…), qui ne sont pas portées.
+
+### Critères (écrits avant le code)
+
+Règle de G6 : max(seuil fixe, 2 × dispersion de fmi entre CPU et CUDA).
+
+1. **Modèle de bruit**, deux sujets, trois plans, contre fmi corrigé :
+   - profil ≤ 1e-6 ;
+   - σ_p, w_p et σ_y ≤ 1e-6 ;
+   - ρ comme au critère 1 de G5.
+2. **Sensibilités** :
+   - initiales, avec les profils reg et inv : ≤ 1e-5 (G3.0) ;
+   - mises à jour : ≤ 1e-4 (G3.1 amendé) ;
+   - état de départ des cas de G4 : ≤ 1e-5 (critère 2 de G5).
+3. **Recalage fin et déformation** : perte au départ ≤ 1e-5 et gradient au départ ≤ 1e-4, comme G6.3 et G6.4 amendés,
+   sur des cas refaits avec fmi corrigé.
+4. **Synthétique**, tests sans données :
+   - un profil asymétrique tiré pour reg et retourné pour inv est retrouvé (corrélation > 0,99, comme le contrôle
+     synthétique de `check_noise_profile.py` de fmi) ;
+   - `profil_de` contre une version naïve ;
+   - un profil symétrique donne le même résultat qu'avant le changement.
+5. **Chaîne**, rapportée sans seuil. `ulf_sr` (étape 1 de G5.3, recalage de fmi) est comparé :
+   - à la même chaîne sans le miroir (G5.3) : effet du changement sur le volume et sur les écarts aux données par plan ;
+   - à `p1_etape2.py` de fmi corrigé, nourri par la même étape 1 : critère de G4.4 amendé, si une exécution de fmi
+     par sujet sur la RTX (≈ 1 h) est retenue.
+6. **Plates-formes** : tests verts sur la CI (Linux x86_64, macOS) ; critères 1 à 3 sur la RTX (CUDA) et sur Metal.
+
+### Décisions (validées par François le 2026-12-03)
+
+- **Option ou remplacement.** Retenu : le miroir remplace l'ancienne estimation, sans option, comme dans fmi.
+  Alternative écartée : une option `--profil-commun` pour retrouver les sorties d'avant ; G5.3 et G6.5 resteraient alors
+  reproductibles sans revenir à un ancien commit.
+- **Référence de la chaîne (critère 5).** Retenu : fmi corrigé est exécuté sur la RTX (≈ 1 h par sujet), en plus de
+  l'effet du miroir (Rust contre Rust).
+- **Moment de la fusion.** S1.1 (`ulf/medx-ulf`, en cours dans une autre session) touche `sr.rs` et `ulf_sr`. M1 sera
+  rebasé sur S1.1 si S1.1 est fusionné avant.
+
+## M1 : résultats (2026-12-03 au 2026-12-06)
+
+Calculs sur la RTX : `1203-135014-medoxide-m1` (`scripts/m1.sh`, critères 1, 2, 3 et 5) et
+`1204-220711-medoxide-m1-sensibilite` (`scripts/sensibilite_m1.sh`, sensibilité de la chaîne de fmi corrigé).
+Branche `ulf/profil-miroir`. Dans les cas de fmi corrigé, le profil de inv s'écarte de 12 à 24 % de celui de reg et
+vaut celui de reg retourné à 1 % près : le miroir est bien exercé.
+
+**Critère 1 tenu** (G5.1, CPU, `f64` ; identique sur la RTX et sur le Mac) : profil ≤ 3,0e-8 ; σ_p, w_p et σ_y
+≤ 2,3e-15 ; ρ 1,000612 / 1,000610 contre la moyenne de fmi 1,000609 / 1,000607, soit 1,26 et 1,02 erreur-type (seuil
+3). Avant le miroir, ρ valait 1,000631 / 1,000850.
+
+**Critère 2 tenu** (G5.2 et G3), CUDA et Metal :
+
+| | sub000 (CUDA / Metal) | subB (CUDA / Metal) | seuil |
+|---|---|---|---|
+| profils de lecture reg et inv | ≤ 2,7e-8 / ≤ 2,7e-8 | ≤ 2,6e-8 / ≤ 2,6e-8 | 1e-5 |
+| sensibilités initiales | ≤ 1,5e-6 / ≤ 1,5e-6 | ≤ 2,0e-6 / ≤ 2,0e-6 | 1e-5 |
+| R_p direct | ≤ 2,1e-5 / ≤ 2,1e-5 | ≤ 2,3e-5 / ≤ 2,3e-5 | 5e-5 |
+| initialisation (G5.2 / G3) | 7,3e-7 / 7,6e-7 | 7,5e-7 / 7,8e-7 | 1e-5 |
+| sensibilités mises à jour (G3) | ≤ 2,2e-5 / ≤ 2,4e-5 | ≤ 2,1e-5 / ≤ 1,3e-5 | 1e-4 |
+| gains globaux (G3) | ≤ 2,2e-8 / 8,1e-8 | ≤ 2,2e-8 / 6,8e-8 | 1e-5 (absolu) |
+
+σ_HR : 0,062762 contre 0,062758 pour fmi (sub000), 0,087497 contre 0,087493 (subB). Les écarts des opérateurs sont
+ceux d'avant le miroir (G3.1 amendé : 1,5 à 2,5e-5).
+
+**Critère 3 tenu sur CUDA** (recalage fin, cas refaits avec fmi corrigé, seuils fixes) : 6 mesures sur 6 par sujet ;
+perte au départ ≤ 5,4e-7 (seuil 1e-5), gradient au départ ≤ 6,7e-5 (seuil 1e-4), déplacement induit ≤ 7,2e-5 mm.
+La déformation (G6.4) n'est pas refaite ici : fmi ne l'optimise pas sur CUDA dans les 11 Go de la RTX. Elle l'est
+le 2026-12-06, avec un point de contrôle (section suivante).
+
+**Critère 4 tenu** (`tests/bruit.rs`, sans données) : profil asymétrique retrouvé (corrélation > 0,99), `profil_de`
+contre une version naïve, profil symétrique identique à l'ancien estimateur.
+
+**Critère 5.** Effet du miroir (Rust contre Rust de G5.3, même étape 1 et même recalage), sans seuil :
+
+| | sub000 | subB |
+|---|---|---|
+| volume, écart relatif L2 (α = 1 / 0,5) | 2,18e-2 / 2,19e-2 | 4,40e-2 / 4,40e-2 |
+| σ des plans yz / xy / zx | +1,1 / −0,3 / +0,5 % | +0,1 / −8,4 / +0,2 % |
+| poids w_p xy / zx | +1,4 / +0,6 % | +9,2 / −0,1 % |
+| écart aux données yz / xy / zx (α = 0,5) | +2,5 / +5,6 / +3,2 % | +4,0 / +9,5 / −0,5 % |
+| gains globaux yz / xy / zx | −1,8 / +2,6 / −0,7 % | −3,6 / +8,8 / −4,6 % |
+
+Sur subB, les gains finaux des plans passent de 1,025 / 0,923 / 1,057 à 0,988 / 1,004 / 1,008 : le miroir réduit
+l'écart entre plans que le gain global compensait.
+
+Rust contre fmi corrigé, nourri par la même étape 1 (CUDA) :
+
+| | sub000 | subB |
+|---|---|---|
+| volume, α = 0,5 (α = 1) | 2,61e-6 (2,13e-6) | 3,23e-6 (3,01e-6) |
+| seuil de G4.4 d'avant le miroir | 4,44e-6 | 2,69e-6, non tenu |
+| sensibilité de fmi corrigé (coordonnées de R_p en `float64`), α = 0,5 | 1,46e-6 | 1,00e-6 |
+| rapport Rust / sensibilité (avant le miroir) | 1,79 (1,61) | 3,23 (2,66) |
+| écarts aux données yz / xy / zx | +0,07 / +0,04 / +0,00 % | +0,11 / +0,04 / +0,02 % |
+
+Gains des plans identiques à fmi au 3ᵉ chiffre à chaque itération. Le seuil de G4.4 (3 fois la sensibilité) n'est pas
+tenu sur subB, ni avec la sensibilité d'avant le miroir (2,69e-6), ni avec celle de la chaîne corrigée (3,00e-6). Les
+opérateurs restent aussi proches de fmi qu'avant (critère 2) : la chaîne corrigée, où le plan xy de subB pèse 9 % de
+plus, amplifie l'écart des opérateurs de 10 à 20 % de plus, et la sensibilité en `float64` ne représente que l'écart
+de R_p, pas celui des sensibilités mises à jour.
+
+**Amendement (décidé par François le 2026-12-05)** : pour le critère 5 de M1, seuil du volume (α = 0,5) porté à
+4 fois la sensibilité de la chaîne de fmi corrigé, soit 5,8e-6 (sub000) et 4,0e-6 (subB) ; écarts aux données à
+± 0,5 % inchangés. **Critère 5 tenu** avec ce seuil sur les deux sujets.
+
+Durées (RTX, CUDA) : `ulf_sr --etape1` 2228 s (sub000) et 2244 s (subB), comme avant le miroir ; fmi corrigé 15 min
+par sujet.
+
+**Critère 3 tenu sur Metal** (cas de fmi corrigé refaits sur CUDA, calcul `1206-160016-medoxide-m1-cas-fin` ; Rust
+`cas_recalage_fin --dispositif wgpu`) : 6 mesures sur 6 par sujet ; perte au départ ≤ 5,4e-7, gradient au départ
+≤ 6,7e-5, déplacement induit ≤ 8,1e-5 mm. 201 à 217 s par plan (fmi sur CUDA : 107 à 116 s).
+
+**Critère 6** : critères 1 à 3 tenus sur la RTX (CUDA) et sur le Mac (Metal) ; CI à l'ouverture de la PR.
+
+## G6.4 refait avec le profil en miroir (2026-12-06)
+
+Script `scripts/g64_miroir.sh` (subB seulement : sub000 n'a pas de déformation dans sa référence), sur la RTX, contre fmi
+@ 904827d corrigé du miroir.
+
+**Mémoire.** `mo_register_warp` ne tenait pas dans les 11 Go de la RTX, même par blocs d'une ligne de lecture : le pic
+vient du déplacement de lecture (`readout_displacement`, 18 monômes sur toute la grille native 230 × 230 × 320), dont
+l'autodiff garde chaque intermédiaire (66 Mo). `cas_recalage_fin.py` le fait passer, avec `MEDOXIDE_ULF_FMI_RECALCUL=1`,
+par un point de contrôle (`torch.utils.checkpoint`) : les intermédiaires sont recalculés à la rétropropagation par les
+mêmes opérations, fmi n'est pas modifié. fmi optimise alors la déformation sur CUDA en 400 à 490 s par plan (blocs de
+4 lignes). C'est la première fois que les deux exécutions de G6.4 tournent sur la même machine.
+
+**Critère tenu, 9 mesures sur 9** (calcul `1206-224357-medoxide-g64-miroir-a`, Rust contre fmi corrigé, CUDA, seuils
+fixes) :
+
+| Mesure (Rust − fmi) | yz | xy | zx | seuil |
+|---|---|---|---|---|
+| perte au départ (relatif) | 5,1e-7 | 5,5e-9 | 6,2e-8 | 1e-5 |
+| gradient au départ (L2 relatif) | 4,6e-6 | 4,9e-5 | 6,9e-5 | 1e-4 |
+| gradient de Rust, décalage 1e-5 voxel (rapporté) | 1,8e-5 | 9,1e-5 | 2,0e-4 | |
+| déplacement induit (mm, max) | 3,7e-4 | 2,3e-4 | 1,4e-4 | 0,01 |
+
+Rotation, translation et échelle de lecture (rapportées) : ≤ 8,3e-6°, 6,7e-6 mm, 1,4e-7. Les déplacements induits sont
+cinq à quinze fois plus petits qu'avant le miroir (2,1e-3 mm au plus), où la sortie de comparaison était celle de la
+PGX (blocs de 16 lignes, autre GPU). Durées : Rust 140 à 143 s par plan, fmi 399 à 488 s.
+
+**Cas repris** (calcul `1206-213319-medoxide-g64-miroir`) : la perte et le gradient au départ de fmi corrigé, sur CUDA,
+avec la dispersion CUDA / CPU, sont tenus (6 sur 6 : perte ≤ 5,3e-7, gradient ≤ 6,8e-5). Les sorties de la PGX
+d'avant le miroir s'écartent des transformations finales de Rust de 0,23 mm (yz), 0,49 mm (xy) et 0,15 mm (zx) au
+plus. C'est l'effet du miroir sur la déformation, rapporté sans seuil.
+
+## G1 : suite (2026-12-05 au 2026-12-07)
+
+**Après la fusion de `main` (#33, G1 « tour de Spinloop » : GNL appliquée au volume super-résolu).** Le modèle de GNL
+est celui de `gnl.rs` de `main` : convention de l'ADR 0035, signes des axes, empreinte. Le code de la variante A
+(inversion de G, `GnlNative`, R_p avec GNL, « two-step », B-spline cubique) passe dans `gnl_rp.rs` et s'appuie sur ce
+modèle ; `l_min` = 2 s'y obtient par `sans_lineaire`. Les deux corrections coexistent dans la chaîne :
+- `--gnl` (R_p et contrôle par plan) ;
+- `gnl_volume` (volume super-résolu, `ulf_sr --gnl` de `main`).
+
+**Décision (François, 2026-12-07, 09:29 UTC)** : garder les deux corrections, en options séparées de la chaîne.
+
+Critères relancés après ce déplacement (calcul `1207-102527-medoxide-g1-c234`, RTX) :
+- **critère 1** : harmoniques de `main` à 7,3e-16 de fmi ;
+- **critère 2** : G⁻¹ natif à au plus 9,3e-8 mm (seuil 1e-6), poids à 2,8e-13 ;
+- **critère 3** : R_p direct à au plus 5,7e-6, adjoint à au plus 1,45e-5 (seuil 5e-5) ;
+- **critère 4** : « two-step » réel à 1,1e-15.
+
+Les quatre restent tenus.
+
+**Critère 5, SR de sub000 avec GNL contre G0 : non tenu tel qu'écrit** (calcul `1205-080659-medoxide-g1-sr`, PGX,
+CUDA). `medx ulf --stage1 --registration --gnl --gnl-lmin 2 --gnl-xmax 105` a été comparé à `mo_sr1mm --gnl` de G0
+(calcul `1125-225405`, RTX), avec l'étape 1 de P1, `registration_fine` et le même a priori.
+- Volume à α = 1 : 1,67e-5 en L2 relatif, pour un seuil de G4.4 de 4,44e-6 (3 × la dispersion de fmi sans GNL).
+- Écarts aux données (Rust) : 1,5024 / 1,8137 / 1,5367 (yz / xy / zx, α = 1).
+- Cause probable, à vérifier avant tout amendement : la même que pour le critère 3. fmi calcule en `float32` les
+  positions vraies que `GnlNative` interpole (R_p avec GNL à 1,2–1,5e-5 de fmi en adjoint), et le PnP-HQS les traverse
+  à chaque itération. L'enveloppe de G4.4 a été mesurée sans GNL.
+- À décider : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0), ou porter le seuil à celui que donnent
+  les écarts de R_p.
+- **Décision (François, 2026-12-07, 09:29 UTC)** : mesurer la dispersion de fmi avec GNL (deux ré-exécutions de G0
+  sur la RTX), recalculer le seuil comme pour G4.4 (3 × le plus grand écart entre exécutions), puis conclure.
+
+**Critère 6 par plan : étape 1 et « two-step » faits, mesure contre l'IRM 1,5 T à lancer** (calcul
+`1205-080606-medoxide-g1-plans3`, PGX ; la RTX manquait de mémoire, partagée avec un autre `ulf_sr`). Les cinq paires
+3D `yzx` du 27/11 ont été lues : plan dérivé de `axes`, lecture inversée retournée comme l'écrivain de fmi. Étape 1 :
+3400 à 5150 s par paire sur un GB10 partagé (grille de lecture de 230 points, suréchantillonnée ×2) ; « two-step » en
+0,3 à 0,5 s.
+
+**Critère 6 par plan : non tenu** (calcul `1207-103850-medoxide-g1-c6-blocs`, PGX, `scripts/g1_eval_plans.py` ; images
+du calcul `1205-080606-medoxide-g1-plans3` ; référence : IRM 1,5 T `phantom_MRI04_iso1mm_N4`). Déplacements de blocs,
+x ≤ 105 mm :
+
+| paire (27/11) | blocs avant / après | RMS avant → après (mm) | P95 avant → après (mm) | critère |
+|---|---|---|---|---|
+| T0715 a2-read | 2145 / 2149 | 1,818 → 1,802 | 3,40 → 3,41 | tenu |
+| T0753 o1-t1w | 2113 / 2130 | 1,786 → 1,799 | 3,28 → 3,13 | non tenu |
+| T0753 o1-t2w | 2149 / 2161 | 2,383 → 2,414 | 4,52 → 4,53 | non tenu |
+| T0824 t1-o1-t2w | 2154 / 2195 | 2,331 → 2,336 | 4,34 → 4,38 | non tenu |
+| T1143/T1217 t2wa16 | 618 / 656 | 3,043 → 3,122 | 5,34 → 5,38 | non tenu |
+
+La correction ne change le RMS que de −1 % à +3 %, alors que |d| (l ≥ 2) vaut 1,3 mm en médiane dans la tête : la
+mesure ne voit pas la GNL, dans un sens comme dans l'autre. Hypothèses, non vérifiées :
+1. **Signes des axes.** Le modèle est appliqué avec les signes (1, 1, 1), et la convention des axes des séances Spinloop
+   antérieures au contrat multiplane-1 (axes, `phase_sign`) n'est pas établie (ADR 0035 : `signes`).
+2. **Sensibilité de la mesure.** Les erreurs propres à la mesure (B0 résiduel, contraste IRM 1,5 T contre ULF, pose
+   rigide, voxel de 5 mm selon x) sont peut-être de l'ordre de |d|.
+
+Diagnostics proposés, sans toucher au critère : appliquer une GNL connue à la référence elle-même pour vérifier que la
+mesure la retrouve ; puis essayer les 8 combinaisons de signes sur une paire.
+
+**Critère 5 avec le seuil mesuré : non tenu** (décision du 7/12 ; deux ré-exécutions de G0 avec GNL, calcul
+`1207-103834-fridge-magnet-imaging-g1-c5-g0x2`, RTX, mêmes entrées que `1125-225405`).
+
+| | écart relatif L2, volume α = 1 |
+|---|---|
+| fmi : G0 − exécution 1 / G0 − exécution 2 / exécution 1 − exécution 2 | 1,34e-7 / 1,25e-7 / 1,27e-7 |
+| seuil (3 × le plus grand, règle de G4.4) | 4,0e-7 |
+| Rust (`1205-080659-medoxide-g1-sr`) − G0 / exécution 1 / exécution 2 | 1,673e-5 / 1,674e-5 / 1,673e-5 |
+
+Écarts aux données (α = 1, yz / xy / zx) : Rust 1,5024 / 1,8137 / 1,5367, contre 1,5028 / 1,8143 / 1,5364 pour fmi, soit
+au plus 0,04 %. Avec GNL, fmi est reproductible à 1e-7 près ; l'écart de Rust (1,7e-5) est donc systématique, et non un
+bruit de GPU. Sans GNL, le même portage était à 2,4e-6 de fmi (G5.3) : la GNL ajoute environ 1,6e-5.
+
+Cause probable, à vérifier : les positions vraies que fmi interpole en `float32` (`GnlNative.displace` puis
+`grid_sample`), contre `f64` dans Rust. R_p avec GNL est à 5,7e-6 en direct et 1,45e-5 en adjoint du R_p de fmi
+(critère 3), et les douze itérations PnP-HQS traversent R_p et son adjoint. **Diagnostic proposé** : refaire G0 avec
+les coordonnées de `_grid` et de `GnlNative._interp` en `float64` (correctif local de fmi, comme pour G2.1), puis
+comparer à Rust. Si l'écart tombe sous 4e-7, la cause est établie : amender le critère 5 comme G2.1 et le critère 3.
+Sinon, chercher la différence de méthode.
+
+**Diagnostics du critère 6** (décision du 2026-12-07, 10:19 UTC ; calcul `1207-112005-medoxide-g1-c6-diag`, PGX,
+`scripts/g1_diag_c6.py`, paire T0715 a2-read) :
+
+(a) **Sensibilité de la mesure.** Dans le fantôme posé (x ≤ 105 mm), la GNL (l ≥ 2) vaut |d| = 0,93 mm en RMS,
+1,78 mm au P95 et 2,97 mm au plus. On applique cette GNL connue à la référence posée.
+
+| comparaison | blocs | RMS (mm) | P95 (mm) | max (mm) |
+|---|---|---|---|---|
+| référence contre elle-même | 2613 | 0,000 | 0,000 | 0,000 |
+| référence déformée contre référence | 2609 | 0,567 | 1,117 | 2,296 |
+| référence déformée, mesure complète (pose comprise) | 2609 | 0,566 | 1,137 | 2,179 |
+
+La mesure voit la GNL (les blocs de 24 mm en lissent une partie : 0,57 mm pour 0,93 mm en RMS), et la pose rigide ne
+l'absorbe pas. Mais sur les images du 27/11, le RMS sans correction vaut déjà 1,82 mm. Si les deux sources d'erreur
+sont indépendantes, il reste √(1,82² − 0,57²) ≈ 1,73 mm qui ne viennent pas de la GNL. Corriger la GNL au mieux ne
+ferait donc baisser le RMS que d'environ 5 %, au niveau des écarts entre paires et entre images (−1 % à +3 % mesurés).
+
+(b) **Signes des axes** (« two-step » de |u|, l ≥ 2) :
+
+| signes (x, y, z) | sans GNL | +++ | ++− | +−+ | +−− | −++ | −+− | −−+ | −−− |
+|---|---|---|---|---|---|---|---|---|---|
+| RMS (mm) | 1,818 | 1,804 | 1,826 | 1,807 | 1,824 | 1,783 | 1,841 | 1,775 | 1,792 |
+| P95 (mm) | 3,40 | 3,43 | 3,41 | 3,34 | 3,42 | 3,23 | 3,42 | 3,29 | 3,26 |
+
+Les huit combinaisons restent à ±2 % les unes des autres : la mesure ne sépare pas les signes. Les plus bas sont −−+
+et −++ (x négatif), un indice sans plus.
+
+**Lecture.** Le critère 6 n'est pas tenu parce que, sur ces images, la mesure par blocs est dominée par d'autres
+erreurs, d'environ 1,7 mm : B0 résiduel le long de la lecture, contraste IRM 1,5 T contre ULF, voxel de 5 mm selon x.
+Il ne l'est pas parce que la GNL serait mal appliquée. Les données du 27/11 ne permettent pas de trancher, ni sur la
+GNL, ni sur les signes. Voies possibles :
+- les composantes de phase seules (sans le B0 de lecture), comme l'ajustement de Lucile ;
+- les patchs du CT de `gnlcal.features` ;
+- la séance dédiée trois plans du jalon S1, où la SR réduit le B0 résiduel.
+Ces voies sont à décider.
+
+**Critère 6, nouvelle mesure (décision de François, 2026-12-07, 11:15 UTC ; écrite avant le calcul).** (1) Tout de
+suite, sur les paires du 27/11 : composantes de phase seules, patchs du CT comme l'ajustement de Lucile
+(`gnlcal.features`, fmi `main`). (2) Validation finale sur la séance fantôme trois plans du jalon S1.
+
+Mesure (1), `scripts/g1_patchs_ct.py`, par paire :
+- **Volumes.** u de l'étape 1 (complexe, B0 retiré, GNL présente), mis dans l'ordre (x, y, z) ; u corrigée par le
+  « two-step » (`correct_volume`, l ≥ 2, en `float64` : identique à `gnl_rp` à 1e-15). Ce sont les analogues des
+  volumes `corrected_<lecture>` de `group_volumes`.
+- **Pose et patchs.** Le CT seuillé (vérité terrain 2026-07) donne le gabarit d'eau et les patchs
+  (`ct_template_and_features`, réglages `ct` et `matching` de `config.json` de Lucile). Le fantôme est posé
+  rigidement sur chaque volume, séparément (`find_pose`, 48 orientations, score par patchs). Les patchs sont mesurés à
+  deux niveaux (`measure_volume`, `match_readout` = None comme pour un volume corrigé de B0).
+- **Composantes retenues.** On ne garde que les composantes des patchs le long des deux axes de phase (pas la lecture,
+  où le B0 résiduel domine), patchs acceptés (`reason` = 0), x ≤ 105 mm. Résidu = position mesurée − position du CT
+  posé.
+- **Critère.** Sur chaque paire, le RMS des composantes de phase après la GNL est au plus 0,85 fois celui d'avant
+  (réduction d'au moins 15 %). Ce seuil vient d'un ordre de grandeur posé avant la mesure : |d| ≈ 0,5 mm par
+  composante dans le fantôme, et un résidu de l'ordre de 0,6 mm par composante dans la validation de Lucile.
+- **Rapporté sans seuil.** Nombre de patchs, RMS avant et après, corrélation entre le résidu avant correction et la
+  prédiction d du modèle aux mêmes points.
+
+**Diagnostic f64 du critère 5** (décision du 2026-12-07, 11:14 UTC). G0 a été refait sur la PGX avec le R_p de fmi en
+`float64` (`scripts/fmi_rp_f64.py` sur une copie de fmi @ bea9a12 : grille, poids de la GNL, `grid_sample` direct et
+adjoint ; sorties ramenées en `float32`). Mêmes entrées que G0.
+
+| comparaison (volume, α = 1, L2 relatif) | écart |
+|---|---|
+| fmi R_p `f64` − G0 (R_p `f32`) | 4,46e-5 |
+| Rust − fmi R_p `f64` | 4,32e-5 |
+| Rust − G0 | 1,67e-5 |
+| ré-exécutions de G0 entre elles (même arithmétique) | 1,3e-7 |
+
+Écarts aux données de fmi en `f64` : 1,5029 / 1,8144 / 1,5362 (α = 1), à 0,01 % de G0.
+
+**Lecture.** L'écart ne tombe pas sous 4e-7, et il ne s'explique pas par un passage de fmi en `f64` qui rapprocherait
+fmi de Rust. Le seul changement de précision de R_p déplace fmi lui-même de 4,5e-5, soit trois fois plus que l'écart
+de Rust à G0. Le résultat de la SR avec GNL est donc sensible, à quelques 1e-5 près, à l'arrondi de R_p : le PnP-HQS et
+le DRUNet amplifient les écarts au fil des douze itérations. Les ré-exécutions de fmi (1,3e-7) ne mesurent que la
+reproductibilité à arithmétique identique, pas cette sensibilité. Rust, qui garde ses poids d'interpolation en `f32`,
+est entre les deux variantes de fmi (1,7e-5 de l'une, 4,3e-5 de l'autre).
+
+Aucune différence de méthode n'apparaît : les écarts aux données concordent à 0,04 %, et les critères 2 à 4 tiennent
+opérateur par opérateur. **Amendement proposé** : seuil du critère 5 = l'écart de fmi à lui-même quand seule la
+précision de R_p change, 4,5e-5, au lieu de la dispersion des ré-exécutions. Rust (1,67e-5) le tient.
+**Décision (François, 2026-12-07, 14:18 UTC) : amendement accepté.** Critère 5 tenu au seuil de 4,5e-5 (Rust à
+1,67e-5 de G0).
+
+**Critère 6, mesure par les patchs du CT (composantes de phase) : non tenu, tenu sur 1 paire sur 5** (calcul
+`1207-121900-medoxide-g1-c6-patchs`, PGX, `scripts/g1_patchs_ct.py`) :
+
+| paire (27/11) | patchs avant / après | RMS phase avant → après (mm) | rapport | corrélation résidu–d avant / après | critère (≤ 0,85) |
+|---|---|---|---|---|---|
+| T0715 a2-read | 1305 / 1294 | 2,146 → 1,710 | 0,797 | +0,61 / +0,32 | tenu |
+| T0753 o1-t1w | 1282 / 1291 | 1,940 → 1,774 | 0,914 | +0,42 / +0,03 | non tenu |
+| T0753 o1-t2w | 928 / 928 | 3,410 → 3,946 | 1,157 | −0,40 / −0,54 | non tenu |
+| T0824 t1-o1-t2w | 967 / 956 | 3,282 → 3,841 | 1,170 | −0,43 / −0,57 | non tenu |
+| T1143/T1217 t2wa16 | 305 / 262 | 6,873 → 5,931 | 0,863 | −0,55 / −0,65 | non tenu |
+
+**Lecture.** Les deux paires T1w se comportent comme on l'attend si la GNL est juste. Avant la correction, le résidu
+suit la prédiction d du modèle (corrélation +0,61 et +0,42). Après, cette corrélation tombe (+0,32 et +0,03), et le
+RMS baisse de 20 % et de 9 %. Les trois paires T2w montrent l'inverse : le résidu est anticorrélé à d (−0,40 à −0,55),
+la correction l'aggrave, et le RMS de départ est grand (3,3 à 6,9 mm).
+
+Hypothèse, non vérifiée : sur les T2w, la pose de 48 orientations tombe sur le demi-tour autour de x. Le README de
+Lucile le signale : le fantôme est presque symétrique par un demi-tour autour de x, le score ne sépare pas 0° de 180°,
+et la rotation doit être donnée. Un demi-tour change le signe des composantes de phase du résidu, ce qui donne une
+anticorrélation. **Diagnostic proposé** : imposer aux paires T2w la pose (orientation, miroir) trouvée sur la paire
+T1w de la même séance, puis remesurer, sans toucher au critère.
+
+## Information mutuelle pour le B0 de l'étape 1 (E83, 2026-12-07)
+
+Demande de François du 2026-12-07 : remplacer la LNCC par l'information mutuelle (IM) dans la fonction de coût, et
+vérifier si c'est plus robuste. Robin a fait des essais : IM locale dans les seuls termes B0, carnets
+`jungle/robin/RoRecon/5_*_MI*` de fmi. Décision de François (14:19 UTC) : la robustesse est mesurée d'abord en Python,
+dans fmi ; on ne porte en Rust que si le verdict est positif. Protocole et verdict écrits avant les calculs : fmi,
+branche `im/robustesse`, `jungle/francois/im_robustesse/README.md`.
+
+Dans medoxide-ulf, la LNCC sert aux termes `b0` de la méthode B et de l'étage joint (`pertes.rs`), et à l'ancrage
+`image` de l'étage joint. Le recalage G6 utilise une NCC globale, et la SR l'attache aux k-spaces. Le portage éventuel
+porterait sur les deux termes `b0` (option `--cout lncc|im` de `medx ulf`) ; l'IM dérivable est à écrire en Burn
+(histogramme joint doux, sans dépendance nouvelle).
+
+**Diagnostic de pose du critère 6** (décision du 2026-12-07, 14:19 UTC ; calcul `1207-152025-medoxide-g1-c6-pose`,
+PGX). Les paires T2w reçoivent l'orientation (rotation, miroir) trouvée sur la paire T1w de T0753, avec une recherche
+réduite à ± 10° autour de x. Seule T0753 o1-t2w est de la même séance ; T0824 et T1143 sont des séances voisines.
+
+| paire | RMS phase avant → après (mm) | rapport | corrélation résidu–d avant / après |
+|---|---|---|---|
+| T0753 o1-t2w | 3,318 → 3,847 | 1,159 | −0,44 / −0,57 |
+| T0824 t1-o1-t2w | 3,145 → 3,805 | 1,210 | −0,44 / −0,58 |
+| T1143/T1217 t2wa16 | 7,583 → 7,006 | 0,924 | −0,52 / −0,58 |
+
+Avec la pose imposée, les résultats ne changent presque pas : **l'hypothèse du demi-tour est écartée.** Les T2w restent
+anticorrélées à d, alors que les T1w sont corrélées. Sur les T2w, l'image se comporte donc comme si la GNL y jouait avec
+le signe opposé, ou comme si un autre déplacement, anticorrélé à d, s'y ajoutait. Pistes, non vérifiées :
+- un signe de codage de phase propre à la séquence T2w (`phase_sign`, axes) ;
+- une inversion reg/inv dans ces séances ;
+- un B0 résiduel corrélé à d.
+
+À examiner sur les en-têtes et les tables d'événements de Spinloop, avant toute conclusion sur la GNL des T2w.
+
+**En-têtes Spinloop des paires du 27/11, en lecture seule** (décision du 2026-12-07, 16:47 UTC). Sources : les
+`raw.h5`, `sequence.seq` ([DEFINITIONS]), `plan.json`, `calibration.toml` et `timing.json` de T0715 (a2-read),
+T0753 (o1-t1w, o1-t2w), T0824 (t1-o1-t2w), T1143 et T1217 (t2wa16).
+
+| | T1w (T0715 a2-read, T0753 o1-t1w) | T2w (T0753 o1-t2w, T0824, T1143/T1217) |
+|---|---|---|
+| `axes`, `PhaseSign`, `phase_sign` | yzx, 1, 1 | yzx, 1, 1 |
+| `read_sign` reg / inv, `ReadPolarity` | 1 / −1, 1 | 1 / −1, 1 |
+| FOV (m), suréchantillonnage de lecture, dwell | 0,23 × 0,46 × 0,23, ×2, 25 µs | identiques |
+| ordre reg/inv | `-pos` = reg, `-neg` = inv (`interleaved_pair` pos/neg pour T0753) | identique |
+| séquence | `spinloop_t1w_a`, `PhaseLobes long`, train de 8, espacement 15,04 ms, TE 15 ms, TR 0,6 s | `spinloop_t2w_a`, `PhaseLobes short`, train de 32, espacement 11,6 ms, TE effectif 104 ms, TR 2,7 s |
+| calibration | même état (`dac_full_scale_mT_per_m`, gains) ; shim et porteuse de la séance | idem (shim à 0,015 mT/m près de la T1w de T0753) |
+
+Aucun signe de codage propre à la T2w n'apparaît dans les métadonnées. Axes, signes de phase et de lecture, champ de
+vue, polarité et ordre reg/inv sont identiques aux T1w. Ce qui diffère, c'est la séquence :
+- lobes de codage de phase courts (« short ») au lieu de longs ;
+- train de 32 échos au lieu de 8, à 11,6 ms d'espacement ;
+- TE effectif de 104 ms.
+
+L'anticorrélation des T2w avec d ne vient donc pas d'une convention d'écriture, ni d'une inversion reg/inv.
+Hypothèses, non vérifiées :
+- des courants de Foucault ou des champs concomitants propres aux lobes de phase courts du long train T2w, qui
+  déplaceraient l'image dans les directions de phase avec une structure spatiale proche de celle de la GNL ;
+- une fidélité de codage de phase différente entre les deux séquences (moments joués), que le rapport de moments de
+  phase de Spinloop (`docs/machine/phase-moment-report.md`) mesure pour la TSE de Magripy, pas encore pour
+  `spinloop_t2w_a`.
+
+**Conséquence pour le contrat multiplane-1 et la séance trois plans.** Pas de champ d'en-tête à ajouter pour le signe :
+il est le même. En revanche, la validation de la GNL ne peut pas mélanger les séquences : à valider séquence par
+séquence (T1w `spinloop_t1w_a` d'abord, où la GNL est vue et corrigée), et la séance trois plans du jalon S1 devrait
+jouer la même séquence dans les trois plans. Pour la T2w, il faudrait mesurer les moments de phase joués et la
+réponse en courant de Foucault des lobes courts avant de conclure.
+
+**Point du 2026-12-08 (07:55 UTC), information mutuelle : résultats partiels**, détail dans fmi `im/robustesse`
+(`jungle/francois/im_robustesse/README.md`). Sur six paires de même contraste, l'IM divise la dispersion du B0 entre
+graines par 2,7 en médiane (rapport 0,37), mais l'augmente sur sub000-xy (1,15) et subB-xy (2,78). L'écart aux données
+reste à moins de 2 %. La paire mixte et le plan laissé dehors ne sont pas encore calculés : verdict dans environ un jour.
+
+**Verdict du 2026-12-09 (11:15 UTC), information mutuelle : non retenue, pas de portage.** Détail dans fmi
+`im/robustesse` (`jungle/francois/im_robustesse/README.md`, commit a178c1b). Toutes les paires sont calculées sur
+5 graines ; verdict appliqué tel qu'écrit avant les calculs :
+- (a) rapport médian des dispersions IM / LNCC de 0,418 sur les 9 paires de même contraste : tenu. Mais l'IM ne gagne
+  qu'en yz (0,24 à 0,42) et perd sur toutes les paires xy et zx (1,15 à 2,88). Sans t2wa16, dont la dispersion IM
+  (0,005 Hz, calcul RTX où la graine ne change presque rien) est suspecte, le rapport médian vaut 0,785 ;
+- (b) écart aux données de l'IM de 0,884 à 1,018 fois celui de la LNCC : tenu. Plan laissé dehors en cours sur la
+  RTX (`1209-110915-fridge-magnet-imaging-im-loo`), sans effet sur le verdict ;
+- (c) paire mixte (T1w reg + T2w inv) : l'IM met le B0 à **2,25 pixels de lecture** de la référence T1+T1
+  (< 0,5 demandé), plus loin que la LNCC (1,33). **Non tenu.**
+
+L'IM est stable entre graines sur la paire mixte, mais sur un B0 décalé d'environ +240 Hz : l'hypothèse « la LNCC
+échoue sur des contrastes différents, l'IM y réussit » n'est pas confirmée. La LNCC reste le coût des termes `b0` de
+`medx ulf`.
+
+**Suite du verdict (2026-12-09 au 2026-12-15).** Comparaison avec le code de Robin (fmi `im/robustesse`, README) :
+- le code de l'IM est le même ;
+- les données diffèrent : Robin travaille sur Kea TSEv4 sub002 du 27/11, pas sur la séance Spinloop T0753 ;
+- la graine de `lancer.py` n'agissait pas (`fmi.core.nets._network` fixe `seed=0`). La mesure 1 ne voyait donc que le
+  non-déterminisme du GPU.
+
+Refaite avec des graines effectives sur quatre plans, la dispersion du B0 entre 5 graines vaut, de la LNCC à l'IM :
+
+| plan | LNCC (Hz) | IM (Hz) | rapport |
+|---|---|---|---|
+| sub000-yz | 33,4 | 6,9 | 0,21 |
+| sub000-xy | 20,8 | 6,6 | 0,32 |
+| subB-yz | 17,2 | 11,2 | 0,65 |
+| subB-xy | 21,3 | 8,3 | 0,39 |
+
+Le rapport médian vaut 0,35. Le plan laissé dehors tient (b) sur les six plans (rapport de 0,987 à 1,013). (c) reste
+non tenu, mais il est discutable sur ces données : les B0 T1+T1 et T2+T2 de la même séance diffèrent déjà de 1,04 pixel.
+
+## Information mutuelle dans medoxide : option `--cout im` (conception, 2026-12-15)
+
+**Décision de François (2026-12-15, 11:35 UTC) : porter l'IM malgré (c).** L'IM est portée en Rust dans les deux
+termes B0 (méthode B et terme `b0` de l'étage joint). La LNCC reste le défaut. (c) sera refait sur les données sub002
+de Robin quand elles arriveront. Branche `ulf/info-mutuelle`.
+
+### Ce qu'on porte
+
+La référence est l'IM locale de Robin, dans fmi `main` (f14429b, `fmi.methods.inr_joint_b0.utils`) :
+`soft_histogram_weights`, `weighted_mutual_information`, `intensity_range`, `gaussian_windows` et
+`local_mutual_information` ; `losses.make_pair_loss("mi", …)` et `pair_mi_loss`.
+
+**Préparation**, une fois par paire, dans `Donnees`, sur les données normalisées :
+- **bornes d'intensité** : centiles 1 et 99 de |F⁻¹k| dans le masque de support, pour reg et pour inv. Interpolation
+  linéaire, comme `torch.quantile` ;
+- **fenêtres gaussiennes** de σ = `--im-sigma-mm` (25 mm par défaut), en voxels σ/h par axe :
+  - centres espacés de 1,5 σ et centrés sur la boîte englobante du masque ;
+  - boîte coupée à ± 2 σ, aux bornes tronquées comme `int()` en Python ;
+  - poids = gaussienne × masque ;
+  - une fenêtre de masse < 2000 voxels est écartée.
+
+**Terme** : −IM(|Aᴴ(+b0)k_reg|, |Aᴴ(−b0)k_inv|).
+- Chaque image est ramenée à [0, 1] par ses bornes, puis écrêtée.
+- Histogramme doux à `--im-classes` classes (16 par défaut) : centres (k + ½)/n, poids exp(−½((x − c)·n)²)
+  normalisés par voxel.
+- Dans chaque fenêtre : p = (wa · m)ᵀ wb / Σm, et IM = H(a) + H(b) − H(a, b), avec q log max(q, 1e-12).
+- Moyenne des fenêtres pondérée par leur masse.
+
+Le calcul se fait en Burn, avec les opérations existantes (exp, écrêtage, produit matriciel, log, tranches) et sans
+dépendance nouvelle. Le gradient vient de l'autodiff, en amont de la coupure du graphe, comme pour la LNCC. Le terme
+`image` de la jointe reste en LNCC, comme chez Robin.
+
+**Interface** :
+- `medx ulf --cout lncc|im --im-sigma-mm 25 --im-classes 16`, réglages écrits dans la provenance ;
+- les mêmes options pour l'exemple `ulf_paire` ;
+- `OptionsChaine::cout`.
+
+La jointe tourne aussi en IM, comme dans l'étude E83. Pour une paire de contrastes différents, Robin s'arrête à
+l'étage 1 : c'est hors de cette étape.
+
+### Critères (écrits avant le code)
+
+1. **Parité de la fonction IM** contre le Python de Robin (fmi `main`, f14429b). Les entrées sont deux images réelles,
+   un masque et un espacement. Le cas synthétique est versionné (`scripts/cas_im.py`) ; un cas réel s'ajoute par
+   variable d'environnement. On vérifie :
+   - les bornes à ≤ 1e-12 (relatif) ;
+   - les fenêtres identiques en nombre et en boîtes, poids à ≤ 1e-12 ;
+   - la valeur et les gradients par rapport aux deux images à **≤ 1e-12 en `f64`** et **≤ 1e-5 en `f32`** (écart
+     relatif L2).
+2. **Parité du terme B0 en IM** à travers la coupure du graphe (méthode B `evaluer_b0` et terme `b0` de `evaluer`).
+   La référence est `pair_mi_loss(correct_pair(…))` de fmi, valeur et ∂/∂b0, sur le cas synthétique de P4 bis
+   (`pertes_synthetique`). Les seuils sont ceux du terme `b0` LNCC au critère 3 de P4 bis : 1e-10 et 1e-8 en `f64` ;
+   1e-5 et 1e-4 en `f32`, ou deux fois l'écart de PyTorch f32 au f64. Le modèle CPR limite l'accord en deçà.
+3. **Durée, mesurée avant le bout en bout**, sur un plan réel de la taille de sub000 :
+   - une évaluation du terme B0 et de son gradient, en IM et en LNCC, sur CPU (Mac), puis sur GPU ;
+   - les durées de l'étape 1 complète, rapportées.
+
+   Si l'étape 1 en IM dépasse deux fois celle en LNCC, on s'arrête et on demande à François.
+4. **Étape 1 de bout en bout, dans le bruit des vraies graines.** Calcul `ulf_paire`, `f32`, GPU, sur quatre plans
+   (sub000-yz, sub000-xy, subB-yz, subB-xy), 5 graines en LNCC et 5 en IM. La référence est fmi `im/robustesse`
+   (`FMI_GRAINE_INIT=1`, calculs `1210-063202` et `1210-063205`, 5 vraies graines par méthode).
+   - **Contrôle LNCC** : le B0 moyen des 5 chaînes de Rust est à moins du plus grand écart RMS (dans l'objet) entre
+     deux chaînes de fmi, du B0 moyen de fmi. Si ce contrôle échoue, on s'arrête : l'écart ne viendrait pas de l'IM.
+   - **IM** : même règle. En plus, la dispersion des 5 chaînes de Rust en IM est au plus égale à 1,5 fois celle de
+     fmi en IM, et son rapport à la dispersion de Rust en LNCC est ≤ 0,70 en médiane (le résultat de fmi se reproduit).
+5. **Tests sans données réelles** (dépôt public) : seuls les cas synthétiques sont versionnés.
+6. **Plateformes** : compilation et tests sur macOS arm64 et sur Linux x86_64 (RTX).
+
+Mutations à noter : une classe de moins dans l'histogramme ; σ des fenêtres en mm au lieu de voxels ; masse minimale
+omise ; bornes sans le masque.
+
+### Résultats (2026-12-15)
+
+**Critère 1 : tenu.** Fonction IM contre le Python de Robin (`tests/im.rs`, cas `im_fonction.h5`, 40 × 36 × 24, deux
+réglages : σ 25 mm et 16 classes ; σ 12 mm et 8 classes). Résultats :
+- bornes, boîtes, masses et moments des fenêtres égaux à 5e-15 près ;
+- en `f64`, valeur et gradients à 9e-15 au plus ;
+- en `f32`, à 1,8e-6 au plus. PyTorch float32 est à 2,3e-6 de son float64.
+
+**Critère 2 : tenu.** Le terme B0 en IM passe par la coupure du graphe, en méthode B et dans la jointe :
+
+| cas | `f64` (valeur ; ∂/∂b0) | `f32` (valeur ; ∂/∂b0) | PyTorch f32 |
+|---|---|---|---|
+| synthétique de P4 bis (σ 25 mm et σ 8 mm) | ≤ 1e-14 ; ≤ 5e-15 | ≤ 7e-6 ; ≤ 1,4e-6 | 1,9e-6 ; 2,1e-5 |
+| sub000_xy de P1 (160 et 3495 fenêtres) | ≤ 5e-15 ; ≤ 6e-15 | ≤ 8e-7 ; ≤ 2,1e-6 | 7,4e-6 ; 6,8e-6 |
+| sub002_yz de P1 (128 et 2495 fenêtres) | ≤ 1,1e-14 ; ≤ 6e-15 | ≤ 2,3e-6 ; ≤ 1,6e-6 | 1,5e-5 ; 5,8e-6 |
+
+Le contrôle LNCC de `cas_im.py terme` redonne au bit près le `terme_b0` de `pertes_synthetique.h5` : le modèle CPR de
+fmi `main` est celui de P4 bis. Pour les plans réels, `MEDOXIDE_ULF_P1_IM` désigne le dossier `p1-im` de
+`ulf-fixtures`.
+
+Les mutations prévues font toutes échouer les deux cas synthétiques. En plus d'elles, ôter le masque du calcul sur le
+dispositif échoue aussi. Les mutations : une classe de moins ; σ en mm au lieu de voxels ; masse minimale omise ;
+bornes sans le masque.
+
+**Critère 3 : durée, mesurée sur le Mac (M-series, Metal, `f32`), sub000_xy (115 × 115 × 45).**
+- Première version, une boucle sur les 160 fenêtres : 5,2 s par évaluation du terme B0 avec son gradient, contre
+  0,17 s en LNCC, soit 30 fois plus.
+- Réécriture : les histogrammes joints de toutes les fenêtres sont calculés à la fois. Le poids d'une fenêtre est un
+  produit de trois gaussiennes 1D tronquées ; on le calcule par trois contractions, une par axe (produits
+  matriciels). Les fenêtres trop légères sont écartées ensuite. Le résultat est inchangé (critères 1 et 2 refaits).
+
+| | LNCC | IM |
+|---|---|---|
+| terme B0 + gradient, CPU (flex) | 1,07 s | 1,22 s |
+| terme B0 + gradient, Metal | 0,134 s | 0,226 s |
+| étape 1 complète, Metal (`ulf_paire`) | 432 s (B 131, jointe 301) | 548 s (B 204, jointe 343) |
+
+L'étape 1 en IM prend 1,27 fois celle en LNCC, sous le seuil de 2 : tenu. Sur ce plan, le B0 final en IM s'écarte de
+celui en LNCC de −3,4 Hz en moyenne dans l'objet (28,7 Hz RMS). L'écart aux données est le même : fidélité 6,3e-4
+contre 6,2e-4. Exemple de mesure : `chrono_im`.
+
+**Critère 4 : tenu.** Calcul `1215-125721-medoxide-im-e83` : RTX, CUDA, `f32`, 40 étapes 1 (4 plans × 5 graines ×
+2 coûts), 160 s par étape 1 dans les deux coûts. Lancé sur la demande écrite de François le 2026-12-15. Jugé par
+`scripts/compare_im_e83.py` contre fmi `im/robustesse` (`1210-063202` et `1210-063205`). Dispersions dans le support de
+fmi :
+
+| plan | coût | dispersion Rust | dispersion fmi | ‖moy. Rust − moy. fmi‖ | seuil (max RMS entre graines fmi) |
+|---|---|---|---|---|---|
+| sub000-yz | LNCC | 24,1 Hz | 33,4 Hz | 35,8 Hz | 114,9 Hz |
+| sub000-yz | IM | 7,8 Hz | 6,9 Hz | 8,4 Hz | 18,3 Hz |
+| sub000-xy | LNCC | 15,5 Hz | 20,8 Hz | 23,4 Hz | 73,5 Hz |
+| sub000-xy | IM | 5,3 Hz | 6,6 Hz | 6,1 Hz | 21,1 Hz |
+| subB-yz | LNCC | 14,7 Hz | 17,2 Hz | 24,5 Hz | 75,7 Hz |
+| subB-yz | IM | 9,0 Hz | 11,2 Hz | 10,5 Hz | 54,7 Hz |
+| subB-xy | LNCC | 16,4 Hz | 21,3 Hz | 23,8 Hz | 71,4 Hz |
+| subB-xy | IM | 10,5 Hz | 8,3 Hz | 14,5 Hz | 23,3 Hz |
+
+Résultats :
+- le contrôle LNCC est tenu sur les quatre plans ;
+- en IM, le B0 moyen est dans le bruit de fmi sur les quatre plans ;
+- la dispersion de Rust reste au plus 1,27 fois celle de fmi (seuil 1,5), sur subB-xy ;
+- le rapport IM / LNCC de Rust vaut 0,32, 0,34, 0,61 et 0,64, médiane 0,48 (seuil 0,70). fmi donnait une médiane de 0,35.
+
+Le gain de robustesse de l'IM se reproduit en Rust. **Critères 1 à 4 tenus ; critère 6 : CI de la PR verte sur
+ubuntu et macos.**
+
+## J : reconstruction jointe T1w + T2w, conception (2026-12-08, à valider)
+
+Demande de François du 2026-12-08 : une reconstruction jointe des deux contrastes qui corrige ensemble B0, la GNL et fait
+la super-résolution. Choix du même jour : couplage par la géométrie (champ et poses communs, l'IM comme mesure de l'accord
+entre contrastes) plus un terme faible sur les bords des images ; développement directement dans medoxide ; on commence par
+l'étage géométrique (J1) sans attendre le verdict d'E83. Cette section ne porte que sur **J1** ; le couplage des images
+(J2) aura sa propre conception.
+
+### Données
+
+Un tour de Spinloop à deux contrastes : pour chaque contraste c ∈ {T1w, T2w}, une paire (reg, inv) dans chacune des trois
+orientations, soit 12 acquisitions, dans une même séance, sans repositionnement. Données de développement : fantôme S33b
+(T1w et T2w, vérité IRM 1,5 T) et cerveau sub-004 du 2026-12-08. Les deux contrastes sont exportés comme deux tours
+(`ulf_tour.sh`), chacun avec ses fichiers ISMRMRD, son étape 1, son recalage et sa SR (« J0 », la chaîne actuelle).
+
+### Ce que J1 estime
+
+À images fixées (les volumes u_T1 et u_T2 de J0, grille de référence de chaque contraste), J1 ajuste :
+- **un champ d'aimant f commun aux 12 acquisitions**, dans le repère de la référence T1w, sur une grille grossière (≈ 4 mm)
+  interpolée trilinéairement, départ = moyenne des champs de l'étape 1 ramenés dans ce repère, prolongée hors de l'objet ;
+- par acquisition a, **10 coefficients** : une constante et 9 harmoniques solides de degré ≤ 2 (dérive thermique,
+  champ concomitant de la lecture, saut de porteuse entre les demi-paires) : b_a = f ∘ T_p + Σ_k c_{a,k} Y_k ;
+- **la transformation T2w → T1w** : rigide plus une échelle par axe (6 + 3 paramètres). L'échelle porte l'écart de
+  géométrie propre à la séquence vu sur le fantôme (T1w et T2w n'ont pas la même échelle résiduelle) ; elle est estimée
+  par **IM globale** entre |u_T1| et |u_T2| (histogramme joint doux, fenêtres de Parzen, 32 classes), seule mesure
+  qui convient à deux contrastes, puis affinée par l'attache.
+
+Coût : la somme des attaches pondérées de la SR (G4 : Σ_p w_p ‖K_p (y_a − A_{p,a}(b_a) R_p u_c)‖²) sur les 12 acquisitions,
+plus un faible laplacien de f − f₀ (comme `b0_single_joint.py` de fmi, qui fait la même chose sur un seul contraste et
+sert de référence de méthode). Adam, ≈ 120 pas.
+
+**GNL.** Le déplacement de la GNL est le même pour les 12 acquisitions (G1) : toutes les images et le champ peuvent donc
+vivre dans le même repère déformé, comme aujourd'hui, sans erreur de modèle ; la GNL reste appliquée une fois à la fin, aux
+deux volumes. Seule la base Y_k est évaluée aux positions vraies (r = q − d(r), point fixe), pour que « degré ≤ 2 » ait un
+sens physique.
+
+**Ce qui manque dans le code.** `OperateurSr` fige b0 à la construction et n'a pas de gradient par rapport à lui. J1 a
+besoin de ∂L/∂b0(r) : pour chaque échantillon de lecture i, la phase exp(−2iπ b0 tᵢ) multiplie u avant la DFT, donc
+∂L/∂b0(r) = Σᵢ 4π tᵢ · Im[ conj(u_i(r)) · (A_iᴴ K r_i)(r) ] (u_i : u déphasé à tᵢ ; r_i : résidu de l'échantillon i),
+calculé dans la même boucle par paquets que l'adjoint (formule et signe vérifiés par le critère 1). Gradient analytique, comme `recalage` (pas d'autodiff de Burn).
+
+### Découpage
+
+- J1.1 : gradient de l'attache par rapport à b0 dans `operateur_sr` ;
+- J1.2 : IM globale et son gradient, recalage T2w → T1w (rigide + échelles) ;
+- J1.3 : champ commun + coefficients par acquisition, boucle d'Adam (module `jointe_contrastes`) ;
+- J1.4 : SR de chaque contraste avec les champs de J1 (chaîne existante, étape 1 remplacée), GNL, sorties ;
+- J1.5 : commande (`medx ulf --tours t1w,t2w`) et `ulf_tour.sh`.
+
+### Critères (écrits avant le code, à valider)
+
+1. **Gradient b0** : contre les différences finies centrées, en `f64`, sur un petit cas : erreur relative ≤ 1e-4.
+2. **IM** : gradient contre différences finies ≤ 1e-4 ; sur S33b, recalage T2w → T1w retrouvé à 0,5 mm et 0,5° près
+   après une perturbation connue (5 mm, 5°, 3 % d'échelle).
+3. **Simulation** : 12 acquisitions simulées depuis les volumes J0 de S33b avec un champ connu (moyenne des champs de
+   l'étape 1 + un gradient selon y de la taille de celui mesuré par la paire de contrôle de la séance + coefficients
+   connus) et le modèle de bruit ; J1 retrouve le champ à ≤ 15 Hz RMS dans l'objet, la pente selon y à 10 % près, et
+   fait mieux que les champs de l'étape 1 par paire.
+4. **Fantôme S33b, réel** : P95 des bords des plans lus selon y ≤ 3,5 mm pour chaque contraste (≈ 5,5 avec J0) ; plan
+   lu selon z pas pire que J0 de plus de 0,2 mm ; écart aux données de chaque acquisition ≤ 1,02 × J0 ; plan laissé dehors
+   ≤ 1,00 × J0. Mesures par les outils de fmi (bords, déformation contre la vérité, plan laissé dehors).
+5. **Cerveau sub-004, réel** : écart aux données ≤ 1,02 × J0 et plan laissé dehors ≤ 1,00 × J0, pour chaque contraste.
+6. **Durée** : J1 (hors SR) ≤ 30 min sur la RTX libre.
+
+J1 est retenu si 1 à 5 tiennent. Sinon la chaîne J0 reste, et cette section dit pourquoi.
+
+### J1.1 et J1.2 : résultats (2026-12-08)
+
+**J1.1, critère 1 tenu.** `OperateurSr` accepte un champ par acquisition (`avec_b0_par_acquisition`) et rend
+∂L/∂b0_a (`gradient_b0`) par un adjoint pondéré par le temps, comme `OperateurCpr::gradient_direct` de l'étape 1. Contre
+les différences finies centrées en `f64` (champs reg et inv différents, sensibilités, paquets incomplets) : écart relatif
+≤ 1e-4 (`tests/operateur_sr.rs`). Toute la suite de `medoxide-ulf` reste verte.
+
+**J1.2, critère 2 tenu** (module `contrastes`, `tests/contrastes.rs`) :
+- ∂IM/∂b contre les différences finies en `f64` : 7,1e-7 au pire (12 voxels) ;
+- gradient de la perte du recalage, en `f32`, en un point hors des nœuds : écart relatif 6,0e-4 (angles), 7,0e-5
+  (translation), 5,0e-4 (échelles) ;
+- fantôme synthétique à deux contrastes (ordre des intensités changé), perturbation de 5°/3°/2°, (5, −3, 2) mm et
+  échelles (1,03 ; 0,98 ; 1) : déplacement RMS 0,16 mm dans l'objet, angles à 0,04° près, échelles à 0,5 % près
+  (1,025 ; 0,976 ; 0,996).
+
+**Écart à la conception.** L'IM est calculée sur toute la grille de la référence, fond compris. Restreinte à la tête de
+la référence (masque de G6.1), elle était biaisée : son maximum était un mobile rétréci de 2 à 4 % (IM au vrai 1,531 contre
+1,541 au point trouvé, sans flou), et le recalage s'arrêtait à 0,90 mm RMS. Le bord flou de la tête de la référence
+s'appariait alors au fond du mobile. Le critère sur S33b réel reste à mesurer (J1.3 et suivants, sur la RTX).
+
+### J1.3 : résultats sur cas synthétique (2026-12-08)
+
+Module `jointe_contrastes` (`ProblemeJ1`, `estimer`) : champ commun f sur une grille grossière centrée sur la référence
+du premier contraste, porté dans chaque plan par un `Reechantillonneur` (recalage du plan composé avec la
+transformation de son contraste vers le premier), plus 9 harmoniques de degré ≤ 2 par acquisition ; Adam sur l'hôte ;
+sensibilités remises à jour à u fixé au départ (comme `b0_single_joint.py`).
+
+**Écart à la conception** : 9 coefficients par acquisition (harmoniques de degré 0 à 2, constante comprise), pas 10 :
+la conception comptait la constante deux fois. Les harmoniques sont évaluées en coordonnées natives du plan (mm / 100),
+comme `sh_basis` de fmi, et non aux positions vraies (sans la GNL) : leurs coefficients étant libres par acquisition,
+le repère ne change que leur valeur, pas l'espace qu'elles engendrent, à la déformation de lecture près.
+
+Cas synthétique (`tests/jointe_contrastes.rs`, `f64`) : deux contrastes × deux plans (le second lu selon un autre axe,
+le second contraste tourné de 1,1° et décalé), mesures simulées avec un champ connu (champ commun non polynomial +
+degré ≤ 2 propre à chaque acquisition), départ dans des champs « étape 1 » faux de 19 Hz RMS :
+- gradient en f et en c contre les différences finies centrées : écart relatif ≤ 1,2e-9 ;
+- 250 pas : erreur des champs posés 18,97 → 1,12 Hz RMS dans l'objet ; attache des quatre plans de 0,73–2,37 (champs
+  faux) à 0,002–0,005.
+
+Le critère 3 de J1 (simulation depuis les volumes J0 de S33b, avec le modèle de bruit) et les critères 4 à 6 demandent les
+données réelles et la RTX : ils viennent avec J1.4 et J1.5.
+
+**Lien avec le verdict E83 (2026-12-09).** Le verdict « IM non retenue » porte sur l'estimation du B0 d'une paire
+(étape 1, paire mixte T1w reg + T2w inv). J1.2 se sert de l'IM pour autre chose : le recalage rigide + échelles entre
+deux volumes SR de contrastes différents, usage classique de l'IM ; le champ de J1.3 reste estimé par l'attache aux
+données, pas par l'IM. Sur S33b réel (RTX, 2026-12-09) : IM 0,439 à l'identité → 0,517 au recalage, échelles
+(0,986 ; 0,983 ; 1,052).
+
+### J1.4 et J1.5 : chaîne jointe (2026-12-08)
+
+Module `chaine_jointe` (`executer_jointe`) et exemple `ulf_jointe` : la chaîne part des sorties J0 de chaque contraste
+(recalage des plans, champs de l'étape 1, volume SR `sr_a1`), recale le second contraste sur le premier par IM (J1.2, sur
+des volumes ramenés à 2 mm), estime le champ joint (J1.3), puis refait la SR de chaque contraste avec ses champs J1
+(`sr::reconstruire_assemble`) et applique la GNL au volume final. Sorties : `j1.json`, `champ_j1.nii.gz`,
+`<contraste>/sr_a*.nii.gz`, `sr_a*_gnl.nii.gz`, `sr.tsv`.
+
+```
+cargo run --release --example ulf_jointe -- <sortie> \
+  --tour t1w:<t1w.h5>:<sortie J0 T1w> --tour t2w:<t2w.h5>:<sortie J0 T2w> [--gnl …]
+```
+
+**Écart à la conception** : l'entrée est l'exemple `ulf_jointe`, pas encore une sous-commande `medx ulf --tours` ni
+`scripts/ulf_tour.sh` (à brancher après l'évaluation sur données réelles).
+
+**Garde-fou du recalage entre contrastes.** Sur le fantôme synthétique en blocs du test de bout en bout, l'IM trouvait des
+échelles de 1,10 : un fantôme fait de blocs laisse l'IM presque plate en échelle. `recaler_contrastes` compare donc l'IM
+finale à l'IM de l'identité et garde l'identité si le recalage ne l'améliore pas (`identite_gardee` dans `j1.json` et le
+journal). Sur ce test l'identité n'est pas gardée (0,1268 contre 0,1357 au point trouvé).
+
+**Point à surveiller.** Dans le test de bout en bout, le vrai champ est nul, et J1 baisse pourtant l'attache d'environ 13 % :
+le champ absorbe une part des erreurs de l'image (ici une SR d'une seule itération). Sur données réelles, les critères 4
+(bords) et 5 (attache et plan laissé de côté) diront si ce gain est géométrique ou s'il compense des défauts de la SR.
+
+### J1 : résultats sur données réelles (2026-12-10)
+
+Deux passages de `scripts/ulf_jointe.sh` sur la PGX (la RTX, 11 Go, ne tient pas deux contrastes assemblés en même
+temps) : fantôme S33b (J0 = sorties `ulf_tour.sh` T1w et T2w du 5 déc.) et cerveau sub-004 (`vol1208`, J0 du 9 déc.).
+Orientation PLI, GNL appliquée au volume final.
+
+**Recalage T2w → T1w (J1.2).** S33b : IM 0,439 (identité) → 0,517, échelles (0,986 ; 0,983 ; 1,052). sub-004 : échelles
+(1,097 ; 1,080 ; 1,034), alors qu'un recalage indépendant (SuperSynth) donne environ (1,06 ; 1,05 ; 1,06) : l'IM
+surestime l'échelle sur les deux premiers axes.
+
+**Champ joint (J1.3), attache par plan, S33b** (étape 1 par paire / départ J1 / fin J1) :
+
+| contraste | plan | étape 1 | départ | fin |
+|---|---|---|---|---|
+| T1w | yz | 5,69 | 6,25 | 5,58 |
+| T1w | zx | 6,40 | 7,62 | 6,43 |
+| T1w | yx | 7,33 | 7,86 | 7,14 |
+| T2w | yz | 1,90 | 2,02 | 1,88 |
+| T2w | zx | 1,81 | 2,06 | 1,89 |
+| T2w | yx | 1,82 | 1,91 | 1,80 |
+
+Le champ commun fait mieux que les champs par paire sur 4 plans sur 6. Sur sub-004 il fait moins bien sur les 6 plans ;
+l'attache oscille fortement au début (12,6 → 55) avant de redescendre à 11,97 en fin de course (Adam, 120 pas).
+
+**SR finale, écart aux données (critère 4 et 5, J1 contre J0)** :
+
+| cas | contraste | J1 / J0 |
+|---|---|---|
+| S33b | T1w | 1,85/1,83/2,00 contre 1,51/1,61/1,62 (+14 à +24 %) |
+| S33b | T2w | 1,16/1,13/1,14 contre 1,06/1,06/1,05 (+6 à +10 %) |
+| sub-004 | T1w | +2 à +5 % sur les trois plans |
+| sub-004 | T2w | −1 % (yz), −3 % (zx), +0,7 % (yx) |
+
+**Verdict des critères.** 1 et 2 tiennent (synthétique). 3 (simulation) n'a pas tourné. 4 : échoue sur l'attache
+(≥ 1,06 × J0, seuil 1,02) ; bords et plan laissé dehors pas encore mesurés. 5 : échoue en T1w, tient en T2w sur deux plans
+sur trois. 6 : J1 seul a pris 12 846 s sur sub-004 (PGX partagée, en `f64`), loin des 30 min ; non mesuré sur la RTX libre.
+**J1 n'est donc pas retenu en l'état : la chaîne J0 reste.**
+
+**Pistes, dans l'ordre.** (a) Le départ de J1 est pire que l'étape 1 sur tous les plans : partir des champs de l'étape 1
+(champ commun = leur moyenne, harmoniques par acquisition = l'écart à cette moyenne) au lieu d'un champ projeté. (b) La SR
+finale perd plus que J1 ne gagne : vérifier que la SR jointe garde le recalage par plan de J0 et ne repart pas avec des
+paramètres figés au mauvais point. (c) Pas d'Adam plus petit ou décroissant, et plus de pas, pour supprimer l'oscillation
+sur sub-004. (d) Échelles de l'IM bornées par un a priori (SuperSynth ou l'échelle mesurée sur fantôme). J2 attend que J1
+batte J0 au moins sur S33b.
+
+### J1, départ corrigé (2026-12-10)
+
+Validé par François après le bilan ci-dessus : J1 part désormais **exactement** des champs de l'étape 1. Chaque
+acquisition garde son champ de l'étape 1 comme terme fixe, et J1 n'y ajoute qu'une correction commune lisse (grille de
+4 mm) et ses 9 harmoniques, qui partent de 0 : b_a = b_a⁽¹⁾ + F_p f + Σ_k c_{a,k} Y_k (`DepartJ1::Etape1`, par défaut).
+L'ancien départ projeté reste disponible (`--depart-j1 projete`). Le pas d'Adam décroît en cosinus de 3 à 0,3 Hz
+(`--lr-j1 3:0.3`), et J1 rend le meilleur point visité (`best_step` dans `j1.json`) : sa perte ne peut plus finir
+au-dessus du départ. Sur le cas synthétique, l'erreur des champs passe de 18,97 à 4,81 Hz RMS.
+
+**Témoin.** Sur S33b, l'attache à image fixée de J1 était proche de l'étape 1 (± 2 %), alors que la SR finale perdait
+14 à 24 %. L'écart vient donc peut-être de la SR refaite dans `ulf_jointe` (sensibilités remises à jour à u de J0,
+assemblage) plutôt que des champs. `--pas-j1 0` refait la SR jointe avec les champs de l'étape 1 inchangés : si elle
+perd déjà contre J0, le défaut est dans cette SR, pas dans J1. Ordre des passages sur la PGX : témoin S33b, puis J1
+corrigé S33b.
+
+**Résultats du 10 déc. (S33b, PGX, c7086f6).** Le témoin (`--pas-j1 0`) redonne, à 1e-4 près, une J0 refaite au même
+code (`ulf_sr` avec le recalage et l'étape 1 des J0 du 5 déc.). L'écart du 9 déc. ne venait donc pas de la jointe, mais
+du code : les J0 du 5 déc. (0ea9141) n'avaient pas le modèle de bruit en miroir (M1). Avec M1, σ monte de 3 à 4 % et
+l'écart aux données de +0,2 à +0,4 en T1w et d'environ +0,08 en T2w. **La base de J1 est la J0 refaite au code actuel**,
+jamais un calcul d'un autre code.
+
+| contraste | plan | J0 actuelle | J1 corrigé | J1 / J0 |
+|---|---|---|---|---|
+| T1w | yz | 1,872 | 1,860 | 0,994 |
+| T1w | zx | 1,830 | 1,817 | 0,993 |
+| T1w | yx | 2,026 | 2,014 | 0,994 |
+| T2w | yz | 1,163 | 1,159 | 0,997 |
+| T2w | zx | 1,122 | 1,117 | 0,996 |
+| T2w | yx | 1,136 | 1,135 | 0,999 |
+
+(écart aux données à α = 1 ; à α = 0,5, mêmes rapports.) Attache de J1 à image fixée : −1,7 à −3,3 % par plan ; perte
+24,95 → 24,34, pic à 72,8 au pas 2 (pas de départ de 3 Hz trop grand), repassée sous le départ vers le pas 40, meilleur
+point au dernier pas (120). Correction commune : 3,5 Hz RMS dans l'objet, 8,6 Hz au plus. Durée de J1 : 5 996 s sur la
+PGX (GPU partagé).
+
+**Verdict provisoire.** Critère 4, attache : tenu (≤ 1,02 × J0 ; J1 fait même un peu mieux sur les 6 plans). Le gain
+reste faible (−0,6 % en T1w, −0,1 à −0,4 % en T2w) : c'est la mesure des bords des plans lus selon y (outils de fmi) qui
+dira si la correction commune est géométrique. Restent à faire : bords S33b, plan laissé dehors, puis sub-004 (critère 5)
+avec ce départ, et un pas de départ plus petit (1 Hz) pour supprimer le pic.
+
+### J1 sur les cerveaux sub-004 (2026-12-12/13)
+
+Passages sur la PGX au commit 5d5a52e, départ étape 1, `--lr-j1 1:0.1`, 160 pas, comparés à un témoin (`--pas-j1 0`) et
+à des J0 refaites au même code. Écart aux données à α = 1 (J1 / témoin / J0) :
+
+| séance | contraste | yz | zx | yx |
+|---|---|---|---|---|
+| 10 déc. (T1w recadrée à 230 mm) | T1w | 1,5214 / 1,5231 / 1,5243 | 1,5421 / 1,5512 / 1,5586 | 1,3879 / 1,3880 / 1,3891 |
+| 10 déc. | T2w | 1,0937 / 1,0941 / 1,0941 | 1,1736 / 1,1738 / 1,1738 | 1,1521 / 1,1524 / 1,1524 |
+| 8 déc. | T1w | 1,3123 / 1,3122 / 1,3121 | 1,3919 / 1,3916 / 1,3948 | 1,2524 / 1,2526 / 1,2524 |
+| 8 déc. | T2w | 1,4608 / 1,4606 / 1,4606 | 1,1724 / 1,1728 / 1,1729 | 1,3437 / 1,3435 / 1,3436 |
+
+- La correction commune de J1 est minuscule sur le cerveau : 0,2 à 0,4 Hz RMS, 2 Hz au plus. Elle était de 3,5 Hz sur
+  S33b. Son attache baisse de 0,3 à 0,5 % ; le meilleur point est au dernier pas, mais la pente y est d'environ 1e-6
+  par pas. Plus de pas n'y changerait rien.
+- Le peu de gain contre J0 (au plus −1 % en T1w zx) vient surtout de la SR jointe elle-même (le témoin), pas du champ
+  commun.
+- Recalage T2w → T1w (J1.2) : sur le 8 déc., l'IM trouve des échelles (1,097 ; 1,080 ; 1,034), cohérentes avec
+  SuperSynth (≈ 5 % d'écart d'échelle entre contrastes). Sur le 10 déc., elle trouve (1,143 ; 1,253 ; 1,007), ce qui
+  n'est pas plausible. La jointe ne réduit pas cet écart d'échelle (Dice SuperSynth T1w/T2w 0,818 avec ou sans J1).
+
+**Verdict.** Critères 4 et 5 sur l'attache : tenus (J1 ≤ J0 partout à 2e-4 près). Mais **J1 n'apporte presque rien** :
+avec les champs de l'étape 1 comme départ, le champ commun n'a presque plus rien à corriger. Le défaut géométrique qui
+reste entre contrastes est une **échelle d'environ 5 % propre à chaque séquence**. Les mesures sur le fantôme du 7 déc.
+la montraient déjà, et elle est la même chaque jour (T1w x +5,7 %, T2w y +4 %). Un champ B0 lisse ne la représente pas.
+
+## K : échelle propre à chaque séquence (conception, 2026-12-13, à valider)
+
+Choix de François (13 déc.) après J1 : traiter d'abord l'écart d'échelle entre séquences, avant de coupler les images
+(J2). Fait de départ : contre la vérité TSE du fantôme (7 déc., outils de fmi), le volume SR + GNL garde une échelle
+affine résiduelle, la même chaque jour. Elle vaut x +5,7 / y +2,5 / z −2,2 % en T1w, et y +4 % seulement en T2w. Sur le
+cerveau du 8 déc., T2w → T1w donne environ 5 % (IM et SuperSynth d'accord). Un champ B0 lisse ne la représente pas (J1).
+
+### Hypothèses à départager
+
+- **H1, gradients par axe machine** : un gain de gradient faux par axe, appliqué par chaque séquence à sa façon (état
+  calibré M11 de Spinloop, échelles des gradients de lecture et de phase), qui donne une échelle par séquence et par axe
+  machine, la même pour les trois plans.
+- **H2, rôle lecture / phase** : l'échelle dépend du rôle de l'axe dans le plan (lecture contre phase : κ ne recale que
+  la lecture). Elle change alors d'un plan à l'autre pour un même axe machine.
+- **H3, termes l = 1 de la GNL** : `--gnl-sans-lineaire` retire les termes linéaires du modèle GNL, parce qu'ils sont
+  relatifs aux échelles de la TSEv2. Une partie de l'écart pourrait être ces termes.
+
+### Découpage
+
+- **K1, diagnostic (aucun code de méthode)** : sur S33b, recaler par affine (12 paramètres) l'image de chaque plan
+  (étape 1, `u` de la paire, déjà à la géométrie de la machine) et le volume SR + GNL sur la vérité TSE (MRI01 pour T1w,
+  MRI02 pour T2w), avec l'outil de fmi (`mo_phantom_deformation`). H1 prédit une échelle par axe machine commune aux
+  trois plans ; H2 prédit qu'elle suit le rôle lecture / phase. Refaire avec et sans `--gnl-sans-lineaire` (H3).
+- **K2, modèle** : selon K1, une matrice diagonale S_q (H1, par séquence q, 3 paramètres) appliquée dans R_p de toutes
+  les acquisitions de la séquence, ou une échelle par rôle (H2, 2 paramètres par séquence), estimée sur le fantôme contre
+  la vérité. Elle est rangée comme le modèle GNL : un fichier privé désigné par son empreinte, une entrée par
+  séquence (générateur et version). Si H3 l'explique, garder les termes l = 1 suffit, sans modèle nouveau.
+- **K3, application** : refaire J0 S33b et sub-004 (8 et 10 déc.) avec la correction, au même code que leurs témoins.
+
+### Critères (écrits avant le code, à valider)
+
+1. **K1 tranche** : les échelles par plan d'une même séquence sont égales à 0,5 % près par axe machine (H1), ou suivent
+   le rôle à 0,5 % près (H2). Sinon, on s'arrête et on le dit.
+2. **Fantôme S33b** : échelle affine résiduelle contre la vérité ≤ 1 % par axe pour T1w et T2w (5,7 % au pire
+   aujourd'hui), sans que le P95 des bords se dégrade de plus de 0,2 mm ; écart aux données ≤ 1,01 × J0 au même code.
+3. **Stabilité** : la correction estimée sur S33b, appliquée à une autre séance de fantôme (S31 ou S32), y laisse ≤ 1,5 %.
+4. **Cerveau sub-004** : échelles T2w → T1w trouvées par SuperSynth ≤ 1,5 % de 1 par axe sur les 8 et 10 déc. (≈ 5 %
+   aujourd'hui) ; Dice SuperSynth T1w/T2w en hausse.
+5. **Pas de valeur de la machine dans le dépôt** : la calibration ne vit que dans le fichier privé.
+
+### K1 : résultats (2026-12-13)
+
+Fantôme S33b, J0 du 5 déc. Échelle − 1 (%) par axe machine, recalage affine de fmi (`mo_phantom_deformation`) contre la
+TSE (MRI01 pour T1w, MRI02 pour T2w). L = lecture, P1 = phase dans le plan, P2 = phase entre coupes. Les plans de chaque
+volume sont pris un par un (u de l'étape 1, à 1 mm, GNL comprise).
+
+| | x | y | z |
+|---|---|---|---|
+| T1w SR + GNL (sans l = 1) | +6,2 | +1,7 | −0,3 |
+| T1w SR sans GNL | +8,7 | +2,3 | +0,1 |
+| T1w SR + GNL avec l = 1 | +5,4 | +1,9 | +0,3 |
+| T1w plan yz | +8,3 (P2) | +1,4 (L) | +0,1 (P1) |
+| T1w plan zx | +8,7 (P1) | +2,3 (P2) | −1,0 (L) |
+| T1w plan yx | +8,5 (P1) | +1,2 (L) | +0,9 (P2) |
+| T2w SR + GNL (sans l = 1) | +1,5 | +3,1 | −0,4 |
+| T2w SR sans GNL | +4,0 | +3,9 | +0,1 |
+| T2w SR + GNL avec l = 1 | +0,7 | +3,4 | +0,2 |
+| T2w plan yz | +1,8 (P2) | −0,7 (L) | +0,9 (P1) |
+| T2w plan zx | +4,4 (P1) | +2,9 (P2) | −4,9 (L) |
+| T2w plan yx | +4,3 (P1) | −0,3 (L) | −0,9 (P2) |
+
+- **L'écart est porté par x, toujours codé en phase.** En T1w, l'échelle de x est la même dans les trois plans
+  (+8,3 à +8,7 %) : H1 tient pour x. En T2w, elle vaut +4,3 à +4,4 % en phase dans le plan, mais +1,8 % en phase entre
+  coupes (plan yz) : elle dépend du rôle, ce qui va dans le sens de H2. Même bobine, deux séquences, deux échelles : l'écart
+  vient du codage de phase de chaque séquence, pas du gradient lui-même.
+- **La lecture est proche de 1** une fois le B0 corrigé (κ), sauf z lu dans zx en T2w (−4,9 %), que le recalage de la
+  SR absorbe (z de la SR : −0,4 %).
+- **H3 écartée** : les termes l = 1 de la GNL pèsent au plus 0,7 % par axe.
+- Non expliqué : y de la SR (+2,3 % en T1w, +3,9 % en T2w sans GNL) est plus grand que y lu dans le plan yz.
+- Les valeurs absolues dépendent de l'outil et de la vérité : jusqu'à 2 points en x avec `spinloop_recon` contre la SWI
+  (les chiffres du 7 déc. venaient de cet outil-là, pas de fmi). L'écart de 4 à 5 points entre T1w et T2w en x se
+  retrouve avec tous.
+
+**Critère 1** : tenu pour T1w (H1, 0,4 point d'écart entre plans), pas pour T2w (2,6 points entre P1 et P2 pour x).
+La cause probable est en amont, dans le codage de phase de x propre à chaque séquence (échelles des gradients de l'état
+calibré pour la T1w A de Spinloop, calibration de la conversion Magripy pour la TSEv4), et pas dans la reconstruction.
+
+### K2a : la cause est en amont, dans la séquence T2w jouée (2026-12-13)
+
+Analyse hors machine des séquences réellement jouées à S33b. L'étirement ne suit pas l'amplitude des lobes : en T1w, il
+est le même pour des lobes de 2,65 et de 1,03 mT/m, et la T2w, aux lobes plus hauts, s'étire moins. Il ne suit pas non
+plus leur durée. Il vient d'un **champ de vue codé différent du champ de vue supposé** :
+
+- la T2w (TSEv4 convertie depuis Magripy) code 249,9 mm en lecture, 240,3 mm en phase 1 et 244,2 mm en phase 2, alors que
+  la reconstruction suppose 230 mm. La conversion relit des comptes calculés avec les pleines échelles de Magripy à l'aide
+  de celles d'un autre état, et la permutation des voies ne les remet pas à l'échelle ;
+- la T1w A code bien 230 mm, mais elle est compilée avec un autre état calibré que la T2w.
+
+Un modèle sans paramètre ajusté, échelle = (230 / champ codé) × (pleine échelle vraie / pleine échelle de l'état),
+prédit la T2w à partir de la T1w. Pour x, il prédit +1,8 en phase 2 (mesuré +1,8) et +3,6 à +3,8 en phase 1 (mesuré
++4,3 à +4,4). Pour y, il tient à 0,4 point près. Pour z, il reste 2 à 3 points non expliqués. L'étirement de la T1w
+elle-même (+8,5 % en x) désigne la pleine échelle de x de son état, à vérifier sur le fantôme.
+
+Conséquence pour K2 : la correction à la source se fait dans Spinloop (conversion de la TSEv4, contrôle du Δk de chaque
+séquence contre son champ de vue, pleine échelle de x). Dans medoxide, il ne reste qu'à corriger les données déjà
+acquises : un facteur par axe et par plan, déduit des séquences jouées, plutôt qu'estimé sur l'image.
+
+## MS : super-résolution multi-séances, conception (2026-12-17, validée le 2026-12-17) ; non retenue (2026-12-20)
+
+Demande de François (17 déc.) : combiner les trois séances longues du même sujet (sub-004, 8, 10 et 16 déc.) dans une
+seule super-résolution, pour gagner en rapport signal sur bruit. Un essai sans code a précédé : la moyenne des trois
+volumes SR (8 et 10 déc. recalés par affine sur le 16) est plus lisse mais pas plus nette, et en T2w elle perd en
+netteté. Moyenner des volumes déjà débruités par l'a priori n'apporte presque rien ; il faut combiner les **données**.
+
+### Données
+
+Pour un contraste, une paire (reg, inv) par plan et par séance : 3 séances × 3 plans × 2 = 18 acquisitions. Chaque
+séance a déjà sa chaîne J0 (`ulf_tour.sh`) : fichiers ISMRMRD, étape 1 (`etape1/<plan>.h5`), recalage intra-séance
+(`recalage.h5`, avec déformation de lecture) et volume `sr_a1.nii.gz` sur la grille de référence (avant GNL).
+
+Ce qui change d'une séance à l'autre :
+- la **pose de la tête** (le sujet est réinstallé) ;
+- l'**échelle par axe** : les 8 et 10 déc., les pleines échelles des gradients de l'état calibré étaient fausses
+  (K2a, K3) ; les volumes sont étirés de 5 à 9 % en x et y. Un essai par affine (12 paramètres, IM, SimpleITK) des SR
+  du 8 et du 10 sur celle du 16 trouve, en T1w, 1,08 / 1,06 / 1,00 et 1,09 / 1,05 / 1,00 (y / z / x de la machine
+  dans l'ordre de la grille) ;
+- le **champ B0** (shim, dérive) : déjà propre à chaque paire, estimé par l'étape 1 ;
+- le **gain** de chaque acquisition : déjà estimé par plan dans PnP-HQS ;
+- en T2w, un **contraste** un peu différent (TSEv4 des 8 et 10 déc. sans la calibration B1 du jour).
+
+### Modèle
+
+Le volume u vit dans la grille de référence de la séance de référence s₀ (celle donnée en premier, ici le 16 déc.).
+Pour l'acquisition (s, p), le recalage devient la composition de la pose de séance et du recalage intra-séance :
+
+x_ref = A_s (M_{s,p} (g + d_{s,p}(g) e₀) + t_{s,p}) + b_s,
+
+soit M' = A_s M_{s,p} et t' = A_s t_{s,p} + b_s, la déformation de lecture restant dans le repère natif. (A_s, b_s) est
+une affine (12 paramètres) qui porte la pose et l'échelle de la séance ; A_{s₀} = I. Le reste de l'assemblage ne change
+pas : sensibilités, K_p, poids w_p = σ_ref / σ_{s,p} (une séance plus bruitée pèse moins), gains par acquisition.
+σ_HR suit le nombre total de paires (√9 au lieu de √3), puisque `assembler` divise déjà par √(nombre de paires).
+
+**Pose de séance.** Estimée hors de la SR, par affine IM (SimpleITK, trois niveaux) du `sr_a1.nii.gz` de la séance
+sur celui de s₀, sur la grille d'indices (pas de 1 mm, origine au centre, sans tenir compte des en-têtes, qui
+diffèrent entre versions). `scripts/pose_seance.py` écrit (A_s, b_s) dans le repère de la grille (axes y, z, x). Pas
+d'affinage dans la SR dans cette première version.
+
+**GNL.** Dans J0, la GNL n'est pas dans R_p : elle corrige le volume après la SR. Les volumes avant GNL sont donc dans
+le repère déformé de la machine, et la tête n'est pas au même endroit d'une séance à l'autre : l'affine de séance ne
+représente la différence de GNL qu'à l'ordre 1. On le garde pour cette version (erreur attendue ≤ 1 mm, à mesurer par
+le critère 4) ; la GNL est appliquée au volume final avec la géométrie de s₀. Une version suivante mettrait la GNL dans
+R_p (variante A de G0), ce qui demande des recalages intra-séance sans déformation de lecture.
+
+### Ce qui change dans medoxide-ulf
+
+- `sr` : un plan est nommé `<séance>/<plan>` (`1216/yz`) ; [`PLANS`] reste la liste des plans, lue sur la partie après
+  la dernière barre. `assembler` trie par plan en gardant l'ordre des séances, refuse un nom en double (et non plus un
+  plan en double), prend la géométrie (replis, grille de référence, GNL native) sur le plan. Sans préfixe, rien ne
+  change.
+- `seances` (nouveau) : `Seance` (nom, dossier ISMRMRD, recalage, étape 1, pose), composition de la pose et du
+  recalage, construction des plans de toutes les séances, et `executer` (SR, volumes, GNL du volume, `sr.tsv`,
+  `provenance.json`, `poses.tsv`) ; les fonctions d'écriture de `chaine` sont partagées.
+- exemple `ulf_sr_seances` ; script `scripts/pose_seance.py` ; script `scripts/ulf_seances.sh` (poses puis SR).
+
+### Critères (écrits avant le code, à valider)
+
+1. **Rien ne change à une séance** : `ulf_sr_seances` avec la seule séance s₀ donne le volume de `ulf_sr` avec le même
+   recalage et la même étape 1, au même code, à 1e-5 près (relatif, max).
+2. **Composition** : test unitaire, pose connue (rotation, échelle, translation) : le point natif tombe au même endroit
+   de la référence par la composition que par les deux transformations l'une après l'autre (1e-9 mm).
+3. **Synthétique** : deux séances simulées depuis un même volume, la seconde déplacée par une pose connue, bruit
+   indépendant : la SR à deux séances (pose vraie) a une erreur RMS contre le volume vrai plus petite que celle d'une
+   séance seule, et le bruit dans un fond homogène baisse d'au moins 25 % (√2 attendu sans a priori).
+4. **Cerveau sub-004, réel**, contre le témoin = SR du 16 déc. seul au même code (critère 1) :
+   - écart aux données de chaque acquisition du 16 déc. ≤ 1,03 × témoin, et pour chaque acquisition des 8 et 10 déc.
+     ≤ 1,10 × l'écart de sa propre SR J0 (pose et échelle bien rendues) ;
+   - netteté : P95 de la largeur des bords cerveau / LCR (outils de fmi) pas pire que le témoin de plus de 0,2 mm ;
+   - bruit : écart type dans la substance blanche (masque SuperSynth érodé, champ lent retiré) en baisse d'au moins 20 %
+     en T1w ;
+   - contraste SG/SB (CNR, masques SuperSynth) au moins égal au témoin.
+5. **Durée et mémoire** : 18 acquisitions tiennent sur la PGX (mémoire unifiée) ; durée notée. La RTX (11 Go) n'est
+   pas visée.
+
+La SR multi-séances est retenue pour un contraste si 1 à 4 tiennent. Sinon on garde la SR d'une séance, et cette section
+dit pourquoi.
+
+### MS : résultats sur sub-004 (2026-12-19/20), non retenue
+
+Trois séances (8, 10 et 16 déc.), référence le 16, sur la PGX (`scripts/ulf_seances.sh`, 105f532). Le témoin (16 déc.
+seul, même code) redonne la SR J0 à 1e-4 près (critère 1 tenu). Mesures sur `sr_a1_gnl` dans les masques SuperSynth de
+la SR du 16 (SB 2+41, SG 3+42, érodés d'un voxel, champ lent retiré) :
+
+| | T1w témoin | T1w 3 séances | T2w témoin | T2w 3 séances |
+|---|---|---|---|---|
+| écart type relatif dans la SB | 3,86 % | 4,17 % | 16,3 % | 15,3 % |
+| contraste SG/SB | +0,58 % | +0,53 % | +38,3 % | +35,6 % |
+| CNR SG/SB | 0,203 | 0,207 | 2,89 | 2,81 |
+| gradient p99 / SB | 0,306 | 0,298 | 1,206 | 1,090 |
+| écart aux données des acquisitions du 16 | 1 | × 1,05–1,06 | 1 | × 1,02–1,03 |
+| durée PGX (GPU partagé) | 5 h 23 | 12 h 43 | 7 h 33 | 15 h 43 |
+
+Poses de séance (affine IM des `sr_a1`) : déterminant 0,85 et 0,91 en T1w (l'erreur d'échelle des 8 et 10 déc.),
+0,98 et 1,07 en T2w, translations jusqu'à 9,6 mm. La séance du 8 déc. colle nettement moins bien à ses données en T2w
+(1,54 et 1,40 contre 1,11–1,21).
+
+**Verdict** : critère 4 non tenu pour les deux contrastes. La SR à trois séances est plus lisse (gradients −3 % en
+T1w, −10 % en T2w), le contraste baisse, et le bruit ne baisse qu'en T2w (−6 %, loin des 40 % attendus). Causes
+probables, non départagées :
+- les poses : une affine par séance, estimée sur des volumes avant GNL, avec la tête à ± 10 mm d'une séance à l'autre,
+  ne remet pas les plans en correspondance au voxel près ;
+- σ_HR suit le nombre de paires (14,2 → 8,2) : l'a priori débruite moins, et ce que les séances ont d'incohérent
+  reste comme du grain fin ;
+- en T2w, le contraste des 8 et 10 déc. diffère (TSEv4 sans la calibration B1 du jour).
+
+On garde la SR d'une séance. Une suite éventuelle demanderait d'affiner les poses par plan et par séance dans la SR et de
+mettre la GNL dans R_p ; elle n'est pas engagée. Le code (`seances`, `ulf_sr_seances`) reste, sans effet sur la chaîne
+d'une séance.

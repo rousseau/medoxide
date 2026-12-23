@@ -275,12 +275,19 @@ fn g5_2_assemblage_comme_fmi() {
                 (p.poids / attr(&g, "poids") - 1.0).abs(),
                 SEUIL_BRUIT,
             );
-            verifier(
-                &mut echecs,
-                format!("{n} profil de lecture"),
-                ecart_v(p.profil.as_ref().unwrap(), &vecteur(&g, "profil_lecture")),
-                SEUIL,
-            );
+            // cas d'avant le miroir (M1) : un seul profil, commun à reg et inv
+            let reg = vecteur(&g, "profil_lecture");
+            let inv = if g.link_exists("profil_lecture_inv") {
+                vecteur(&g, "profil_lecture_inv")
+            } else {
+                reg.clone()
+            };
+            for (a, (pr, r)) in ["reg", "inv"]
+                .iter()
+                .zip(p.profil.as_ref().unwrap().iter().zip([&reg, &inv]))
+            {
+                verifier(&mut echecs, format!("{n} profil de lecture {a}"), ecart_v(pr, r), SEUIL);
+            }
             let c = p.op.sensibilites().unwrap();
             let e = ecart_c(&c[0], &cplx(&g, "e_reg")).max(ecart_c(&c[1], &cplx(&g, "e_inv")));
             verifier(&mut echecs, format!("{n} sensibilités initiales"), e, SEUIL);

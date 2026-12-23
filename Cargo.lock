@@ -4169,6 +4169,7 @@ dependencies = [
  "nifti",
  "rayon",
  "rustfft",
+ "serde_json",
  "sha2 0.11.0",
 ]
 
@@ -4182,6 +4183,7 @@ dependencies = [
  "medoxide-fetalbet",
  "medoxide-siam",
  "medoxide-svr",
+ "medoxide-ulf",
 ]
 
 [[package]]

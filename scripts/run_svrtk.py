@@ -13,6 +13,7 @@ import argparse
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -40,7 +41,9 @@ with tempfile.TemporaryDirectory(dir=args.sortie, prefix="entree_") as entree:
     options = ["--mask", "/in/masque.nii.gz", "--thickness", *epaisseurs, "--resolution", str(args.resolution)] + (["--debug"] if args.debug else [])
     reconstruction = " ".join(["mirtk", "reconstruct", f"/out/{args.nom}", str(len(noms)), *noms, *options])
     # SVRTK écrit ses fichiers de debug dans le répertoire COURANT : on se place dans le dossier de sortie monté
-    commande = ["docker", "run", "--rm", "--platform", args.plateforme, "-v", f"{os.path.abspath(entree)}:/in:ro", "-v", f"{os.path.abspath(args.sortie)}:/out", args.image, "bash", "-lc", f"cd /out && {reconstruction}"]
+    # sous Linux, Docker écrit en root : on garde l'utilisateur courant comme propriétaire des sorties (Docker Desktop le fait seul sous macOS)
+    utilisateur = ["--user", f"{os.getuid()}:{os.getgid()}"] if sys.platform.startswith("linux") else []
+    commande = ["docker", "run", "--rm", *utilisateur, "--platform", args.plateforme, "-v", f"{os.path.abspath(entree)}:/in:ro", "-v", f"{os.path.abspath(args.sortie)}:/out", args.image, "bash", "-lc", f"cd /out && {reconstruction}"]
     debut = time.time()
     resultat = subprocess.run(commande, capture_output=True, text=True)
     journal = [ligne for ligne in resultat.stdout.splitlines() if not ligne.startswith("Time for")]

@@ -209,6 +209,43 @@ m = np.array([float(v) for v in champs[2:]]).reshape(4, 4, order="F")
 
 Les nombres sont écrits avec assez de chiffres pour être relus exactement. Avant cette version, le fichier n'avait pas d'en-tête et `stack` était la position du stack dans `--input` ; les scripts de `scripts/` lisent les deux formes.
 
+## Reconstruire aux poses d'un autre outil : `--poses-externes`
+
+Pour séparer la part « estimation du mouvement » de la part « reconstruction » d'un écart entre deux méthodes, `medx svr recon`
+peut reconstruire un volume aux poses par coupe **calculées par un autre outil**, figées : aucune estimation du mouvement.
+
+```bash
+./target/release/medx svr recon --input ax.nii.gz cor.nii.gz sag.nii.gz --mask max.nii.gz mcor.nii.gz msag.nii.gz \
+    --output svrtk_recon_medx.nii.gz --poses poses_calees.tsv \
+    --poses-externes sortie_svrtk_debug/ --format svrtk
+```
+
+| `--format` | `--poses-externes` | Ce qui est lu |
+|---|---|---|
+| `svrtk` | dossier de `mirtk reconstruct … -debug` | `transformationN.dof` (binaire MIRTK, rigide, décodé sans MIRTK) ; la coupe `N` est rattachée à (stack, coupe) par `sliceN.nii.gz` |
+| `niftymic` | dossier `motion_correction` (`--write-motion-correction 1`) | `<stack>_slice<k>.tfm` (ITK, LPS, converti en RAS) ; le stack est cherché par son nom de fichier, sinon `stack0`, `stack1`… |
+| `nesvor` | dossier de `--output-slices` | l'affine de chaque coupe `N.nii.gz` (axe x de NeSVoR inversé) ; la numérotation suit les coupes non vides des masques **tels que NeSVoR les a reçus** |
+| `tsv` | fichier de `--poses` | le format de la section précédente, pile désignée par son nom ou par son rang dans `--input` |
+
+Les stacks et les masques doivent être ceux que l'outil a reçus, dans le même ordre. Ensuite :
+
+1. **calage sur l'en-tête** : chaque outil rend ses poses dans son propre repère (pile modèle de SVRTK, volume de NiftyMIC ou de
+   NeSVoR), décalé de celui de medoxide d'un déplacement rigide global. Les poses sont composées à gauche par la transformation
+   rigide `G` qui ramène au mieux (Kabsch, moindres carrés sur les centres des pixels de masque) les coupes posées sur leur place à
+   l'en-tête ; la grille de reconstruction (boîte des masques à l'en-tête, plus 10 mm) contient alors le cerveau. `G` ne change
+   ni la concordance aux intersections, ni la netteté ;
+2. **coupes absentes exclues** : une coupe sans pose dans le fichier (rejetée par NiftyMIC, hors du masque de NeSVoR…) est retirée
+   du masque, jamais placée à l'identité ;
+3. la fin de la chaîne coupe-coupe aux réglages donnés : champ de biais estimé aux poses, reconstruction, échelle par coupe.
+
+La commande imprime la couverture (coupes à masque qui ont une pose, stacks touchés) et le calage `G` (angle, translation). Une case
+de la matrice croisée n'est évaluée que si les poses couvrent au moins 50 % des coupes à masque et au moins deux stacks (« non
+évaluable » sinon). Avec `--poses`, ce sont les poses **calées** des coupes présentes qui sont écrites.
+
+Dans l'autre sens, `medx svr export-poses` écrit des poses (TSV) au format d'entrée de l'outil, pour qu'il reconstruise à nos poses :
+`--format svrtk` (des `transformationN.dof` pour `-transformations`, numérotés d'après un passage `-debug` de référence,
+`--svrtk-reference`), `niftymic` (des `.tfm` pour `--dir-input-mc`), `nesvor` (des coupes pour `--input-slices`).
+
 ## Fichier de qualité
 
 Avec `--quality` (ou `_desc-svr_slicequality.tsv` en BIDS), un fichier TSV est écrit : une ligne d'en-tête, puis **une ligne par coupe**, terminé par un saut de ligne. En-tête : `stack slice registered score_before score_after n_registrations correction_rms_mm excluded reason`.

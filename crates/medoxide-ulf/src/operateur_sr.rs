@@ -43,6 +43,10 @@ fn en_lot(m: &Complexe<2>, b: usize) -> Complexe<3> {
     )
 }
 
+/// Variable d'environnement : nombre d'éléments visé par tenseur intermédiaire (défaut 24 millions). Plus petit, la
+/// mémoire du dispositif baisse au prix de plus de noyaux (reconstruction jointe sur un GPU de 11 Go).
+pub const VAR_PAQUET: &str = "MEDOXIDE_ULF_PAQUET_ELEMENTS";
+
 /// A_{p,a} d'un plan, pour ses deux acquisitions, sur le dispositif.
 #[derive(Clone, Debug)]
 pub struct OperateurSr {
@@ -52,8 +56,8 @@ pub struct OperateurSr {
     dims_br: [usize; 3],
     /// Temps tᵢ (s), forme (L_x).
     temps: Tensor<1>,
-    /// Champ B0 (Hz) sur la grille fine.
-    b0: Tensor<3>,
+    /// Champ B0 (Hz) de chaque acquisition (reg, inv) sur la grille fine ; le même par défaut.
+    b0: [Tensor<3>; 2],
     /// Masque × fenêtre, grille mesurée, multiplié par S.
     acq: Tensor<3>,
     /// Sensibilités (reg, inv) sur la grille fine ; absentes : 1.
@@ -84,8 +88,12 @@ impl OperateurSr {
         );
         assert_eq!(b0.dims(), dims_hr, "b0 hors de la grille fine");
         let echelle = (dims_br.iter().product::<usize>() as f64 / dims_hr.iter().product::<usize>() as f64).sqrt();
-        // paquet : environ 24 millions d'éléments par tenseur intermédiaire (m × N_x N_y N_z)
-        let paquet = (24_000_000 / dims_hr.iter().product::<usize>()).clamp(1, dims_br[0]);
+        // paquet : environ 24 millions d'éléments par tenseur intermédiaire (m × N_x N_y N_z), ou `VAR_PAQUET`
+        let budget = std::env::var(VAR_PAQUET)
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(24_000_000);
+        let paquet = (budget / dims_hr.iter().product::<usize>()).clamp(1, dims_br[0]);
         Self {
             dims_hr,
             dims_br,
@@ -93,7 +101,7 @@ impl OperateurSr {
                 burn::tensor::TensorData::new(temps.to_vec(), [dims_br[0]]),
                 (device, dtype),
             ),
-            b0,
+            b0: [b0.clone(), b0],
             acq: acq * echelle,
             sensibilites: None,
             w: std::array::from_fn(|a| dft_restreinte(dims_hr[a], dims_br[a], device, dtype)),
@@ -114,6 +122,33 @@ impl OperateurSr {
         self
     }
 
+    /// Un champ propre à chaque acquisition (reg, inv), sur la grille fine : b0 de reg et b0 de inv ne diffèrent alors
+    /// pas seulement par le signe de la lecture (reconstruction jointe J1 : dérive et termes de degré ≤ 2 par acquisition).
+    /// Le signe de la lecture reste appliqué par l'opérateur : la phase de l'acquisition a est exp(−2iπ s_a b0_a tᵢ).
+    pub fn avec_b0_par_acquisition(mut self, reg: Tensor<3>, inv: Tensor<3>) -> Self {
+        assert_eq!(reg.dims(), self.dims_hr, "b0 de reg hors de la grille fine");
+        assert_eq!(inv.dims(), self.dims_hr, "b0 de inv hors de la grille fine");
+        self.b0 = [reg, inv];
+        self
+    }
+
+    /// Remplace les champs (reg, inv) : voir [`Self::avec_b0_par_acquisition`].
+    pub fn fixer_b0_par_acquisition(&mut self, reg: Tensor<3>, inv: Tensor<3>) {
+        assert_eq!(reg.dims(), self.dims_hr, "b0 de reg hors de la grille fine");
+        assert_eq!(inv.dims(), self.dims_hr, "b0 de inv hors de la grille fine");
+        self.b0 = [reg, inv];
+    }
+
+    /// Masque × fenêtre × S des échantillons mesurés (grille BR).
+    pub fn acq(&self) -> &Tensor<3> {
+        &self.acq
+    }
+
+    /// Champs (reg, inv) sur la grille fine (Hz), signe de la lecture non compris.
+    pub fn b0(&self) -> &[Tensor<3>; 2] {
+        &self.b0
+    }
+
     /// Sensibilités (reg, inv), si elles sont fixées.
     pub fn sensibilites(&self) -> Option<&[Complexe<3>; 2]> {
         self.sensibilites.as_ref()
@@ -131,12 +166,12 @@ impl OperateurSr {
 
     /// M · S · C · E(s_a b0) v pour l'acquisition `a` (0 : reg, 1 : inv), sans sensibilité.
     pub fn encoder_mesure(&self, v: &Complexe<3>, a: usize) -> Complexe<3> {
-        self.encoder(v, Self::signe(a)).mul_reel(&self.acq)
+        self.encoder(v, a).mul_reel(&self.acq)
     }
 
     /// Adjoint de [`Self::encoder_mesure`].
     pub fn encoder_mesure_adjoint(&self, k: &Complexe<3>, a: usize) -> Complexe<3> {
-        self.encoder_adjoint(&k.mul_reel(&self.acq), Self::signe(a))
+        self.encoder_adjoint(&k.mul_reel(&self.acq), a, false).0
     }
 
     fn signe(a: usize) -> f64 {
@@ -151,12 +186,12 @@ impl OperateurSr {
         self.dims_br
     }
 
-    /// Phase exp(signe · 2iπ b0 tᵢ) des échantillons `debut..fin`, forme (m, N_x, N_y N_z).
-    fn phase(&self, debut: usize, fin: usize, signe: f64) -> Complexe<3> {
+    /// Phase exp(signe · 2iπ b0_a tᵢ) des échantillons `debut..fin`, forme (m, N_x, N_y N_z).
+    fn phase(&self, debut: usize, fin: usize, a: usize, signe: f64) -> Complexe<3> {
         let [nx, ny, nz] = self.dims_hr;
         let m = fin - debut;
         let t = self.temps.clone().slice(debut..fin).reshape([m, 1, 1]);
-        let theta = self.b0.clone().reshape([1, nx, ny * nz]) * t * (signe * TAU);
+        let theta = self.b0[a].clone().reshape([1, nx, ny * nz]) * t * (signe * TAU);
         Complexe::new(theta.clone().cos(), theta.sin())
     }
 
@@ -169,8 +204,9 @@ impl OperateurSr {
         )
     }
 
-    /// E(s b0) v restreint aux fréquences mesurées, sans le masque : (L_x, L_y, L_z).
-    fn encoder(&self, v: &Complexe<3>, signe: f64) -> Complexe<3> {
+    /// E(s_a b0_a) v restreint aux fréquences mesurées, sans le masque : (L_x, L_y, L_z).
+    fn encoder(&self, v: &Complexe<3>, a: usize) -> Complexe<3> {
+        let signe = Self::signe(a);
         let [nx, ny, nz] = self.dims_hr;
         let [lx, _, _] = self.dims_br;
         let v = v.reshape::<3>([1, nx, ny * nz]);
@@ -178,7 +214,7 @@ impl OperateurSr {
         for debut in (0..lx).step_by(self.paquet) {
             let fin = (debut + self.paquet).min(lx);
             let m = fin - debut;
-            let w = self.phase(debut, fin, -signe).mul(&v).mul(&self.wx(debut, fin));
+            let w = self.phase(debut, fin, a, -signe).mul(&v).mul(&self.wx(debut, fin));
             let coupe = Complexe::new(w.re.sum_dim(1), w.im.sum_dim(1)).reshape::<3>([m, ny, nz]);
             let k = cmatmul(&en_lot(&self.w[1], m), &coupe);
             let wz = Complexe::new(self.w[2].re.clone().transpose(), self.w[2].im.clone().transpose());
@@ -190,13 +226,20 @@ impl OperateurSr {
         )
     }
 
-    /// Adjoint de [`Self::encoder`] : (L_x, L_y, L_z) → grille fine.
-    fn encoder_adjoint(&self, k: &Complexe<3>, signe: f64) -> Complexe<3> {
+    /// Adjoint de [`Self::encoder`] : (L_x, L_y, L_z) → grille fine. Avec `pondere`, rend aussi l'adjoint dont chaque
+    /// échantillon i est pondéré par son temps tᵢ, Σᵢ tᵢ Eᵢᴴ kᵢ (gradient par rapport à b0, [`Self::gradient_b0`]).
+    fn encoder_adjoint(&self, k: &Complexe<3>, a: usize, pondere: bool) -> (Complexe<3>, Option<Complexe<3>>) {
+        let signe = Self::signe(a);
         let [nx, ny, nz] = self.dims_hr;
         let [lx, ly, lz] = self.dims_br;
         let wy = Complexe::new(self.w[1].re.clone().transpose(), self.w[1].im.clone().transpose()).conj();
         let wz = self.w[2].conj();
+        let ajouter = |o: Option<Complexe<3>>, s: Complexe<3>| match o {
+            Some(o) => o.add(&s),
+            None => s,
+        };
         let mut out: Option<Complexe<3>> = None;
+        let mut out_t: Option<Complexe<3>> = None;
         for debut in (0..lx).step_by(self.paquet) {
             let fin = (debut + self.paquet).min(lx);
             let m = fin - debut;
@@ -207,32 +250,30 @@ impl OperateurSr {
             let coupe = cmatmul(&cmatmul(&en_lot(&wy, m), &km), &en_lot(&wz, m)).reshape::<3>([m, 1, ny * nz]);
             let v = coupe
                 .mul(&self.wx(debut, fin).conj())
-                .mul(&self.phase(debut, fin, signe));
-            let s = Complexe::new(v.re.sum_dim(0), v.im.sum_dim(0));
-            out = Some(match out {
-                Some(o) => o.add(&s),
-                None => s,
-            });
+                .mul(&self.phase(debut, fin, a, signe));
+            if pondere {
+                let t = self.temps.clone().slice(debut..fin).reshape([m, 1, 1]);
+                let vt = v.mul_reel(&t);
+                out_t = Some(ajouter(out_t, Complexe::new(vt.re.sum_dim(0), vt.im.sum_dim(0))));
+            }
+            out = Some(ajouter(out, Complexe::new(v.re.sum_dim(0), v.im.sum_dim(0))));
         }
-        out.expect("au moins un échantillon").reshape([nx, ny, nz])
+        (
+            out.expect("au moins un échantillon").reshape([nx, ny, nz]),
+            out_t.map(|o| o.reshape([nx, ny, nz])),
+        )
     }
 
     /// (y_reg, y_inv) = A u, u sur la grille fine.
     pub fn direct(&self, u: &Complexe<3>) -> [Complexe<3>; 2] {
-        [(0, 1.0), (1, -1.0)].map(|(a, signe)| {
-            let v = match &self.sensibilites {
-                Some(c) => u.mul(&c[a]),
-                None => u.clone(),
-            };
-            self.encoder(&v, signe).mul_reel(&self.acq)
-        })
+        [0, 1].map(|a| self.encoder(&self.ponderer(u, a), a).mul_reel(&self.acq))
     }
 
     /// Aᴴ (y_reg, y_inv) = Σ_a conj(c_a) E(s_a b0)ᴴ (S M y_a), sur la grille fine.
     pub fn adjoint(&self, y: &[Complexe<3>; 2]) -> Complexe<3> {
         let mut out: Option<Complexe<3>> = None;
-        for (a, signe) in [(0, 1.0), (1, -1.0)] {
-            let x = self.encoder_adjoint(&y[a].mul_reel(&self.acq), signe);
+        for a in [0, 1] {
+            let x = self.encoder_adjoint(&y[a].mul_reel(&self.acq), a, false).0;
             let x = match &self.sensibilites {
                 Some(c) => x.mul(&c[a].conj()),
                 None => x,
@@ -243,6 +284,34 @@ impl OperateurSr {
             });
         }
         out.expect("deux acquisitions")
+    }
+
+    /// c_a · u (sensibilité de l'acquisition `a` ; u si elles ne sont pas fixées).
+    fn ponderer(&self, u: &Complexe<3>, a: usize) -> Complexe<3> {
+        match &self.sensibilites {
+            Some(c) => u.mul(&c[a]),
+            None => u.clone(),
+        }
+    }
+
+    /// Gradient d'une perte L par rapport au champ de chaque acquisition, (∂L/∂b0_reg, ∂L/∂b0_inv), sur la grille fine,
+    /// pour y_a = A_a(b0_a) u et `g[a]` = ∂L/∂y_a au sens dL = Σ_a Re⟨g_a, dy_a⟩ (pour L = ‖y − d‖², g = 2 (y − d)).
+    ///
+    /// La phase de l'échantillon i vaut exp(−2iπ s_a b0_a tᵢ) ; sa dérivée par rapport à b0_a(r) est −2iπ s_a tᵢ fois
+    /// elle-même. Avec v = c_a u et Hₜ = Σᵢ tᵢ Eᵢᴴ (M S gᵢ) (adjoint pondéré par le temps) :
+    ///
+    /// ```text
+    /// ∂L/∂b0_a(r) = Re[−2iπ s_a v(r) conj(Hₜ(r))] = 2π s_a (v.im Hₜ.re − v.re Hₜ.im).
+    /// ```
+    pub fn gradient_b0(&self, u: &Complexe<3>, g: &[Complexe<3>; 2]) -> [Tensor<3>; 2] {
+        [0, 1].map(|a| {
+            let v = self.ponderer(&u.detach(), a);
+            let ht = self
+                .encoder_adjoint(&g[a].mul_reel(&self.acq), a, true)
+                .1
+                .expect("adjoint pondéré demandé");
+            (v.im * ht.re - v.re * ht.im) * (Self::signe(a) * TAU)
+        })
     }
 
     /// A u pour une image réelle.

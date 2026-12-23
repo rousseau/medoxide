@@ -3,7 +3,9 @@
 //!
 //!     cargo run --release -p medoxide-ulf --example ulf_sr [--features cuda] -- \
 //!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
-//!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation]
+//!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation] \
+//!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
+//!          [--gnl-sans-lineaire]] [--orientation PLI] [--robuste c [--robuste-debut k]] [--exclure plan:reg|inv]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
 //! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
@@ -13,28 +15,30 @@
 //! - `--etape1` : dossier de `<plan>.h5` (`b0_hz`, `u`), sorties de `ulf_paire` ou `scripts/etape1_h5.py` ; sans lui,
 //!   l'étape 1 est calculée (graine `--graine`, fixée une fois avant le premier plan) et écrite dans
 //!   `<sortie>/etape1/` ;
-//! - a priori : poids de `MEDOXIDE_ULF_A_PRIORI` (vérifiés par SHA-256) ; `--sans-a-priori` : débruiteur identité.
+//! - a priori : poids de `MEDOXIDE_ULF_A_PRIORI` (vérifiés par SHA-256) ; `--sans-a-priori` : débruiteur identité ;
+//! - `--gnl` : modèle de non-linéarité des gradients (G1, `medoxide_ulf::gnl`), appliqué au volume super-résolu ;
+//!   `--gnl-sha256` refuse un autre fichier que celui désigné ; signes des axes du modèle contre ceux joués (défaut
+//!   1,1,1), centre du champ de vue dans la machine (mm, défaut l'isocentre), limite de confiance le long du tunnel
+//!   (mm, valeur de la machine : jamais dans le dépôt), `--gnl-sans-lineaire` retire les termes l = 1.
+//! - `--robuste c` : attache robuste aux résidus (Cauchy d'échelle c, [`medoxide_ulf::robuste`]), dès l'itération
+//!   `--robuste-debut` (défaut 4) ; facteurs finaux dans `facteurs_robustes.h5`.
+//! - `--exclure plan:reg|inv` (répétable) : écarte cette acquisition de l'attache (poids nul ; elle sert encore aux
+//!   sensibilités), par exemple un volume abîmé par un repliement.
+//! - `--orientation` : vers où croît chaque indice de la grille de référence (lettres R, L, A, P, S, I) ; les volumes
+//!   portent alors une affine RAS+ (sans elle : identité).
 //!
-//! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320, pas de 1 mm, affine diagonale comme
-//! dans fmi), `sr.tsv` (écart aux données par plan et par α ; gains, σ, w_p, durées).
+//! Sorties : `sr_a<α>.nii.gz` (α = 1 et 0,5 ; grille de référence 230 × 230 × 320 pour des plans de 230 mm, sinon le
+//! plus grand champ de vue des plans le long de chaque axe, x au moins 320 ; pas de 1 mm, affine diagonale comme
+//! dans fmi), avec `--gnl` aussi `sr_a<α>_gnl.nii.gz` (même grille, corrigée), `sr.tsv` (écart aux données par plan et
+//! par α ; gains, σ, w_p, durées ; bilan de la GNL), `recalage.h5`, `etape1/<plan>.h5`, `provenance.json`. La chaîne est celle de `medx ulf` ([`medoxide_ulf::chaine::executer`]), dont cet exemple garde
+//! les options d'avant (S1.1, docs/ULF.md).
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use burn::prelude::*;
-use burn::tensor::DType;
-use medoxide_ulf::drunet::Drunet;
-use medoxide_ulf::entrees::depuis_fichiers;
-use medoxide_ulf::etape1::etape1;
-use std::collections::BTreeMap;
-
-use medoxide_ulf::recalage::{recaler, ReglagesChaine};
-use medoxide_ulf::reechantillonnage::Recalage;
-use medoxide_ulf::sr::{
-    ecrire_recalage, lire_recalage, paires_du_dossier, plans_depuis_dossiers, plans_depuis_fichiers, reconstruire,
-    PlanEntree, ReglagesSr, PLANS,
-};
+use medoxide_ulf::chaine::{executer, lire_orientation, APriori, GnlVolume, Lancement, OptionsChaine};
+use medoxide_ulf::drunet::VAR_A_PRIORI;
+use medoxide_ulf::gnl::{GeometrieReference, ModeleGnl};
 
 struct Options {
     ismrmrd: PathBuf,
@@ -46,6 +50,21 @@ struct Options {
     graine: u64,
     iterations: Option<usize>,
     deformation: bool,
+    gnl: Option<PathBuf>,
+    gnl_sha256: Option<String>,
+    gnl_signes: [f64; 3],
+    gnl_centre: [f64; 3],
+    gnl_limite_x: Option<f64>,
+    gnl_sans_lineaire: bool,
+    orientation: Option<[char; 3]>,
+    robuste: Option<medoxide_ulf::robuste::ReglagesRobustes>,
+    exclues: Vec<(String, usize)>,
+}
+
+fn trois(texte: &str) -> [f64; 3] {
+    let v: Vec<f64> = texte.split(',').map(|x| x.trim().parse().expect("nombre")).collect();
+    assert_eq!(v.len(), 3, "trois valeurs séparées par des virgules : {texte}");
+    [v[0], v[1], v[2]]
 }
 
 fn options() -> Options {
@@ -60,6 +79,15 @@ fn options() -> Options {
         graine: 0,
         iterations: None,
         deformation: true,
+        gnl: None,
+        gnl_sha256: None,
+        gnl_signes: [1.0; 3],
+        gnl_centre: [0.0; 3],
+        gnl_limite_x: None,
+        gnl_sans_lineaire: false,
+        orientation: None,
+        robuste: None,
+        exclues: Vec::new(),
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -69,6 +97,34 @@ fn options() -> Options {
             "--graine" => o.graine = args.next().expect("graine").parse().expect("entier"),
             "--iterations" => o.iterations = Some(args.next().expect("n").parse().expect("entier")),
             "--sans-deformation" => o.deformation = false,
+            "--gnl" => o.gnl = Some(args.next().expect("modèle GNL").into()),
+            "--gnl-sha256" => o.gnl_sha256 = Some(args.next().expect("empreinte")),
+            "--gnl-signes" => o.gnl_signes = trois(&args.next().expect("sx,sy,sz")),
+            "--gnl-centre" => o.gnl_centre = trois(&args.next().expect("x,y,z")),
+            "--gnl-limite-x" => o.gnl_limite_x = Some(args.next().expect("mm").parse().expect("nombre")),
+            "--gnl-sans-lineaire" => o.gnl_sans_lineaire = true,
+            "--robuste" => {
+                let r = o.robuste.get_or_insert_with(Default::default);
+                r.c = args.next().expect("c (Cauchy)").parse().expect("nombre");
+            }
+            "--exclure" => {
+                let t = args.next().expect("plan:reg ou plan:inv");
+                let (plan, a) = t.split_once(':').expect("plan:reg ou plan:inv");
+                let a = match a {
+                    "reg" => 0,
+                    "inv" => 1,
+                    _ => panic!("--exclure {t} : reg ou inv"),
+                };
+                o.exclues.push((plan.to_string(), a));
+            }
+            "--robuste-debut" => {
+                let r = o.robuste.get_or_insert_with(Default::default);
+                r.debut = args.next().expect("itération").parse().expect("entier");
+            }
+            "--orientation" => {
+                let t = args.next().expect("trois lettres (ex. PLI)");
+                o.orientation = Some(lire_orientation(&t).unwrap_or_else(|e| panic!("{e}")));
+            }
             _ => panic!("option inconnue : {a}"),
         }
     }
@@ -85,156 +141,54 @@ fn dispositif(nom: &str) -> Device {
     }
 }
 
-/// Étape 1 de chaque plan du recalage, écrite dans `dossier` (`<plan>.h5`, format de `ulf_paire`).
-fn calculer_etape1(o: &Options, dossier: &Path) {
-    std::fs::create_dir_all(dossier).unwrap();
-    let paires = paires_du_dossier(&o.ismrmrd).unwrap_or_else(|e| panic!("{e}"));
-    let device = dispositif(&o.dispositif).autodiff();
-    device.seed(o.graine);
-    for nom in noms_des_plans(o).iter() {
-        let (reg, inv) = &paires[nom];
-        let e = depuis_fichiers(reg, inv).unwrap_or_else(|err| panic!("{err}"));
-        let t = Instant::now();
-        let r = etape1::<f32>(&e, &device, DType::F32, |l| println!("  {nom} : {l}"));
-        println!("étape 1, plan {nom} : {:.1} s", t.elapsed().as_secs_f64());
-        let s = hdf5::File::create(dossier.join(format!("{nom}.h5"))).unwrap();
-        s.new_dataset_builder().with_data(&r.b0_hz).create("b0_hz").unwrap();
-        s.new_dataset_builder().with_data(&r.u).create("u").unwrap();
-        s.new_attr::<f64>()
-            .create("graine")
-            .unwrap()
-            .write_scalar(&(o.graine as f64))
-            .unwrap();
-    }
-}
-
-/// Le recalage est-il à calculer (G6) ?
-fn recalage_calcule(o: &Options) -> bool {
-    o.recalage.as_os_str() == "calcul"
-}
-
-/// Plans traités : ceux du recalage, ou tous ceux du dossier s'il est calculé.
-fn noms_des_plans(o: &Options) -> Vec<String> {
-    if recalage_calcule(o) {
-        let paires = paires_du_dossier(&o.ismrmrd).unwrap_or_else(|e| panic!("{e}"));
-        PLANS
-            .iter()
-            .filter(|p| paires.contains_key(**p))
-            .map(|p| p.to_string())
-            .collect()
-    } else {
-        lire_recalage(&o.recalage)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .into_keys()
-            .collect()
-    }
-}
-
-fn ecrire_nifti(chemin: &Path, v: &ndarray::Array3<f32>) {
-    let mut en_tete = nifti::NiftiHeader::default();
-    let affine = std::array::from_fn(|l| std::array::from_fn(|c| if l == c { 1.0 } else { 0.0 }));
-    medoxide_core::definir_affine(&mut en_tete, affine);
-    nifti::writer::WriterOptions::new(chemin)
-        .reference_header(&en_tete)
-        .write_nifti(v)
-        .unwrap_or_else(|e| panic!("{} : {e}", chemin.display()));
-}
-
 fn main() {
     let o = options();
-    std::fs::create_dir_all(&o.sortie).unwrap();
-    let t0 = Instant::now();
-    let dossier_etape1 = match &o.etape1 {
-        Some(d) => d.clone(),
-        None => {
-            let d = o.sortie.join("etape1");
-            calculer_etape1(&o, &d);
-            d
+    // le modèle GNL est lu avant tout calcul : un fichier absent ou d'une autre empreinte arrête tout de suite
+    let gnl_volume = o.gnl.as_ref().map(|f| {
+        let m = ModeleGnl::lire(f, o.gnl_signes, o.gnl_sha256.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+        GnlVolume {
+            modele: if o.gnl_sans_lineaire { m.sans_lineaire() } else { m },
+            geometrie: GeometrieReference {
+                centre_mm: o.gnl_centre,
+                limite_x_mm: o.gnl_limite_x,
+            },
+            sans_lineaire: o.gnl_sans_lineaire,
         }
-    };
+    });
     let device = dispositif(&o.dispositif);
-    let a_priori = (!o.sans_a_priori).then(|| Drunet::a_priori(&device).unwrap_or_else(|e| panic!("{e}")));
-    let mut reglages = ReglagesSr::default();
-    if let Some(n) = o.iterations {
-        reglages.hqs.n_iter = n;
-    }
-    let plans: Vec<PlanEntree> = if recalage_calcule(&o) {
-        let provisoire: BTreeMap<String, Recalage> = noms_des_plans(&o)
-            .into_iter()
-            .map(|n| {
-                (
-                    n,
-                    Recalage {
-                        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                        t: [0.0; 3],
-                        deformation: Vec::new(),
-                    },
-                )
-            })
-            .collect();
-        let plans = plans_depuis_dossiers(&o.ismrmrd, provisoire, &dossier_etape1).unwrap_or_else(|e| panic!("{e}"));
-        let t = Instant::now();
-        let chaine = ReglagesChaine {
-            sr: reglages.clone(),
-            deformation: o.deformation,
-            ..ReglagesChaine::default()
-        };
-        let recalages = recaler(&plans, a_priori.as_ref(), &chaine, &device, |l| {
-            println!("recalage : {l}")
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
-        println!("recalage : {:.0} s", t.elapsed().as_secs_f64());
-        ecrire_recalage(&o.sortie.join("recalage.h5"), &recalages).unwrap_or_else(|e| panic!("{e}"));
-        plans
-            .into_iter()
-            .map(|mut p| {
-                p.recalage = recalages[&p.nom].clone();
-                p
-            })
-            .collect()
-    } else {
-        plans_depuis_fichiers(&o.ismrmrd, &o.recalage, &dossier_etape1).unwrap_or_else(|e| panic!("{e}"))
+    let a_priori = (!o.sans_a_priori).then(|| {
+        let chemin = std::env::var(VAR_A_PRIORI).unwrap_or_else(|_| panic!("{VAR_A_PRIORI} non définie"));
+        APriori::charger(Path::new(&chemin), &device).unwrap_or_else(|e| panic!("{e}"))
+    });
+    let mut options = OptionsChaine {
+        graine: o.graine,
+        deformation: o.deformation,
+        etape1: o.etape1.clone(),
+        recalage: (o.recalage.as_os_str() != "calcul").then(|| o.recalage.clone()),
+        gnl_volume,
+        orientation: o.orientation,
+        ..OptionsChaine::default()
     };
-    let t_sr = Instant::now();
-    let r = reconstruire(&plans, a_priori.as_ref(), &reglages, &device, |it| {
-        println!(
-            "itération {:2} : σ_k {:.3}, gains {:?} ({:.0} s)",
-            it.k,
-            it.sigma_k,
-            it.gains.iter().map(|g| (g * 1e3).round() / 1e3).collect::<Vec<_>>(),
-            t_sr.elapsed().as_secs_f64()
-        )
-    })
+    if let Some(n) = o.iterations {
+        options.sr.hqs.n_iter = n;
+    }
+    options.sr.hqs.robuste = o.robuste.clone();
+    options.sr.exclues = o.exclues.clone();
+    let lancement = Lancement {
+        outil: "ulf_sr".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        commit: None,
+        ligne_de_commande: std::env::args().collect(),
+        dispositif: o.dispositif.clone(),
+    };
+    executer(
+        &o.ismrmrd,
+        &o.sortie,
+        &options,
+        a_priori.as_ref(),
+        &device,
+        &lancement,
+        |l| println!("{l}"),
+    )
     .unwrap_or_else(|e| panic!("{e}"));
-    for (alpha, v) in &r.volumes {
-        ecrire_nifti(&o.sortie.join(format!("sr_a{alpha}.nii.gz")), v);
-    }
-    let mut t = std::fs::File::create(o.sortie.join("sr.tsv")).unwrap();
-    writeln!(t, "grandeur\tplan\talpha\tvaleur").unwrap();
-    for (alpha, plan, e) in &r.ecarts {
-        writeln!(t, "ecart_aux_donnees\t{plan}\t{alpha}\t{e}").unwrap();
-        println!("écart aux données {plan}, α = {alpha} : {e:.4}");
-    }
-    for ((plan, s, w), g) in r.poids.iter().zip(&r.gains) {
-        writeln!(t, "sigma\t{plan}\t\t{s}\nw\t{plan}\t\t{w}\ngain\t{plan}\t\t{g}").unwrap();
-    }
-    for (n, v) in [
-        ("rho", r.rapport_hr),
-        ("sigma_hr", r.sigma_hr),
-        ("sigma_y", r.sigma_y),
-        ("secondes_assemblage", r.secondes_assemblage),
-        ("secondes_hqs", r.secondes_hqs),
-        ("secondes_totales", t0.elapsed().as_secs_f64()),
-    ] {
-        writeln!(t, "{n}\t\t\t{v}").unwrap();
-    }
-    println!(
-        "ρ {:.6}, σ_HR {:.5}, σ_y {:.5} ; assemblage {:.0} s, PnP-HQS {:.0} s, total {:.0} s",
-        r.rapport_hr,
-        r.sigma_hr,
-        r.sigma_y,
-        r.secondes_assemblage,
-        r.secondes_hqs,
-        t0.elapsed().as_secs_f64()
-    );
 }

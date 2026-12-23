@@ -39,22 +39,23 @@ use crate::hqs::mettre_a_jour_sensibilites;
 use crate::operateur::Complexe;
 use crate::operateur_sr::OperateurSr;
 use crate::poids::PonderationK;
-use crate::poids::AXE_X_REF;
-use crate::reechantillonnage::Recalage;
+use crate::reechantillonnage::{dims_etendues, indices_replies, Recalage};
 use crate::reechantillonnage::{exposants_deformation, ECHELLE_DEFORMATION};
-use crate::sr::{assembler, axe_repli, reconstruire, ErreurSr, PlanEntree, ReglagesSr};
+use crate::sr::{assembler, reconstruire, replis_du_plan, ErreurSr, PlanEntree, ReglagesSr};
 
 /// Pas (mm) de la grille isotrope du recalage.
 pub const PAS: f64 = 2.0;
 
-/// Permutation des axes du plan : l'axe de référence i est l'axe natif `perm[i]` (`mo_register.PERMS`).
+/// Permutation des axes du plan : l'axe de référence i est l'axe natif `perm[i]` (`mo_register.PERMS` pour les plans
+/// de fmi). La référence est rangée comme le plan yz, (y, z, x) : `perm[i]` est la place, dans les axes du plan
+/// ([`crate::sr::axes_du_plan`]), de la i-ème lettre de « yzx ».
 pub fn permutation_plan(nom: &str) -> Option<[usize; 3]> {
-    match nom {
-        "yz" => Some([0, 1, 2]),
-        "xy" => Some([1, 2, 0]),
-        "zx" => Some([2, 0, 1]),
-        _ => None,
+    let axes = crate::sr::axes_du_plan(nom)?;
+    let mut perm = [0; 3];
+    for (i, a) in ['y', 'z', 'x'].into_iter().enumerate() {
+        perm[i] = axes.iter().position(|b| *b == a)?;
     }
+    Some(perm)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -86,24 +87,104 @@ fn tf_axe(a: &mut Array3<Complex64>, axe: usize, inverse: bool, centree: bool) {
     }
 }
 
-/// |u| sur la grille isotrope (`mo_register.iso2mm`) : u natif (n, n, n₂) → (n, n, n) par zéro-remplissage centré de
-/// l'axe 2 dans l'espace de Fourier (TF centrée non normalisée, inverse divisée par n³), en `f64`, puis `f32`.
+/// |u| sur la grille isotrope (`mo_register.iso2mm`) : u natif (n, n₁, n₂) → (n, n, n) par zéro-remplissage centré
+/// des axes 1 et 2 dans l'espace de Fourier (TF centrée non normalisée, inverse divisée par n³), en `f64`, puis `f32`.
+/// Les trois axes ont le même champ de vue (matrice réduite sur les axes 1 et 2, n₁, n₂ ≤ n : une T2w en 115 × 97 × 45
+/// par exemple).
 pub fn iso2mm(u: &Array3<Complex64>) -> Array3<f32> {
     let (n, n1, n2) = u.dim();
-    assert_eq!(n, n1, "plan non carré : {:?}", u.dim());
-    assert!(n2 <= n);
+    assert!(
+        n1 <= n && n2 <= n,
+        "plan {:?} : axes 1 et 2 plus fins que la lecture",
+        u.dim()
+    );
     let mut k = u.clone();
     for axe in 0..3 {
         tf_axe(&mut k, axe, false, true);
     }
     let mut kh = Array3::from_elem((n, n, n), Complex64::new(0.0, 0.0));
-    let debut = n / 2 - n2 / 2;
-    kh.slice_mut(ndarray::s![.., .., debut..debut + n2]).assign(&k);
+    let (d1, d2) = (n / 2 - n1 / 2, n / 2 - n2 / 2);
+    kh.slice_mut(ndarray::s![.., d1..d1 + n1, d2..d2 + n2]).assign(&k);
     for axe in 0..3 {
         tf_axe(&mut kh, axe, true, true);
     }
     let echelle = 1.0 / (n * n * n) as f64;
     kh.mapv(|z| (z.norm() * echelle) as f32)
+}
+
+/// |u| sur une grille isotrope de pas `pas_iso` mm ([`PAS`]) quand les axes ont des champs de vue différents : le long
+/// de chaque axe a, l'espace k centré est complété de zéros (ou réduit) à m_a = arrondi(n_a pas_a / pas_iso)
+/// points (même champ de vue n_a pas_a), puis l'image (TF inverse divisée par ∏ m_a) est placée au
+/// centre d'une boîte de `boite[a]` voxels (complétée de zéros ou réduite ; l'origine reste au voxel n/2). Avec des
+/// champs de vue égaux, une lecture au pas `pas_iso` (m = (n, n, n)) et `boite` = m, c'est [`iso2mm`].
+pub fn iso2mm_champs(u: &Array3<Complex64>, pas_mm: [f64; 3], pas_iso: f64, boite: [usize; 3]) -> Array3<f32> {
+    let d: [usize; 3] = u.dim().into();
+    let m: [usize; 3] = std::array::from_fn(|a| ((d[a] as f64 * pas_mm[a] / pas_iso).round() as usize).max(1));
+    let mut k = u.clone();
+    for axe in 0..3 {
+        tf_axe(&mut k, axe, false, true);
+    }
+    // espace k centré : l'indice n/2 est la fréquence nulle ; on garde le centre commun aux deux tailles
+    let mut kh = Array3::from_elem((m[0], m[1], m[2]), Complex64::new(0.0, 0.0));
+    let commun: [usize; 3] = std::array::from_fn(|a| d[a].min(m[a]));
+    let (src, dst): ([usize; 3], [usize; 3]) = (
+        std::array::from_fn(|a| d[a] / 2 - commun[a] / 2),
+        std::array::from_fn(|a| m[a] / 2 - commun[a] / 2),
+    );
+    kh.slice_mut(ndarray::s![
+        dst[0]..dst[0] + commun[0],
+        dst[1]..dst[1] + commun[1],
+        dst[2]..dst[2] + commun[2]
+    ])
+    .assign(&k.slice(ndarray::s![
+        src[0]..src[0] + commun[0],
+        src[1]..src[1] + commun[1],
+        src[2]..src[2] + commun[2]
+    ]));
+    for axe in 0..3 {
+        tf_axe(&mut kh, axe, true, true);
+    }
+    let echelle = 1.0 / m.iter().product::<usize>() as f64;
+    let image = kh.mapv(|z| (z.norm() * echelle) as f32);
+    let mut out = Array3::<f32>::zeros((boite[0], boite[1], boite[2]));
+    let commun: [usize; 3] = std::array::from_fn(|a| m[a].min(boite[a]));
+    let (src, dst): ([usize; 3], [usize; 3]) = (
+        std::array::from_fn(|a| m[a] / 2 - commun[a] / 2),
+        std::array::from_fn(|a| boite[a] / 2 - commun[a] / 2),
+    );
+    out.slice_mut(ndarray::s![
+        dst[0]..dst[0] + commun[0],
+        dst[1]..dst[1] + commun[1],
+        dst[2]..dst[2] + commun[2]
+    ])
+    .assign(&image.slice(ndarray::s![
+        src[0]..src[0] + commun[0],
+        src[1]..src[1] + commun[1],
+        src[2]..src[2] + commun[2]
+    ]));
+    out
+}
+
+/// Boîtes isotropes communes de [`iso2mm_champs`] pour des plans `(nom, matrice, pas mm)` : le long de chaque axe de la
+/// machine, le plus grand champ de vue des plans au pas `pas` (mm) ; rendues par plan, dans l'ordre de
+/// ses axes natifs. Avec des champs de vue égaux, (n, n, n) pour chacun.
+pub fn boites_iso(plans: &[(&str, [usize; 3], [f64; 3])], pas: f64) -> Vec<[usize; 3]> {
+    let mut par_axe = std::collections::HashMap::new();
+    for (nom, d, p) in plans {
+        let axes = crate::sr::axes_du_plan(nom).expect("plan connu");
+        for a in 0..3 {
+            let n = (d[a] as f64 * p[a] / pas).round() as usize;
+            let e = par_axe.entry(axes[a]).or_insert(0usize);
+            *e = (*e).max(n);
+        }
+    }
+    plans
+        .iter()
+        .map(|(nom, _, _)| {
+            let axes = crate::sr::axes_du_plan(nom).expect("plan connu");
+            std::array::from_fn(|a| par_axe[&axes[a]])
+        })
+        .collect()
 }
 
 /// Flou gaussien (`utils_cpr.gaussian_blur_3d`) d'écart-type `sigma` voxels sur les trois axes, en `f64` : noyau
@@ -224,12 +305,12 @@ impl Volume {
 
 /// Lecture sur l'hôte dans le type du tenseur, convertie en `f64` sur l'hôte (la conversion en `f64` sur le dispositif
 /// est lente sur Metal).
-fn vecteur(t: Tensor<1>) -> Vec<f64> {
+pub(crate) fn vecteur(t: Tensor<1>) -> Vec<f64> {
     t.into_data().iter::<f64>().collect()
 }
 
 /// Sommes de plusieurs tenseurs, lues en une fois.
-fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
+pub(crate) fn sommes(t: Vec<Tensor<1>>) -> Vec<f64> {
     let f64_possible = t.first().is_some_and(|x| somme_f64_possible(&x.device()));
     vecteur(Tensor::cat(
         t.into_iter()
@@ -359,7 +440,12 @@ impl Grille {
 /// Positions (indices de `dims_in`) des points de la grille de référence dans le volume natif : x_natif = M⁻¹ (x_ref − t),
 /// indice x_natif / pas + n/2 (`mo_operators._grid` puis `grid_sample` avec `align_corners=True`). Rend aussi
 /// d = x_ref − t, qui sert au gradient par rapport à M⁻¹.
-fn positions(g: &Grille, mi: &[[f64; 3]; 3], t: &[f64], dims_in: [usize; 3]) -> ([Tensor<1>; 3], [Tensor<1>; 3]) {
+pub(crate) fn positions(
+    g: &Grille,
+    mi: &[[f64; 3]; 3],
+    t: &[f64],
+    dims_in: [usize; 3],
+) -> ([Tensor<1>; 3], [Tensor<1>; 3]) {
     let d: [Tensor<1>; 3] = std::array::from_fn(|k| g.colonnes[k].clone().sub_scalar(t[k] as f32));
     let p = std::array::from_fn(|j| {
         let x = d[0].clone() * (mi[j][0] / PAS) as f32
@@ -412,7 +498,7 @@ pub fn ncc(a: &Tensor<1>, b: &Tensor<1>, masque: &Tensor<1>) -> f64 {
 
 /// Gradient de la perte par rapport à M⁻¹ (3 × 3) et à t, depuis dL/dw aux points de la grille : dL/dx = dL/dw ∂w/∂p / pas,
 /// dL/dM⁻¹ = Σ dL/dx dᵀ, dL/dt = −M⁻ᵀ Σ dL/dx.
-fn gradient_transformation(
+pub(crate) fn gradient_transformation(
     dl_dw: &Tensor<1>,
     dw: &[Tensor<1>; 3],
     d: &[Tensor<1>; 3],
@@ -434,17 +520,17 @@ fn gradient_transformation(
 // ---------------------------------------------------------------------------------------------------------------------
 // Matrices de l'hôte
 
-type M3 = [[f64; 3]; 3];
+pub(crate) type M3 = [[f64; 3]; 3];
 
-fn mul(a: &M3, b: &M3) -> M3 {
+pub(crate) fn mul(a: &M3, b: &M3) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
-fn transposee(a: &M3) -> M3 {
+pub(crate) fn transposee(a: &M3) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
 }
 
-fn produit_scalaire(a: &M3, b: &M3) -> f64 {
+pub(crate) fn produit_scalaire(a: &M3, b: &M3) -> f64 {
     (0..3)
         .flat_map(|i| (0..3).map(move |j| (i, j)))
         .map(|(i, j)| a[i][j] * b[i][j])
@@ -497,14 +583,14 @@ fn inverse(p: &M3, angles: &[f64], log_k: f64) -> (M3, [M3; 3], M3) {
 
 /// Adam de `torch.optim.Adam` (β = (0,9 ; 0,999), ε = 1e-8) sur un vecteur de l'hôte, en `f64`.
 #[derive(Clone, Debug)]
-struct AdamHote {
+pub(crate) struct AdamHote {
     m: Vec<f64>,
     v: Vec<f64>,
     pas: i32,
 }
 
 impl AdamHote {
-    fn nouveau(n: usize) -> Self {
+    pub(crate) fn nouveau(n: usize) -> Self {
         Self {
             m: vec![0.0; n],
             v: vec![0.0; n],
@@ -512,7 +598,7 @@ impl AdamHote {
         }
     }
 
-    fn pas(&mut self, x: &mut [f64], g: &[f64], lr: f64) {
+    pub(crate) fn pas(&mut self, x: &mut [f64], g: &[f64], lr: f64) {
         self.pas += 1;
         let bc1 = 1.0 - 0.9f64.powi(self.pas);
         let bc2 = 1.0 - 0.999f64.powi(self.pas);
@@ -568,7 +654,7 @@ pub struct Rigide {
     pub ncc_retournements: f64,
 }
 
-fn masque_seuil(v: &Array3<f32>, device: &Device) -> Tensor<1> {
+pub(crate) fn masque_seuil(v: &Array3<f32>, device: &Device) -> Tensor<1> {
     let max = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let m: Vec<f32> = v.iter().map(|&x| if x > 0.1 * max { 1.0 } else { 0.0 }).collect();
     let n = m.len();
@@ -857,8 +943,9 @@ pub struct PlanAttache {
     pub y: [Complexe<3>; 2],
     pub m0: M3,
     pub t0: [f64; 3],
-    /// (axe natif, n_ext) si le plan est replié (grille native étendue le long de cet axe).
-    pub repli: Option<(usize, usize)>,
+    /// (axe natif, n_ext) de chaque axe replié du plan (grille native étendue le long de ces axes,
+    /// [`crate::sr::replis_du_plan`]) ; vide : aucun.
+    pub replis: Vec<(usize, usize)>,
     /// K_p = F W² Fᴴ (G6.4) ; absent : attache non pondérée (G6.3).
     pub ponderation: Option<PonderationK>,
     /// ‖bruit‖² de normalisation de l'attache.
@@ -953,11 +1040,8 @@ struct GrilleNative {
 }
 
 impl GrilleNative {
-    fn nouvelle(dims_fov: [usize; 3], repli: Option<(usize, usize)>, tranche: usize, device: &Device) -> Self {
-        let mut dims = dims_fov;
-        if let Some((axe, n_ext)) = repli {
-            dims[axe] = n_ext;
-        }
+    fn nouvelle(dims_fov: [usize; 3], replis: &[(usize, usize)], tranche: usize, device: &Device) -> Self {
+        let dims = dims_etendues(dims_fov, replis);
         let mut tranches = Vec::new();
         let mut i0 = 0;
         while i0 < dims[0] {
@@ -976,19 +1060,8 @@ impl GrilleNative {
             tranches.push(c.map(|v| Tensor::from_data(TensorData::new(v, [m]), (device, DType::F32))));
             i0 = fin;
         }
-        let repli = repli.map(|(axe, n_ext)| {
-            let n = dims_fov[axe] as i64;
-            let pas = [dims_fov[1] * dims_fov[2], dims_fov[2], 1].map(|v| v as i64);
-            let mut r = Vec::with_capacity(dims.iter().product());
-            for i0 in 0..dims[0] {
-                for i1 in 0..dims[1] {
-                    for i2 in 0..dims[2] {
-                        let mut i = [i0, i1, i2].map(|v| v as i64);
-                        i[axe] = (i[axe] - (n_ext / 2) as i64 + n / 2).rem_euclid(n);
-                        r.push(i[0] * pas[0] + i[1] * pas[1] + i[2]);
-                    }
-                }
-            }
+        let repli = (!replis.is_empty()).then(|| {
+            let r = indices_replies(dims_fov, replis);
             let l = r.len();
             Tensor::from_data(TensorData::new(r, [l]), device)
         });
@@ -1178,7 +1251,7 @@ pub fn perte_gradient_sur_attache(
     beta: f64,
     tranche: usize,
 ) -> (f64, Vec<f64>) {
-    let grille = GrilleNative::nouvelle(plan.op.dims_hr(), plan.repli, tranche, &u.valeurs.device());
+    let grille = GrilleNative::nouvelle(plan.op.dims_hr(), &plan.replis, tranche, &u.valeurs.device());
     let x = Corrections {
         rotation: rotation_rad.to_vec(),
         translation: translation_mm.to_vec(),
@@ -1196,7 +1269,7 @@ pub fn perte_gradient_sur_attache(
 /// `mo_register_warp.refine_plane` avec `reglages.deformation`), `u` : référence étendue (pas 1 mm).
 pub fn recaler_sur_attache(u: &Volume, plan: &PlanAttache, reglages: &ReglagesAttache) -> Attache {
     let device = u.valeurs.device();
-    let grille = GrilleNative::nouvelle(plan.op.dims_hr(), plan.repli, reglages.tranche, &device);
+    let grille = GrilleNative::nouvelle(plan.op.dims_hr(), &plan.replis, reglages.tranche, &device);
     let n_c = if reglages.deformation {
         exposants_deformation().len()
     } else {
@@ -1296,11 +1369,11 @@ fn plans_attache(
     let mut pb = assembler(plans, reglages, device)?;
     let z = u.valeurs.clone().reshape(u.dims);
     mettre_a_jour_sensibilites(&mut pb.plans, &z, reglages.hqs.lissage_phase_mm, reglages.hqs.gain);
-    let n_fov = pb.plans[0].op.dims_hr()[AXE_X_REF];
     let mut out = Vec::new();
     for (nom, p) in pb.noms.iter().zip(pb.plans) {
         let e = plans.iter().find(|q| &q.nom == nom).expect("plan assemblé");
         let bruit = ModeleBruit::depuis_entrees(&e.entrees).map_err(|m| ErreurSr(format!("plan {nom} : {m}")))?;
+        let replis = replis_du_plan(nom, p.op.dims_hr(), p.r.dims_ref());
         out.push((
             nom.clone(),
             PlanAttache {
@@ -1308,9 +1381,7 @@ fn plans_attache(
                 y: p.y,
                 m0: e.recalage.m,
                 t0: e.recalage.t,
-                repli: axe_repli(nom)
-                    .filter(|_| reglages.extension > n_fov)
-                    .map(|a| (a, reglages.extension)),
+                replis,
                 ponderation: p.k,
                 n2: bruit.norme2_attendue(),
             },
@@ -1334,7 +1405,18 @@ pub fn recaler<J: FnMut(String)>(
         .iter()
         .position(|p| p.nom == "yz")
         .ok_or_else(|| ErreurSr("le plan yz (référence) manque".into()))?;
-    let iso: Vec<(String, Array3<f32>)> = plans.iter().map(|p| (p.nom.clone(), iso2mm(&p.u))).collect();
+    // grilles isotropes : la même boîte pour tous (champs de vue par plan) ; à champs égaux, iso2mm
+    let formes: Vec<(&str, [usize; 3], [f64; 3])> = plans
+        .iter()
+        .map(|p| (p.nom.as_str(), p.u.dim().into(), p.entrees.espacement_mm))
+        .collect();
+    let pas_iso = PAS;
+    let boites = boites_iso(&formes, pas_iso);
+    let iso: Vec<(String, Array3<f32>)> = plans
+        .iter()
+        .zip(&boites)
+        .map(|(p, &b)| (p.nom.clone(), iso2mm_champs(&p.u, p.entrees.espacement_mm, pas_iso, b)))
+        .collect();
     // G6.1
     let mut departs = Vec::new();
     for (i, p) in plans.iter().enumerate() {
