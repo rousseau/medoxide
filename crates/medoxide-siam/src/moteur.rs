@@ -110,6 +110,8 @@ pub struct Options {
     pub zoom: f64,
     /// Écrit aussi les probabilités par classe.
     pub probabilites: bool,
+    /// Ne garde du cerveau que sa plus grande composante connexe (étiquettes et masque ; les probabilités ne changent pas).
+    pub composante_seule: bool,
     /// Machine demandée.
     pub appareil: Appareil,
 }
@@ -122,6 +124,7 @@ impl Default for Options {
             reseaux: 0,
             zoom: 0.0,
             probabilites: false,
+            composante_seule: false,
             appareil: Appareil::Auto,
         }
     }
@@ -338,7 +341,7 @@ impl Moteur {
         for (i, t) in taches.iter().enumerate() {
             let resultat = sortie_du_cas(&sorties, "siamV04", i)
                 .ok_or_else(|| SiamError::Execution(format!("SIAM n'a rien écrit pour {}", t.image.display())))?;
-            convertir(&resultat, t)?;
+            convertir(&resultat, t, options.composante_seule)?;
             if options.probabilites {
                 let p = sortie_du_cas(&sorties, "proba_", i).ok_or_else(|| {
                     SiamError::Execution(format!("SIAM n'a pas écrit les probabilités de {}", t.image.display()))
@@ -397,6 +400,7 @@ impl Moteur {
                 }),
             ),
             ("Zoom", Json::Nombre(options.zoom)),
+            ("LargestComponent", Json::Bool(options.composante_seule)),
             ("Device", Json::texte(&self.appareil)),
             ("ImagesInRun", Json::Entier(images as i64)),
             ("RunSeconds", Json::Nombre(duree.round())),
@@ -588,6 +592,7 @@ mod tests {
             reseaux: 1,
             zoom: -1.0,
             probabilites: true,
+            composante_seule: false,
             appareil: Appareil::Cpu,
         };
         assert_eq!(
@@ -666,6 +671,38 @@ mod tests {
         }
         // 7 fichiers par image, et plus de dossier de travail
         assert_eq!(std::fs::read_dir(d.0.join("o")).unwrap().count(), 14);
+    }
+
+    /// Plus grande composante : l'îlot de cerveau passe au fond dans les étiquettes et le masque, le crâne isolé reste ; sans
+    /// l'option, rien n'est retiré.
+    #[test]
+    fn the_largest_component_removes_isolated_brain_only() {
+        let d = dossier("composante");
+        let entree = d.0.join("image.nii.gz");
+        // dans l'ordre d'écriture (6 × 5 × 4) : une plaque de substance blanche, un voxel isolé de substance grise, un de crâne
+        let valeur = |i: usize| match i {
+            0..20 => 4.0,
+            60 => 1.0,
+            119 => 7.0,
+            _ => 0.0,
+        };
+        image(&entree, valeur);
+        let essai = |composante_seule: bool| {
+            let t = Tache {
+                image: entree.clone(),
+                fichiers: Fichiers::libres(&d.0.join("seg.nii.gz"), Some(&d.0.join("masque.nii.gz"))),
+            };
+            let options = Options {
+                composante_seule,
+                ..Options::default()
+            };
+            factice(&d.0).segmenter(std::slice::from_ref(&t), &options).unwrap();
+            let compte = |p: &Path, x: f32| read_volume(p).unwrap().iter().filter(|&&v| v == x).count();
+            let (e, m) = (&t.fichiers.etiquettes, t.fichiers.masque.as_ref().unwrap());
+            [compte(e, 4.0), compte(e, 1.0), compte(e, 7.0), compte(m, 1.0)]
+        };
+        assert_eq!(essai(false), [20, 1, 1, 21]);
+        assert_eq!(essai(true), [20, 0, 1, 20]);
     }
 
     /// Une étiquette hors table, un cerveau vide, un échec de SIAM, une image 4D : une erreur, aucun résultat, et le dossier de

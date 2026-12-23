@@ -9,6 +9,7 @@
 use crate::etiquettes::{dseg_tsv, est_du_cerveau, ETIQUETTES};
 use crate::{erreur_fichier, SiamError};
 use medoxide_core::bids::{self, dossier_derive, entites_de_pile, nom_de_pile, piles_bids};
+use medoxide_core::masque::plus_grande_composante;
 use medoxide_core::{affine_nifti, contrat, read_volume, volume_info, CoreError};
 use ndarray::Array3;
 use std::path::{Path, PathBuf};
@@ -112,10 +113,13 @@ fn ecrire(chemin: &Path, volume: &Array3<u8>, reference: &Path) -> Result<(), Si
 /// Convertit les étiquettes de SIAM (`resultat`) vers le contrat : vérifie qu'elles sont sur la grille de l'image et dans la
 /// table, puis écrit les étiquettes, leur table et le masque du cerveau.
 ///
+/// Avec `composante_seule`, les voxels de tissu cérébral hors de la plus grande composante connexe du masque (voisinage de 26
+/// voxels) passent au fond, dans les étiquettes comme dans le masque ; les autres étiquettes ne changent pas.
+///
 /// # Erreurs
 /// [`SiamError::Resultat`] si la grille diffère de celle de l'image, si une valeur n'est pas une étiquette connue, ou si aucun
 /// voxel n'est du cerveau ; [`SiamError::Core`] ou [`SiamError::Bids`] pour une lecture ou une écriture.
-pub(crate) fn convertir(resultat: &Path, tache: &Tache) -> Result<(), SiamError> {
+pub(crate) fn convertir(resultat: &Path, tache: &Tache, composante_seule: bool) -> Result<(), SiamError> {
     let refus = |message: String| SiamError::Resultat {
         chemin: tache.image.clone(),
         message,
@@ -142,7 +146,15 @@ pub(crate) fn convertir(resultat: &Path, tache: &Tache) -> Result<(), SiamError>
     {
         return Err(refus(format!("étiquette inconnue : {v}")));
     }
-    let etiquettes = lu.mapv(|v| v as u8);
+    let mut etiquettes = lu.mapv(|v| v as u8);
+    if composante_seule {
+        let garde = plus_grande_composante(&etiquettes.mapv(est_du_cerveau));
+        etiquettes.zip_mut_with(&garde, |e, &g| {
+            if est_du_cerveau(*e) && !g {
+                *e = 0;
+            }
+        });
+    }
     let masque = etiquettes.mapv(|v| u8::from(est_du_cerveau(v)));
     if masque.iter().all(|&v| v == 0) {
         return Err(refus("aucun voxel du cerveau".to_string()));

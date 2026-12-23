@@ -629,6 +629,10 @@ enum Command {
         /// Écrit aussi les probabilités de chaque tissu (`_probseg.nii.gz`, NIfTI vectoriel à 5 axes, plusieurs centaines de Mo)
         #[arg(long)]
         save_proba: bool,
+        /// Ne garde du cerveau que sa plus grande composante connexe, dans les étiquettes et le masque : utile quand du bruit de
+        /// fond est pris pour du cerveau (ultra-bas champ)
+        #[arg(long)]
+        largest_component: bool,
         /// Machine de calcul
         #[arg(long, value_enum, default_value_t = SiamDeviceArg::Auto)]
         device: SiamDeviceArg,
@@ -1181,6 +1185,7 @@ fn main() -> ExitCode {
             folds,
             zoom,
             save_proba,
+            largest_component,
             device,
         } => {
             use medoxide_siam::sortie::{taches_bids, Fichiers, Tache};
@@ -1190,6 +1195,7 @@ fn main() -> ExitCode {
                 reseaux: usize::from(folds),
                 zoom,
                 probabilites: save_proba,
+                composante_seule: largest_component,
                 appareil: device.into(),
             };
             let resultat = match (bids, input, output) {
@@ -1948,7 +1954,15 @@ mod tests {
         assert!(avec(&libre, &[]) && avec(&bids, &[]));
         assert!(avec(
             &libre,
-            &["--brain-mask", "m", "--lowres", "--regions", "all", "--save-proba"]
+            &[
+                "--brain-mask",
+                "m",
+                "--lowres",
+                "--regions",
+                "all",
+                "--save-proba",
+                "--largest-component"
+            ]
         ));
         assert!(avec(
             &bids,

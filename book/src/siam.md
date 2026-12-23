@@ -31,6 +31,7 @@ Le code de SIAM est sous licence Apache 2.0. Ses poids n'ont pas de licence déc
 | `--regions` | Régions en plus des tissus, un modèle par région : `none` (défaut), `all`, ou une liste séparée par des virgules parmi `CSF`, `GM_AssN`, `GM_allen`, `WM`, `Cereb`, `deep_nuclei`, `Thal`, `Head`, `Skull`, `Lesion`. |
 | `--zoom` | Facteur appliqué à la taille des voxels déclarée au réseau : une tête de nouveau-né, plus petite que celles de l'entraînement, paraît plus grande avec 1,4. 0 (défaut) : aucun ; −1 : ramène les voxels à la résolution du modèle. |
 | `--save-proba` | Écrit aussi les probabilités (fond et huit tissus), telles que SIAM les écrit : NIfTI vectoriel à 5 axes, le 4ᵉ de taille 1 (360 Mo pour une image de 290 × 290 × 203). |
+| `--largest-component` | Ne garde du cerveau que sa plus grande composante connexe, dans les étiquettes et le masque (pas dans les probabilités). Utile à ultra-bas champ, où SIAM prend parfois du bruit de fond pour du cerveau. Désactivé par défaut. |
 | `--device` | `auto` (défaut) : `cuda` si un GPU NVIDIA a 12 Go libres, sinon `mps` (GPU Apple), sinon `cpu`. |
 
 La résolution des sorties est toujours celle de l'image d'entrée.
