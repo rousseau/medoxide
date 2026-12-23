@@ -1798,3 +1798,21 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 - **Pourquoi.** Pas de division par |r| ni d'`atan2` : la valeur est exacte à l'origine et lisse partout, ce qu'une
   formule en angles n'offre pas (θ indéfini en r = 0). Le résultat rejoint scipy à 7e-16.
 - **Où.** `crates/medoxide-ulf/src/gnl.rs`, test `tests/gnl.rs`.
+
+## 2026-12-22 — Piloter un programme externe : `Command`, `Drop`, verrou de fichier
+
+- **`std::process::Command`.** `medx siam` lance Python au lieu de porter le réseau en Burn. Un `Command` est un
+  constructeur : arguments, variables d'environnement (`env`, `env_remove`), dossier de travail, puis `status()` (attend
+  la fin, rend le code de sortie) ou `output()` (capture aussi la sortie). Chaque argument est passé tel quel, sans shell :
+  un chemin avec des espaces ou des `;` ne pose pas de problème. `stdout(std::io::stderr())` envoie les messages du
+  programme sur notre sortie d'erreur ; la sortie standard de `medx` reste lisible par un autre outil.
+- **`Drop` pour nettoyer.** `DossierTemporaire(PathBuf)` supprime son dossier dans `drop`, appelé quand la valeur sort de
+  portée, y compris quand `?` quitte la fonction sur une erreur. C'est l'équivalent d'un `with` de Python, sans bloc.
+- **`File::lock`.** Verrou du système sur un fichier : un second `medx siam` lancé pendant l'installation attend, puis
+  relit la marque d'installation. Le verrou tombe quand le `File` est détruit, même si le programme est tué.
+- **Figer les versions d'un environnement Python.** Fixer le commit de SIAM ne suffit pas : ses dépendances sont libres. Une
+  installation du 22 décembre 2026 a pris PyTorch 2.16, sorti cinq jours plus tôt, qui a retiré `torch.jit.script` ; `timm`,
+  dont nnU-Net impose une ancienne version, ne s'importait plus. `contraintes.txt` joue le rôle de `Cargo.lock`.
+- **Tester sans le programme.** `tests/faux_python.sh` tient lieu de Python : les tests vérifient les arguments, les
+  fichiers écrits et les erreurs, sans réseau ni GPU.
+- **Où.** `crates/medoxide-siam/src/moteur.rs`.

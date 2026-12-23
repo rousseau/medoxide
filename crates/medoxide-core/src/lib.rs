@@ -11,6 +11,7 @@ pub mod cache;
 pub mod contrat;
 pub mod json;
 pub mod machine;
+pub mod masque;
 pub mod sorties;
 
 use std::path::Path;

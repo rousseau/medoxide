@@ -12,6 +12,7 @@ clap = { workspace = true }
 medoxide-bounti = { path = "../medoxide-bounti" }
 medoxide-core = { path = "../medoxide-core" }
 medoxide-fetalbet = { path = "../medoxide-fetalbet" }
+medoxide-siam = { path = "../medoxide-siam" }
 medoxide-svr = { path = "../medoxide-svr" }
 # IRM ultra-bas champ (`medx ulf`) ; apporte HDF5 compilé en statique (cmake requis) : feature `ulf`.
 medoxide-ulf = { path = "../medoxide-ulf", optional = true }

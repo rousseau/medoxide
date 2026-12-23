@@ -12,6 +12,8 @@ pub const PIPELINE_FETALBET: &str = "medx-fetalbet";
 pub const PIPELINE_SVR: &str = "medx-svr";
 /// Dossier de dérivées de `medx bounti` (segmentation en tissus).
 pub const PIPELINE_BOUNTI: &str = "medx-bounti";
+/// Dossier de dérivées de `medx siam` (huit tissus de la tête et masque du cerveau).
+pub const PIPELINE_SIAM: &str = "medx-siam";
 
 /// Version de BIDS déclarée dans `dataset_description.json`.
 const VERSION_BIDS: &str = "1.9.0";

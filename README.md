@@ -8,6 +8,7 @@ Chaque méthode est un module, exposé comme une sous-commande de `medx`.
 | `medx fetalbet` | Masque cérébral en IRM fœtale (portage de [Fetal-BET](https://github.com/IntelligentImaging/fetal-brain-extraction)) |
 | `medx bounti` | Segmentation du cerveau fœtal en 19 tissus à partir d'une reconstruction 3D T2 (portage de [BOUNTI](https://github.com/SVRTK/auto-proc-svrtk), sans Docker ; poids convertis sur [Hugging Face](https://huggingface.co/rousseau/medoxide-bounti), licence GPL v3 : voir ci-dessous) |
 | `medx multibounti` | **Expérimental** : segmentation du cerveau fœtal en 43 étiquettes (portage de Multi-BOUNTI, voxels de 0,5 mm). Chaîne identique à l'officielle quand le recalage est celui de MIRTK ; avec le recalage propre à medoxide, la sortie diffère de celle de l'outil officiel (Dice moyen 0,72 sur un volume, comme deux passages de MIRTK entre eux : voir `docs/MULTIBOUNTI.md`). Poids convertis sur [Hugging Face](https://huggingface.co/rousseau/medoxide-multibounti) (GPL v3), téléchargés au premier usage (hors ligne : `--weights <dossier>` ou `MEDOXIDE_MULTIBOUNTI_WEIGHTS`) |
+| `medx siam` | Segmentation de la tête en huit tissus et masque du cerveau, tout contraste et tout âge, par [SIAM](https://github.com/romainVala/SIAM) v0.4 : moteur externe facultatif, dans un environnement Python que medx crée au premier usage (voir [la page SIAM](https://rousseau.github.io/medoxide/siam.html)) |
 | `medx svr recon` | Reconstruction coupe-vers-volume : volume 3D à partir de stacks 2D d'IRM fœtale, avec estimation du mouvement de chaque coupe (coupe-coupe ou coupe-volume) ; en développement |
 | `medx svr info` | Géométrie de stacks NIfTI (dimensions, espacement, normale, boîte dans le monde) et, avec des masques cérébraux, regroupement des stacks qui partagent un repère |
 
@@ -85,6 +86,7 @@ crates/
   medoxide-core/       briques communes (lecture de volumes NIfTI, chemins BIDS, lecture des tableaux de sortie), sans dépendance vers un module
   medoxide-fetalbet/   bibliothèque : portage de Fetal-BET
   medoxide-bounti/     bibliothèque : portage de BOUNTI (segmentation en 19 tissus)
+  medoxide-siam/       bibliothèque : moteur externe SIAM (Python), installation, lancement, conversion des sorties
   medoxide-svr/        bibliothèque : reconstruction coupe-vers-volume (en développement)
   medx/                binaire CLI : une sous-commande par module
 book/                  documentation (mdBook)
@@ -141,3 +143,9 @@ auteurs. Ils ne sont jamais versionnés dans ce dépôt (licence MIT). Si vous l
 
 Même précision que pour Fetal-BET : outil destiné à la recherche, non à un usage médical ou diagnostique,
 fourni sans garantie.
+
+`medx siam` lance **SIAM** (Valabregue et al.), sans en contenir une ligne : son code (licence Apache 2.0) est installé
+depuis le dépôt de ses auteurs, et ses poids sont téléchargés depuis leur
+[dépôt Hugging Face](https://huggingface.co/RomainValabregue/siam-model-v04). Ces poids n'ont **pas de licence
+déclarée** : medoxide ne les redistribue pas ; voir avec leurs auteurs pour tout autre usage que la recherche.
+Article à citer : [arXiv 2605.02737](https://arxiv.org/abs/2605.02737).

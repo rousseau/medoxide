@@ -32,6 +32,9 @@ pub const SUFFIXE_BOUNTI_ETIQUETTES: &str = "_desc-bounti_dseg.nii.gz";
 pub const SUFFIXE_BOUNTI_TABLE: &str = "_desc-bounti_dseg.tsv";
 /// Suffixe du masque du cerveau (`medx bounti`).
 pub const SUFFIXE_BOUNTI_MASQUE: &str = "_desc-bounti_mask.nii.gz";
+/// Début des suffixes de `medx siam` : suivi de `_dseg.nii.gz`, ou d'un nom de région puis `_dseg.nii.gz`. La commande n'est
+/// pas dans [`COMMANDES`] : elle n'est pas encore décrite à guioxide.
+pub const SUFFIXE_SIAM: &str = "_desc-siam";
 
 /// Volumes de `medx ulf` : (α, nom), u + α (z − u) à 1 mm.
 pub const ULF_VOLUMES: [(f64, &str); 2] = [(1.0, "sr_a1.nii.gz"), (0.5, "sr_a0.5.nii.gz")];
