@@ -11,6 +11,7 @@ use medoxide_core::contrat;
 use medoxide_core::json::Json;
 
 use crate::pipeline::{Motion, ReconstructionConfig, ReconstructionOutput};
+use crate::recon::Convergence;
 use crate::{Stack, SvrError};
 
 /// Chemins des fichiers à écrire.
@@ -200,7 +201,12 @@ fn convention_du_mouvement() -> Json {
 }
 
 /// Contenu du fichier voisin du volume : résolution, mode de mouvement, réglages, piles utilisées (noms sans extension) et ligne de commande.
-fn description_du_volume(stacks: &[Stack], config: &ReconstructionConfig, generateur: &Generateur) -> Json {
+fn description_du_volume(
+    stacks: &[Stack],
+    config: &ReconstructionConfig,
+    convergence: &Convergence,
+    generateur: &Generateur,
+) -> Json {
     let mut champs = vec![
         (
             "Description",
@@ -218,6 +224,14 @@ fn description_du_volume(stacks: &[Stack], config: &ReconstructionConfig, genera
             ),
         ),
         ("Settings", reglages(config)),
+        (
+            "Solver",
+            Json::objet([
+                ("Iterations", Json::Entier(convergence.iterations as i64)),
+                ("RelativeResidual", Json::Nombre(convergence.relative_residual)),
+                ("Converged", Json::Bool(convergence.converged)),
+            ]),
+        ),
         ("MotionConvention", convention_du_mouvement()),
     ];
     if let Some(ligne) = &generateur.ligne_de_commande {
@@ -243,7 +257,7 @@ pub fn ecrire(
     sortie.write_quality(stacks, &fichiers.qualite)?;
     bids::ecrire_texte(
         &fichiers.description,
-        &description_du_volume(stacks, config, generateur).en_texte(),
+        &description_du_volume(stacks, config, &sortie.convergence, generateur).en_texte(),
     )?;
     bids::ecrire_description_derivee(&fichiers.derive, bids::PIPELINE_SVR, generateur)?;
     Ok(())

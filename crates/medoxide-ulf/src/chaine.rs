@@ -155,12 +155,24 @@ fn recopier(source: &Path, cible: &Path) -> Result<(), ErreurSr> {
 }
 
 /// Plans traités : ceux du recalage repris, sinon tous ceux du dossier, dans l'ordre de [`PLANS`].
+///
+/// # Erreurs
+/// Recalage illisible, ou dont un plan manque dans le dossier (`paires`).
 fn noms_des_plans(
     options: &OptionsChaine,
     paires: &BTreeMap<String, (PathBuf, PathBuf)>,
 ) -> Result<Vec<String>, ErreurSr> {
     match &options.recalage {
-        Some(r) => Ok(lire_recalage(r)?.into_keys().collect()),
+        Some(r) => {
+            let noms: Vec<String> = lire_recalage(r)?.into_keys().collect();
+            match noms.iter().find(|n| !paires.contains_key(*n)) {
+                Some(absent) => Err(ErreurSr(format!(
+                    "{} : le plan {absent} n'a pas d'acquisitions dans le dossier d'entrée",
+                    r.display()
+                ))),
+                None => Ok(noms),
+            }
+        }
         None => Ok(PLANS
             .iter()
             .filter(|p| paires.contains_key(**p))

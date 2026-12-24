@@ -7,7 +7,7 @@ edition.workspace = true
 medoxide-core = { path = "../medoxide-core" }
 nifti = { workspace = true }
 ndarray = { workspace = true }
-burn = { workspace = true }
+burn = { workspace = true, features = ["flex"] }
 burn-store = { workspace = true }
 
 [features]

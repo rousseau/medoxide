@@ -24,3 +24,7 @@ default = ["ulf"]
 ulf = ["dep:medoxide-ulf"]
 # GPU NVIDIA par CUDA pour les réseaux et le recalage : `cargo build --release --features cuda` (Linux avec CUDA Toolkit).
 cuda = ["medoxide-bounti/cuda", "medoxide-fetalbet/cuda", "medoxide-svr/cuda", "medoxide-ulf?/cuda"]
+
+[dev-dependencies]
+ndarray = { workspace = true }
+nifti = { workspace = true }

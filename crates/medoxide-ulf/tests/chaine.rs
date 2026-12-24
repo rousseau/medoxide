@@ -297,6 +297,35 @@ fn un_dossier_sans_acquisitions_est_refuse() {
     std::fs::remove_dir_all(&dossier).unwrap();
 }
 
+/// Un recalage repris dont un plan n'a pas d'acquisitions dans le dossier : erreur qui nomme le plan, avant l'étape 1 (sans
+/// contrôle, l'étape 1 paniquait).
+#[test]
+fn un_recalage_dont_un_plan_manque_dans_le_dossier_est_refuse() {
+    let dossier = std::env::temp_dir().join(format!("medoxide-ulf-chaine-plan-{}", std::process::id()));
+    let ismrmrd = dossier.join("ismrmrd");
+    std::fs::create_dir_all(&ismrmrd).unwrap();
+    let recalage = dossier.join("recalage.h5");
+    ecrire_recalage(&recalage, &recalages()).unwrap();
+    let r = executer(
+        &ismrmrd,
+        &dossier.join("sortie"),
+        &OptionsChaine {
+            recalage: Some(recalage),
+            ..OptionsChaine::default()
+        },
+        None,
+        &Device::flex(),
+        &Lancement::default(),
+        |_| {},
+    );
+    let message = r.err().expect("refus attendu").to_string();
+    assert!(
+        message.contains("le plan") && message.contains("recalage.h5"),
+        "{message}"
+    );
+    std::fs::remove_dir_all(&dossier).unwrap();
+}
+
 /// Avec la GNL appliquée au volume super-résolu (G1 de `main`, `ulf_sr --gnl`) : les volumes corrigés sont écrits, la
 /// table et la provenance portent l'empreinte du modèle (pas ses coefficients).
 #[test]

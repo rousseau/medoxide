@@ -735,6 +735,10 @@ enum Command {
         /// Face au premier lancement
         #[arg(long, env = "MEDOXIDE_MODEL")]
         model: Option<PathBuf>,
+        /// Par défaut, la machine la plus rapide disponible : CUDA si medx est compilé avec et qu'un GPU NVIDIA est là, sinon
+        /// le GPU sous macOS (Metal), sinon le CPU
+        #[arg(long, value_enum)]
+        device: Option<DeviceArg>,
     },
     /// Super-résolution IRM ultra-bas champ (48 mT) depuis les acquisitions ISMRMRD d'un sujet : étape 1 (B0 et image) de
     /// chaque plan, recalage des plans, super-résolution à 1 mm (docs/ULF.md)
@@ -873,6 +877,45 @@ enum DestinationSvr {
     Bids(medoxide_svr::sortie::Fichiers),
 }
 
+impl DestinationSvr {
+    /// Refuse, avant tout calcul, ce qui ferait échouer l'écriture : un dossier de sortie absent (en BIDS il est créé), ou deux
+    /// stacks de même nom quand des tableaux par stack sont écrits.
+    fn verifier(&self, stacks: &[medoxide_svr::Stack]) -> Result<(), medoxide_svr::SvrError> {
+        let avec_tableaux = match self {
+            DestinationSvr::Libre { volume, poses, qualite } => {
+                for chemin in [Some(volume), poses.as_ref(), qualite.as_ref()].into_iter().flatten() {
+                    let dossier = chemin.parent().filter(|d| !d.as_os_str().is_empty());
+                    if dossier.is_some_and(|d| !d.is_dir()) {
+                        return Err(medoxide_svr::SvrError::Write {
+                            path: chemin.clone(),
+                            message: "dossier de sortie introuvable".to_string(),
+                        });
+                    }
+                }
+                poses.is_some() || qualite.is_some()
+            }
+            DestinationSvr::Bids(fichiers) => {
+                medoxide_core::bids::creer_dossier_parent(&fichiers.volume)?;
+                true
+            }
+        };
+        if avec_tableaux {
+            medoxide_svr::pipeline::stack_names(stacks)?;
+        }
+        Ok(())
+    }
+}
+
+/// Avertit si le volume n'est pas résolu à la tolérance demandée.
+fn avertir_si_non_converge(c: &medoxide_svr::recon::Convergence) {
+    if !c.converged {
+        eprintln!(
+            "attention : le gradient conjugué s'est arrêté à la limite de {} itérations sans atteindre la tolérance (résidu relatif {:.1e})",
+            c.iterations, c.relative_residual
+        );
+    }
+}
+
 /// Reconstruit un volume depuis des stacks : lit les stacks et leurs masques, estime le mouvement, reconstruit, écrit les résultats à `destination`.
 fn svr_recon(
     entrees: &[PathBuf],
@@ -901,6 +944,7 @@ fn svr_recon(
         for (s, m) in stacks.iter_mut().zip(masques) {
             s.set_brain_mask(m)?;
         }
+        destination.verifier(&stacks)?;
         if slice_timing == SliceTimingArg::Auto {
             let mut lus = 0;
             for s in &mut stacks {
@@ -943,6 +987,7 @@ fn svr_recon(
         }
         let sortie_reconstruction =
             medoxide_svr::pipeline::reconstruct(&stacks, config, &medoxide_svr::pipeline::autodiff_device(kind))?;
+        avertir_si_non_converge(&sortie_reconstruction.convergence);
         match destination {
             DestinationSvr::Libre { volume, poses, qualite } => {
                 sortie_reconstruction.write_volume(volume)?;
@@ -1066,6 +1111,7 @@ fn recon_aux_poses_externes(
         g.fixed_view::<3, 1>(0, 3).norm()
     );
     let sortie = medoxide_svr::pipeline::reconstruct_with_external_poses(stacks, &externes, config)?;
+    avertir_si_non_converge(&sortie.convergence);
     sortie.write_volume(volume)?;
     if let Some(p) = poses {
         calees.write_tsv(stacks, p)?;
@@ -1350,6 +1396,13 @@ fn multibounti(
         },
     };
     let poids = poids.as_path();
+    if let Some(dossier) = sortie.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+        eprintln!(
+            "medx multibounti : dossier de sortie introuvable : {}",
+            dossier.display()
+        );
+        return ExitCode::FAILURE;
+    }
     let manquants = segmentation_multi::fichiers_manquants(poids);
     if !manquants.is_empty() {
         eprintln!(
@@ -1383,7 +1436,7 @@ fn multibounti(
     ExitCode::SUCCESS
 }
 
-/// Machine des réseaux (BOUNTI, Multi-BOUNTI) : `--device` vérifié s'il est donné, sinon la plus rapide que la machine offre
+/// Machine des réseaux (Fetal-BET, BOUNTI, Multi-BOUNTI) : `--device` vérifié s'il est donné, sinon la plus rapide que la machine offre
 /// ([`medoxide_bounti::segmentation::Calcul::par_defaut`]).
 fn calcul_des_reseaux(device: Option<DeviceArg>) -> Result<medoxide_bounti::segmentation::Calcul, String> {
     Ok(match device {
@@ -1814,18 +1867,24 @@ fn main() -> ExitCode {
             session,
             output_dir,
             model,
-        } => match (bids, input, output) {
-            (Some(racine), _, _) => fetalbet_bids(
+            device,
+        } => match (calcul_des_reseaux(device), bids, input, output) {
+            (Err(e), ..) => {
+                eprintln!("medx fetalbet : {e}");
+                ExitCode::FAILURE
+            }
+            (Ok(calcul), Some(racine), _, _) => fetalbet_bids(
                 &racine,
                 output_dir.as_deref(),
                 participant.as_deref().unwrap_or_default(),
                 session.as_deref(),
                 model.as_deref(),
+                calcul,
             ),
-            (None, Some(entree), Some(sortie)) => {
+            (Ok(calcul), None, Some(entree), Some(sortie)) => {
                 // `model.as_deref()` donne un `Option<&Path>` sans consommer l'`Option` ;
                 // `None` : `segment` télécharge les poids par défaut au besoin.
-                match medoxide_fetalbet::segment(&entree, &sortie, model.as_deref()) {
+                match medoxide_fetalbet::segment(&entree, &sortie, model.as_deref(), &calcul.appareil()) {
                     Ok(()) => {
                         println!("Masque écrit dans {sortie:?}");
                         ExitCode::SUCCESS
@@ -1852,6 +1911,7 @@ fn fetalbet_bids(
     participant: &str,
     session: Option<&str>,
     modele: Option<&std::path::Path>,
+    calcul: medoxide_bounti::segmentation::Calcul,
 ) -> ExitCode {
     let (pipeline, taches) = match medoxide_fetalbet::taches_bids(racine, sortie, participant, session) {
         Ok(t) => t,
@@ -1860,11 +1920,12 @@ fn fetalbet_bids(
             return ExitCode::FAILURE;
         }
     };
+    let appareil = calcul.appareil();
     for (n, tache) in taches.iter().enumerate() {
         eprintln!("pile {}/{} : {}", n + 1, taches.len(), tache.pile.display());
         let fait = medoxide_core::bids::creer_dossier_parent(&tache.masque)
             .map_err(medoxide_fetalbet::MaskError::from)
-            .and_then(|()| medoxide_fetalbet::segment(&tache.pile, &tache.masque, modele));
+            .and_then(|()| medoxide_fetalbet::segment(&tache.pile, &tache.masque, modele, &appareil));
         if let Err(e) = fait {
             eprintln!("medx fetalbet : {e}");
             return ExitCode::FAILURE;
@@ -1886,7 +1947,51 @@ fn fetalbet_bids(
 mod tests {
     use clap::{CommandFactory, Parser};
 
-    use super::{calcul_des_reseaux, Cli, DeviceArg};
+    use super::{calcul_des_reseaux, Cli, DestinationSvr, DeviceArg};
+
+    /// `medx svr recon` refuse avant le calcul un dossier de sortie absent, et deux stacks de même nom si des tableaux sont demandés.
+    #[test]
+    fn the_svr_destination_is_checked_before_the_computation() {
+        use medoxide_svr::SvrError;
+        let racine = std::env::temp_dir().join(format!("medx-destination-{}", std::process::id()));
+        // même nom de fichier dans deux dossiers
+        let chemins = ["a", "b"].map(|d| racine.join(d).join("pile_T2w.nii.gz"));
+        for c in &chemins {
+            std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+            nifti::writer::WriterOptions::new(c)
+                .write_nifti(&ndarray::Array3::<f32>::ones((4, 4, 3)))
+                .unwrap();
+        }
+        let stacks = medoxide_svr::read_stacks(&chemins).unwrap();
+        let libre = |volume: &str, poses: Option<&str>| DestinationSvr::Libre {
+            volume: racine.join(volume),
+            poses: poses.map(|p| racine.join(p)),
+            qualite: None,
+        };
+        assert!(libre("v.nii.gz", None).verifier(&stacks).is_ok());
+        assert!(matches!(
+            libre("v.nii.gz", Some("poses.tsv")).verifier(&stacks),
+            Err(SvrError::DuplicateStackName(_))
+        ));
+        assert!(libre("v.nii.gz", Some("poses.tsv")).verifier(&stacks[..1]).is_ok());
+        for (volume, poses) in [("absent/v.nii.gz", None), ("v.nii.gz", Some("absent/poses.tsv"))] {
+            assert!(matches!(
+                libre(volume, poses).verifier(&stacks[..1]),
+                Err(SvrError::Write { .. })
+            ));
+        }
+        std::fs::remove_dir_all(&racine).unwrap();
+    }
+
+    /// `medx fetalbet` accepte `--device`, comme les autres réseaux ; sans lui, la machine par défaut ne demande pas de GPU sous Linux.
+    #[test]
+    fn fetalbet_accepts_a_device() {
+        let base = ["medx", "fetalbet", "--input", "a.nii.gz", "--output", "b.nii.gz"];
+        for machine in ["cpu", "wgpu", "cuda"] {
+            assert!(Cli::try_parse_from(base.into_iter().chain(["--device", machine])).is_ok());
+        }
+        assert!(Cli::try_parse_from(base).is_ok());
+    }
 
     /// `medx svr simulate` : les options de la ligne de commande arrivent, telles quelles, dans `ConfigSimulation` (câblage), et les défauts sont ceux d'un
     /// simulateur sans mouvement ni bruit.

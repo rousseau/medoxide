@@ -79,7 +79,7 @@ sans nommer un fichier. Les piles sont les `*_T2w.nii.gz` de `sub-X[/ses-Y]/anat
 | Fichier | Contenu |
 |---|---|
 | `sub-X_ses-Y_desc-svr_T2w.nii.gz` | volume reconstruit (`sform` et `qform` écrits) |
-| `sub-X_ses-Y_desc-svr_T2w.json` | résolution, mode de mouvement, réglages, piles utilisées (noms sans extension), ligne de commande |
+| `sub-X_ses-Y_desc-svr_T2w.json` | résolution, mode de mouvement, réglages, arrêt du solveur (`Solver` : itérations, résidu relatif, `Converged`), piles utilisées (noms sans extension), ligne de commande |
 | `sub-X_ses-Y_desc-svr_motion.tsv` | mouvement estimé de chaque coupe |
 | `sub-X_ses-Y_desc-svr_slicequality.tsv` | qualité de chaque coupe |
 

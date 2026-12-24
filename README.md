@@ -14,8 +14,8 @@ Chaque méthode est un module, exposé comme une sous-commande de `medx`.
 
 ## Démarrage rapide
 
-Prérequis : [Rust](https://rustup.rs), un GPU compatible `wgpu` (testé sur Mac
-Apple Silicon), et une connexion au premier lancement : les poids du modèle (121 Mo, sur
+Prérequis : [Rust](https://rustup.rs), de préférence un GPU (testé sur Mac
+Apple Silicon ; sinon le CPU), et une connexion au premier lancement : les poids du modèle (121 Mo, sur
 [Hugging Face](https://huggingface.co/rousseau/medoxide-fetalbet)) sont
 téléchargés automatiquement, puis conservés dans `~/.cache/medoxide/`.
 

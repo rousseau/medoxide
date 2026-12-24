@@ -45,12 +45,36 @@ pub fn cache_dir_from(xdg_cache_home: Option<OsString>, home: Option<OsString>) 
 /// la bonne : un téléchargement interrompu ou corrompu ne laisse jamais un faux
 /// fichier de poids. Une progression par tranche de 10 % est écrite sur stderr.
 ///
+/// Un verrou (`<dest>.verrou`, laissé vide sur place) fait attendre les autres processus qui voudraient le même fichier :
+/// quand ils l'obtiennent, `dest` est là et n'est pas retéléchargé.
+///
 /// # Erreurs
 /// [`DownloadError`] si la requête, la lecture, l'écriture ou la vérification échoue ; le
 /// fichier `.part` est alors supprimé.
 pub fn download_verified(url: &str, dest: &Path, expected_sha256: &str) -> Result<(), DownloadError> {
     let echec = |contexte: &str, e: &dyn std::fmt::Display| DownloadError(format!("{contexte} : {e}"));
-    let partiel = dest.with_extension("part");
+    // suffixe ajouté au nom entier : `a.bpk` et `a.json` ne partagent ni leur verrou ni leur fichier partiel
+    let voisin = |suffixe: &str| {
+        let mut nom = dest.as_os_str().to_owned();
+        nom.push(suffixe);
+        PathBuf::from(nom)
+    };
+    let partiel = voisin(".part");
+    let chemin_verrou = voisin(".verrou");
+    let erreur_verrou = |e: std::io::Error| echec(&chemin_verrou.display().to_string(), &e);
+    // relâché quand `verrou` sort de portée, ou par le système si le processus meurt
+    let verrou = File::create(&chemin_verrou).map_err(erreur_verrou)?;
+    match verrou.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!("  un autre processus télécharge ce fichier : attente");
+            verrou.lock().map_err(erreur_verrou)?;
+            if empreinte_fichier(dest).is_ok_and(|e| e == expected_sha256) {
+                return Ok(());
+            }
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(erreur_verrou(e)),
+    }
 
     let resultat = (|| {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -247,6 +271,48 @@ mod tests {
         let r = cached_verified(&d, "poids.bpk", INJOIGNABLE, &attendue);
         assert!(matches!(r, Err(DownloadError(_))), "{r:?}");
         assert_eq!(std::fs::read(d.join("poids.bpk")).unwrap(), b"ancienne revision");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Deux téléchargements simultanés du même fichier : un seul est fait, l'autre attend, et les deux réussissent.
+    #[test]
+    fn two_simultaneous_downloads_share_a_single_transfer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let d = dossier_vide("simultanes");
+        let contenu = vec![7u8; 200_000];
+        let attendue = hexadecimal(&Sha256::digest(&contenu));
+        let serveur = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/poids.bpk", serveur.local_addr().unwrap());
+        let requetes = std::sync::Arc::new(AtomicUsize::new(0));
+        let compteur = requetes.clone();
+        // un fil par connexion, réponse en deux temps : sans verrou, les deux transferts se recouvrent
+        std::thread::spawn(move || {
+            for flux in serveur.incoming() {
+                let (mut flux, contenu) = (flux.unwrap(), contenu.clone());
+                compteur.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let _ = flux.read(&mut [0u8; 4096]);
+                    let entete = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        contenu.len()
+                    );
+                    let _ = flux.write_all(entete.as_bytes());
+                    let _ = flux.write_all(&contenu[..100_000]);
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = flux.write_all(&contenu[100_000..]);
+                });
+            }
+        });
+        let resultats: Vec<_> = std::thread::scope(|s| {
+            let fils: Vec<_> = (0..2)
+                .map(|_| s.spawn(|| cached_verified(&d, "poids.bpk", &url, &attendue)))
+                .collect();
+            fils.into_iter().map(|f| f.join().unwrap()).collect()
+        });
+        assert!(resultats.iter().all(Result::is_ok), "{resultats:?}");
+        assert_eq!(requetes.load(Ordering::SeqCst), 1);
+        assert_eq!(empreinte_fichier(&d.join("poids.bpk")).unwrap(), attendue);
+        assert!(!d.join("poids.bpk.part").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
