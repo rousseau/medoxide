@@ -63,8 +63,84 @@ pub struct Acquisition {
     pub phases_retournees_a_l_ecriture: bool,
     /// Axes de la machine `[lecture, phase 1, phase 2]` (Spinloop, paramètre `axes`, ex. « yzx »).
     pub axes: Option<String>,
-    /// Plan d'acquisition au sens de fmi (paramètre `plane`, ex. « yz »).
+    /// Plan d'acquisition : `plane` de fmi, ou du contrat multiplane-1 de Spinloop (ex. « yz »).
     pub plan: Option<String>,
+    /// Champs du contrat multiplane-1 (ADR 0029 de Spinloop), si le fichier le porte ; `None` sinon.
+    pub multiplans: Option<Multiplans>,
+}
+
+/// Version du contrat d'acquisition multi-plans lue par medoxide (ADR 0029 de Spinloop).
+pub const CONTRAT_MULTIPLANS: &str = "multiplane-1";
+
+/// Plans possibles du contrat multiplane-1 (deux premiers axes de la machine : lecture, phase 1).
+pub const PLANS_MULTIPLANS: [&str; 3] = ["yz", "xy", "zx"];
+
+/// Ce qu'une acquisition au contrat multiplane-1 dit d'elle-même (section 2 de l'ADR 0029 de Spinloop).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Multiplans {
+    /// Plan : `yz`, `xy` ou `zx`.
+    pub plan: String,
+    /// Polarité de la lecture (`reg` : normale, `inv` : inversée).
+    pub polarite: Polarite,
+    /// Identifiant de la paire (une `reg` et une `inv`).
+    pub paire: String,
+    /// Identifiant de la série (les plans combinés ensemble).
+    pub serie: String,
+}
+
+/// Lit le contrat multiplane-1 dans les paramètres utilisateur d'une acquisition Spinloop. `Ok(None)` si le fichier ne
+/// porte pas `acquisition_contract` (séance antérieure au contrat). Refuse une autre version, un champ absent ou hors de
+/// ses valeurs, un `plane` qui n'est pas les deux premiers axes de `axes`, une `polarity` en désaccord avec `read_sign`.
+pub fn lire_contrat_multiplans(
+    entete: &Entete,
+    axes: Option<&str>,
+    polarite_lecture: Option<Polarite>,
+) -> Result<Option<Multiplans>, ErreurLecture> {
+    let p = &entete.parametres;
+    let Some(contrat) = p.get("acquisition_contract") else {
+        return Ok(None);
+    };
+    let refus = |m: String| {
+        Err(ErreurLecture::Incoherence(format!(
+            "contrat {CONTRAT_MULTIPLANS} : {m}"
+        )))
+    };
+    if contrat != CONTRAT_MULTIPLANS {
+        return refus(format!(
+            "acquisition_contract = « {contrat} », seul « {CONTRAT_MULTIPLANS} » est lu"
+        ));
+    }
+    let champ = |nom: &str| match p.get(nom).map(|v| v.trim()) {
+        Some(v) if !v.is_empty() => Ok(v.to_string()),
+        _ => Err(ErreurLecture::Incoherence(format!(
+            "contrat {CONTRAT_MULTIPLANS} : {nom} absent ou vide"
+        ))),
+    };
+    let (plan, polarity, paire, serie) = (champ("plane")?, champ("polarity")?, champ("pair")?, champ("series")?);
+    if !PLANS_MULTIPLANS.contains(&plan.as_str()) {
+        return refus(format!("plane = « {plan} », attendu {}", PLANS_MULTIPLANS.join(", ")));
+    }
+    let polarite = match polarity.as_str() {
+        "reg" => Polarite::Normale,
+        "inv" => Polarite::Inversee,
+        autre => return refus(format!("polarity = « {autre} », attendu reg ou inv")),
+    };
+    match axes {
+        Some(x) if x.len() >= 2 && x.is_char_boundary(2) && x[..2] == plan => {}
+        Some(x) => return refus(format!("plane = « {plan} » mais axes = « {x} » (lecture, phase 1)")),
+        None => return refus(format!("plane = « {plan} » mais axes absent")),
+    }
+    match polarite_lecture {
+        Some(l) if l == polarite => {}
+        Some(_) => return refus(format!("polarity = « {polarity} » en désaccord avec read_sign")),
+        None => return refus(format!("polarity = « {polarity} » mais read_sign absent")),
+    }
+    Ok(Some(Multiplans {
+        plan,
+        polarite,
+        paire,
+        serie,
+    }))
 }
 
 /// Erreur de lecture d'une acquisition.
@@ -222,6 +298,7 @@ fn lire_fmi(fichier: &hdf5::File) -> Result<Acquisition, ErreurLecture> {
         phases_retournees_a_l_ecriture: phases_retournees,
         axes: None,
         plan,
+        multiplans: None,
         entete,
         xml,
     })
@@ -319,6 +396,7 @@ fn lire_spinloop(fichier: &hdf5::File) -> Result<Acquisition, ErreurLecture> {
         Some(autre) => return Err(ErreurLecture::Incoherence(format!("read_sign = « {autre} »"))),
     };
     let axes = entete.parametres.get("axes").cloned();
+    let multiplans = lire_contrat_multiplans(&entete, axes.as_deref(), polarite_lecture)?;
     Ok(Acquisition {
         format: Format::Spinloop,
         kspace,
@@ -328,7 +406,8 @@ fn lire_spinloop(fichier: &hdf5::File) -> Result<Acquisition, ErreurLecture> {
         lecture_retournee_a_l_ecriture: false,
         phases_retournees_a_l_ecriture: false,
         axes,
-        plan: None,
+        plan: multiplans.as_ref().map(|m| m.plan.clone()),
+        multiplans,
         entete,
         xml,
     })
