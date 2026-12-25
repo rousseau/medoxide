@@ -212,8 +212,15 @@ def verifier(args):
     """Liste des prérequis manquants."""
     from f52_matrice import stacks_du_sujet
 
-    manques = [f"{nom} absent : {c}" for nom, c in (("medx", args.medx), ("binaire de test", args.bin_test), ("NeSVoR", args.nesvor)) if not os.path.exists(c)]
-    if os.path.exists(args.medx):
+    manques = [f"{nom} absent : {c}" for nom, c in (("medx", args.medx), ("binaire de test", args.bin_test)) if not os.path.isfile(c)]
+    if not os.path.isdir(args.nesvor):
+        manques.append(f"NeSVoR absent : {args.nesvor}")
+    if os.path.isfile(args.bin_test):
+        # le juge ne sert qu'après toutes les reconstructions : un mauvais binaire doit se voir avant
+        tests = subprocess.run([args.bin_test, "--list", "--ignored"], capture_output=True, text=True).stdout
+        if "judge_a_volume_with_a_held_out_stack" not in tests:
+            manques.append(f"{args.bin_test} ne contient pas le juge")
+    if os.path.isfile(args.medx):
         aide = subprocess.run([args.medx, "svr", "recon", "--help"], capture_output=True, text=True).stdout
         if "--poses-initiales" not in aide:
             manques.append(f"{args.medx} ne connaît pas --poses-initiales (mauvaise branche)")
