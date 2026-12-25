@@ -26,7 +26,9 @@ SORTIE=${SORTIE:?SORTIE non défini (lancer par lance)}
 ATTENTE_MIN=${ULF_JOINTE_ATTENTE_MIN:-0}
 S=$PWD
 ENTREES=$(mktemp -d "${TMPDIR:-/tmp}/ulf-jointe-XXXXXX")
-trap 'rm -rf "$ENTREES"; rm -f "${MEDOXIDE_ULF_A_PRIORI:-/nonexistent}"' EXIT
+# Seul le dossier temporaire de ce script est effacé : le fichier d'a priori y est écrit (plus bas), et un
+# MEDOXIDE_ULF_A_PRIORI déjà défini par l'appelant désigne un fichier qui ne nous appartient pas.
+trap 'rm -rf "$ENTREES"' EXIT
 
 if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then
     export PATH="$HOME/.local/bin:$PATH"
