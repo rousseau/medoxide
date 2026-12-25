@@ -3337,3 +3337,25 @@ dans ses paramètres utilisateur : `acquisition_contract` = `multiplane-1`, puis
    sinon, et refus d'un dossier qui mêle fichiers au contrat et fichiers sans contrat. Deux paires du même plan dans un
    dossier sont refusées (la chaîne prend un plan une fois). Les clés de sortie restent les noms de plans.
 4. **Pas de régression** : `cargo test -p medoxide-ismrmrd -p medoxide-ulf` vert ; `cargo clippy -D warnings` vert.
+
+## S1.3 : lecture d'une séance Spinloop importée (2026-12-25)
+
+Spinloop range une séance importée dans un dossier qui porte `manifest.json`, une acquisition par sous-dossier
+`acq-NN_<slug>/raw.h5`, le bruit et les autres rôles à côté des volumes multi-plans. `medx ulf` attendait un dossier à plat
+qui ne contienne que les six fichiers : il fallait les rassembler à la main.
+
+### Ce qui change
+
+- `medoxide-ismrmrd::contrat_annonce` lit `acquisition_contract` de l'en-tête sans lire les données.
+- `medoxide-ulf::sr::fichiers_ismrmrd` : un dossier avec `manifest.json` est une séance Spinloop ; on y retient les
+  `acq-*/raw.h5` qui annoncent un contrat, les autres sont laissés de côté. Sans `manifest.json`, rien ne change (les `.h5`
+  du dossier, tous lus). `paires_du_dossier` passe par là, donc `medx ulf <séance>` aussi.
+- Une séance qui tient deux séries est refusée par l'appariement (deux paires du même plan) : choisir la série est pour
+  plus tard.
+
+### Critères (écrits avant le code)
+
+1. Dossier à plat : mêmes fichiers qu'avant ; séance : seuls les `raw.h5` au contrat, triés ; séance sans contrat :
+   refus qui nomme `multiplane-1` (tests `tests_seance`).
+2. Sur la première séance jouée par `seance_multiplans`, `medx ulf <dossier de séance> -o <sortie>` va jusqu'au volume
+   super-résolu sans copie à la main (à faire après la séance).

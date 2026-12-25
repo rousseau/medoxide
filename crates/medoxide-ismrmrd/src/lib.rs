@@ -184,6 +184,24 @@ impl From<ErreurEntete> for ErreurLecture {
     }
 }
 
+/// Le contrat annoncé par une acquisition Spinloop (`acquisition_contract` de l'en-tête), sans lire les données :
+/// `Ok(None)` sans ce paramètre, ou pour un fichier de fmi (`kspace`). La valeur n'est pas vérifiée ici ([`lire`] le
+/// fait).
+pub fn contrat_annonce(chemin: &Path) -> Result<Option<String>, ErreurLecture> {
+    let fichier = hdf5::File::open(chemin).map_err(|e| ErreurLecture::Hdf5 {
+        chemin: chemin.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    if !fichier.link_exists("dataset/xml") {
+        return Ok(None);
+    }
+    let xml = lire_xml(&fichier.dataset("dataset/xml").map_err(erreur_hdf5)?).map_err(|e| e.avec_chemin(chemin))?;
+    Ok(Entete::depuis_xml(&xml)?
+        .parametres
+        .get("acquisition_contract")
+        .cloned())
+}
+
 /// Lit une acquisition, dans l'un des deux formats (reconnu aux jeux de données présents).
 pub fn lire(chemin: &Path) -> Result<Acquisition, ErreurLecture> {
     let h5 = |e: hdf5::Error| ErreurLecture::Hdf5 {
