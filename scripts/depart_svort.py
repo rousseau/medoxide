@@ -5,24 +5,31 @@ l'en-tête. NeSVoR 0.5.0 l'emballe : `nesvor register --registration svort-only`
 moyenne de la pile quand elle explique mieux la coupe (corrélation avec le volume que le réseau a reconstruit). Ce sont ces poses, au
 format `nesvor` de medoxide, qui servent ici.
 
-Trois bras, pour tous les stacks et pour chaque repli (un stack mis de côté) :
+Cinq bras, pour tous les stacks et pour chaque repli (un stack mis de côté) :
 
-- `entete`      : `medx svr recon` aux défauts (s2s), départ à l'en-tête, graines 1, 2 et 3 ;
-- `svort`       : la même commande, avec `--poses-initiales` = poses de SVoRT, graines 1, 2 et 3 ;
-- `svort_fige`  : poses de SVoRT sans affinage (dit ce que vaut le réseau seul).
+- `entete`       : `medx svr recon` aux défauts (s2s), départ à l'en-tête, graines 1, 2 et 3 ;
+- `svort`        : la même commande, avec `--poses-initiales` = poses de SVoRT, graines 1, 2 et 3 ;
+- `entete_libre`, `svort_libre` : les deux mêmes sans l'a priori temporel (`--s2s-temporal-weight 0`), graines 1, 2 et 3 ;
+- `svort_fige`   : poses de SVoRT sans affinage (dit ce que vaut le réseau seul).
 
-Le volume jugé est refait de la même façon pour les trois bras, aux poses finales figées et calées sur l'en-tête (`--poses-externes`,
+Pourquoi les bras `libre` : l'a priori temporel tire chaque coupe vers ses voisines. Sur un fantôme à mouvement indépendant de ±7 mm
+et ±7°, un balayage parti des poses VRAIES fait tomber la concordance de 0,99 à 0,64 avec le poids par défaut (0,01), et la garde à 0,99
+sans lui. Un bon départ pourrait donc être défait par l'affinage par défaut, et le test conclurait à tort que SVoRT n'apporte rien.
+
+Le volume jugé est refait de la même façon pour tous les bras, aux poses finales figées et calées sur l'en-tête (`--poses-externes`,
 couverture minimale 1 comme l'exige le juge) : ni le repère ni la fin de la chaîne ne diffèrent d'un bras à l'autre.
 
 Mesures : Q2, concordance aux intersections, tous les stacks, mêmes coupes pour tous (`intersection_consistency.py`) ; juge, NCC moyenne
 des coupes du stack mis de côté recalées contre le volume qui ne les a pas vues (`judge_a_volume_with_a_held_out_stack`) ; netteté.
 
-Règle de décision, écrite avant toute mesure (`decision`), Δ = bras `svort` moins bras `entete`, moyennes sur les graines :
+Règle de décision, écrite avant toute mesure sur données réelles (`decision`), pour chaque candidat, moyennes sur les graines. Le candidat
+`svort` est comparé à `entete` ; `svort_libre` l'est à `entete` ET à `entete_libre` (sinon un gain pourrait venir du seul retrait de l'a
+priori), et le plus petit des deux écarts Δ compte :
 
 - contrôle du réseau : sur chaque témoin (`--temoins`, sujets calmes), le Q2 de `svort_fige` dépasse celui de l'en-tête sans correction.
   Sinon le réseau (ou la conversion de ses poses) ne marche pas sur ces données, et le test ne conclut pas ;
-- `gain` : sur chaque sujet agité, ΔQ2 dépasse l'étendue entre graines (la plus grande des deux bras) ET Δjuge ≥ +0,01 ; et sur chaque
-  témoin ΔQ2 et Δjuge ≥ −0,01 ;
+- `gain` : sur chaque sujet agité, ΔQ2 dépasse l'étendue entre graines (la plus grande des bras comparés) ET Δjuge ≥ +0,01 ; et sur
+  chaque témoin ΔQ2 et Δjuge ≥ −0,01 ;
 - `perte` : Δjuge ≤ −0,01 sur un sujet agité ; `indécis` sinon.
 
 Limites connues : Q2 est la quantité que s2s optimise (il dit si le départ mène à un meilleur optimum, pas que les poses sont justes) ; le
@@ -49,6 +56,11 @@ SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS)
 
 GRAINES = (1, 2, 3)
+LIBRE = ["--s2s-temporal-weight", "0"]
+#: bras affiné -> (part des poses de SVoRT, options de `medx svr recon`)
+AFFINES = {"entete": (False, []), "svort": (True, []), "entete_libre": (False, LIBRE), "svort_libre": (True, LIBRE)}
+#: candidat -> bras auxquels il doit être supérieur
+CANDIDATS = {"svort": ("entete",), "svort_libre": ("entete", "entete_libre")}
 POIDS_MD5 = "cccdb6071a6e050ed2b813371f629958"  # checkpoint_v2.pt, zenodo 7486938
 SEUIL = 0.01
 
@@ -89,16 +101,17 @@ def taches(args, sujet):
         fig = ["--poses-externes", coupes, "--format", "nesvor", "--min-stack-coverage", "1"]
         liste.append((f"{config}/svort_fige", f"{d}/svort_fige.nii.gz", commande_recon(args, st, ma, f"{d}/svort_fige.nii.gz", f"{d}/svort_fige.tsv", fig), {}))
         for g in GRAINES:
-            for bras, depart in (("entete", []), ("svort", ["--poses-initiales", coupes, "--format", "nesvor"])):
+            for bras, (svort, options) in AFFINES.items():
+                depart = ["--poses-initiales", coupes, "--format", "nesvor"] if svort else []
                 b = f"{d}/{bras}_g{g}"
                 liste.append((f"{config}/{bras}_g{g} (mouvement)", f"{b}_mouvement.tsv",
-                              commande_recon(args, st, ma, f"{b}_defauts.nii.gz", f"{b}_mouvement.tsv", ["--motion", "s2s", "--s2s-seed", str(g), *depart]), {}))
+                              commande_recon(args, st, ma, f"{b}_defauts.nii.gz", f"{b}_mouvement.tsv", ["--motion", "s2s", "--s2s-seed", str(g), *options, *depart]), {}))
                 liste.append((f"{config}/{bras}_g{g} (volume)", f"{b}.nii.gz",
                               commande_recon(args, st, ma, f"{b}.nii.gz", f"{b}.tsv", ["--poses-externes", f"{b}_mouvement.tsv", "--format", "tsv", "--min-stack-coverage", "1"]), {}))
     return liste
 
 
-BRAS = [f"{b}_g{g}" for b in ("entete", "svort") for g in GRAINES] + ["svort_fige"]
+BRAS = [f"{b}_g{g}" for b in AFFINES for g in GRAINES] + ["svort_fige"]
 
 
 def juger(args, sujet, h, volume):
@@ -129,13 +142,15 @@ def mesurer(args, sujet):
     return mesures
 
 
-def resumer(mesures):
-    """Δ (svort − entete) de Q2 et du juge, étendue de Q2 entre graines, contrôle du réseau, pour un sujet."""
-    v = {(b, m): np.array([mesures[f"{b}_g{g}"][m] for g in GRAINES]) for b in ("entete", "svort") for m in ("q2", "juge")}
+def resumer(mesures, candidat):
+    """Plus petit écart (candidat moins référence) de Q2 et du juge, étendue de Q2 entre graines, contrôle du réseau, pour un sujet."""
+    def valeurs(bras, mesure):
+        return np.array([mesures[f"{bras}_g{g}"][mesure] for g in GRAINES])
+
+    references = CANDIDATS[candidat]
     return {
-        "delta_q2": float(v["svort", "q2"].mean() - v["entete", "q2"].mean()),
-        "etendue_q2": float(max(np.ptp(v["entete", "q2"]), np.ptp(v["svort", "q2"]))),
-        "delta_juge": float(v["svort", "juge"].mean() - v["entete", "juge"].mean()),
+        **{f"delta_{m}": float(min(valeurs(candidat, m).mean() - valeurs(r, m).mean() for r in references)) for m in ("q2", "juge")},
+        "etendue_q2": float(max(np.ptp(valeurs(b, "q2")) for b in (candidat, *references))),
         "reseau_ok": bool(mesures["svort_fige"]["q2"] > mesures["identite"]["q2"]),
     }
 
@@ -231,11 +246,13 @@ def main():
             for b, m in mesures.items():
                 w.writerow([sujet, b, f"{m['q2']:.4f}", f"{m.get('juge', float('nan')):.4f}", f"{m.get('nettete', float('nan')):.4f}",
                             " ".join(f"{x:.4f}" for x in m.get("replis", []))])
-            resumes[sujet] = resumer(mesures)
+            resumes[sujet] = {c: resumer(mesures, c) for c in CANDIDATS}
             print(sujet, resumes[sujet], flush=True)
-    verdict = decision([resumes[s] for s in args.sujets], [resumes[s] for s in args.temoins])
-    open(f"{args.sortie}/verdict.txt", "w").write(verdict + "\n")
-    print(f"verdict : {verdict}")
+    with open(f"{args.sortie}/verdict.txt", "w") as f:
+        for c in CANDIDATS:
+            ligne = f"{c} : {decision([resumes[s][c] for s in args.sujets], [resumes[s][c] for s in args.temoins])}"
+            f.write(ligne + "\n")
+            print(f"verdict {ligne}")
 
 
 if __name__ == "__main__":
