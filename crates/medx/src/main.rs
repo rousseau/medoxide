@@ -347,10 +347,16 @@ enum SvrAction {
         /// estimation du mouvement ; poses recalées rigidement sur l'en-tête (Kabsch), coupes absentes exclues, puis
         /// champ de biais, reconstruction et échelle par coupe aux réglages donnés. Avec `--poses`, écrit les poses
         /// calées des coupes présentes. Hors BIDS ; demande `--format`
-        #[arg(long, requires = "format", conflicts_with_all = ["bids", "quality", "motion"])]
+        #[arg(long, group = "source_de_poses", requires = "format", conflicts_with_all = ["bids", "quality", "motion"])]
         poses_externes: Option<PathBuf>,
-        /// Format de `--poses-externes`
-        #[arg(long, value_enum, requires = "poses_externes")]
+        /// Poses par coupe d'un autre outil (mêmes formats que `--poses-externes`) prises comme **point de départ** du
+        /// mouvement à la place de l'en-tête, puis affinées par `--motion` : poses recalées rigidement sur l'en-tête
+        /// (Kabsch) ; une coupe absente part de la pose de la coupe présente la plus proche de son stack. Hors BIDS ;
+        /// demande `--format`
+        #[arg(long, group = "source_de_poses", requires = "format", conflicts_with_all = ["bids", "poses_externes"])]
+        poses_initiales: Option<PathBuf>,
+        /// Format de `--poses-externes` ou de `--poses-initiales`
+        #[arg(long, value_enum, requires = "source_de_poses")]
         format: Option<FormatPosesArg>,
         /// Racine d'un jeu de données BIDS : lit les stacks de `sub-X/ses-Y/anat/` et leurs masques dans
         /// `<étude>/derivatives/medx-fetalbet/`, écrit dans `<étude>/derivatives/medx-svr/sub-X/ses-Y/anat/` (volume
@@ -916,6 +922,14 @@ fn avertir_si_non_converge(c: &medoxide_svr::recon::Convergence) {
     }
 }
 
+/// Poses d'un autre outil données à `medx svr recon`, et leur emploi.
+enum PosesLues {
+    /// `--poses-externes` : figées, aucune estimation du mouvement.
+    Figees(PathBuf, FormatPoses),
+    /// `--poses-initiales` : point de départ de l'estimation du mouvement.
+    Depart(PathBuf, FormatPoses),
+}
+
 /// Reconstruit un volume depuis des stacks : lit les stacks et leurs masques, estime le mouvement, reconstruit, écrit les résultats à `destination`.
 fn svr_recon(
     entrees: &[PathBuf],
@@ -924,7 +938,7 @@ fn svr_recon(
     device: Option<DeviceArg>,
     config: &ReconstructionConfig,
     slice_timing: SliceTimingArg,
-    externes: Option<&(PathBuf, FormatPoses)>,
+    externes: Option<&PosesLues>,
 ) -> ExitCode {
     if let Some(Err(e)) = device.map(DeviceArg::verifie) {
         eprintln!("medx svr recon : {e}");
@@ -971,10 +985,10 @@ fn svr_recon(
         eprintln!(
             "{} stacks, {n_coupes} coupes ; mouvement {}, calculs {}",
             stacks.len(),
-            if externes.is_some() {
-                "figé (poses externes)".to_string()
-            } else {
-                format!("{:?}", config.motion)
+            match externes {
+                Some(PosesLues::Figees(..)) => "figé (poses externes)".to_string(),
+                Some(PosesLues::Depart(..)) => format!("{:?} depuis des poses externes", config.motion),
+                None => format!("{:?}", config.motion),
             },
             match kind {
                 DeviceKind::Wgpu => "GPU (wgpu)",
@@ -982,11 +996,17 @@ fn svr_recon(
                 DeviceKind::Cuda => "GPU (CUDA)",
             }
         );
-        if let Some((chemin, format)) = externes {
-            return recon_aux_poses_externes(&stacks, masques, chemin, *format, destination, config);
-        }
-        let sortie_reconstruction =
-            medoxide_svr::pipeline::reconstruct(&stacks, config, &medoxide_svr::pipeline::autodiff_device(kind))?;
+        let device = medoxide_svr::pipeline::autodiff_device(kind);
+        let sortie_reconstruction = match externes {
+            Some(PosesLues::Figees(chemin, format)) => {
+                return recon_aux_poses_externes(&stacks, masques, chemin, *format, destination, config);
+            }
+            Some(PosesLues::Depart(chemin, format)) => {
+                let (lues, _) = lire_poses_externes(&stacks, masques, chemin, *format)?;
+                medoxide_svr::pipeline::reconstruct_from(&stacks, &lues.poses_de_depart(&stacks)?, config, &device)?
+            }
+            None => medoxide_svr::pipeline::reconstruct(&stacks, config, &device)?,
+        };
         avertir_si_non_converge(&sortie_reconstruction.convergence);
         match destination {
             DestinationSvr::Libre { volume, poses, qualite } => {
@@ -1079,20 +1099,14 @@ fn svr_export_poses(
     }
 }
 
-/// `medx svr recon --poses-externes` : lit les poses de l'autre outil, rapporte leur couverture et leur calage sur
-/// l'en-tête, reconstruit aux poses figées ([`medoxide_svr::pipeline::reconstruct_with_external_poses`]) et écrit le
-/// volume, et les poses calées des coupes présentes si `--poses` est donné. Rend le chemin du volume.
-fn recon_aux_poses_externes(
+/// Lit les poses d'un autre outil et rapporte leur couverture et leur calage sur l'en-tête. Rend les poses telles que lues
+/// et les poses calées.
+fn lire_poses_externes(
     stacks: &[medoxide_svr::Stack],
     masques: &[PathBuf],
     chemin: &std::path::Path,
     format: FormatPoses,
-    destination: &DestinationSvr,
-    config: &ReconstructionConfig,
-) -> Result<PathBuf, medoxide_svr::SvrError> {
-    let DestinationSvr::Libre { volume, poses, .. } = destination else {
-        unreachable!("--poses-externes est exclusif de --bids (clap)")
-    };
+) -> Result<(poses_externes::PosesExternes, poses_externes::PosesExternes), medoxide_svr::SvrError> {
     let externes = poses_externes::lire(format, chemin, stacks, masques)?;
     let c = externes.couverture(stacks)?;
     let (calees, g) = externes.calees_sur_en_tete(stacks)?;
@@ -1110,6 +1124,23 @@ fn recon_aux_poses_externes(
         if c.evaluable() { "évaluable" } else { "non évaluable (moins de 50 % des coupes ou d'un stack)" },
         g.fixed_view::<3, 1>(0, 3).norm()
     );
+    Ok((externes, calees))
+}
+
+/// `medx svr recon --poses-externes` : lit les poses de l'autre outil ([`lire_poses_externes`]), reconstruit aux poses figées ([`medoxide_svr::pipeline::reconstruct_with_external_poses`]) et écrit le
+/// volume, et les poses calées des coupes présentes si `--poses` est donné. Rend le chemin du volume.
+fn recon_aux_poses_externes(
+    stacks: &[medoxide_svr::Stack],
+    masques: &[PathBuf],
+    chemin: &std::path::Path,
+    format: FormatPoses,
+    destination: &DestinationSvr,
+    config: &ReconstructionConfig,
+) -> Result<PathBuf, medoxide_svr::SvrError> {
+    let DestinationSvr::Libre { volume, poses, .. } = destination else {
+        unreachable!("--poses-externes est exclusif de --bids (clap)")
+    };
+    let (externes, calees) = lire_poses_externes(stacks, masques, chemin, format)?;
     let sortie = medoxide_svr::pipeline::reconstruct_with_external_poses(stacks, &externes, config)?;
     avertir_si_non_converge(&sortie.convergence);
     sortie.write_volume(volume)?;
@@ -1726,6 +1757,7 @@ fn main() -> ExitCode {
                     quality,
                     poses,
                     poses_externes,
+                    poses_initiales,
                     format,
                     bids,
                     participant,
@@ -1848,7 +1880,11 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let externes = poses_externes.zip(format).map(|(p, f)| (p, FormatPoses::from(f)));
+            let externes = match (poses_externes, poses_initiales, format) {
+                (Some(p), _, Some(f)) => Some(PosesLues::Figees(p, f.into())),
+                (None, Some(p), Some(f)) => Some(PosesLues::Depart(p, f.into())),
+                _ => None,
+            };
             svr_recon(
                 &entrees,
                 &masques,
@@ -2382,6 +2418,25 @@ mod tests {
         assert!(essai(&["--poses-externes", "d", "--format", "tsv", "--poses", "p"]));
         assert!(!essai(&["--poses-externes", "d"]), "sans --format");
         assert!(!essai(&["--format", "nesvor"]), "--format sans --poses-externes");
+        assert!(essai(&["--poses-initiales", "d", "--format", "nesvor"]));
+        assert!(
+            essai(&[
+                "--poses-initiales",
+                "d",
+                "--format",
+                "tsv",
+                "--motion",
+                "s2v",
+                "--quality",
+                "q"
+            ]),
+            "le mouvement est estimé : --motion et --quality permis"
+        );
+        assert!(!essai(&["--poses-initiales", "d"]), "sans --format");
+        assert!(
+            !essai(&["--poses-initiales", "d", "--poses-externes", "e", "--format", "tsv"]),
+            "départ et poses figées à la fois"
+        );
         assert!(
             !essai(&["--poses-externes", "d", "--format", "autre"]),
             "format inconnu"

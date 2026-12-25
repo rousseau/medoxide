@@ -419,16 +419,36 @@ pub fn reconstruct(
     config: &ReconstructionConfig,
     device: &Device,
 ) -> Result<ReconstructionOutput, SvrError> {
+    reconstruct_from(stacks, &SlicePoses::identity(stacks), config, device)
+}
+
+/// [`reconstruct`], mais l'estimation du mouvement **part des poses `departs`** au lieu de l'en-tête (l'identité) : par
+/// exemple celles d'un réseau qui prédit la pose de chaque coupe ([`PosesExternes::poses_de_depart`]). Tout le reste est
+/// inchangé : champ de biais estimé aux poses courantes, alignement par stack, balayages, reconstruction. Avec le
+/// coupe-volume, les poses de départ entrent dans [`ReconstructionConfig::s2v_init`] à la place de l'en-tête.
+///
+/// La grille reste la boîte des masques à l'en-tête : `departs` doit être calé sur l'en-tête.
+///
+/// # Erreurs
+/// Celles de [`reconstruct`] ; [`SvrError::PoseMismatch`] si `departs` n'a pas la forme des `stacks`.
+pub fn reconstruct_from(
+    stacks: &[Stack],
+    departs: &SlicePoses,
+    config: &ReconstructionConfig,
+    device: &Device,
+) -> Result<ReconstructionOutput, SvrError> {
     if stacks.len() < 2 {
         return Err(SvrError::NotEnoughStacks);
     }
+    if !departs.matches(stacks) {
+        return Err(SvrError::PoseMismatch);
+    }
     check_consensus(config)?;
     let grid = reconstruction_grid(stacks, config.resolution_mm, config.margin_mm)?;
-    let header_poses = SlicePoses::identity(stacks);
     match config.motion {
         Motion::SliceToSlice => {
             if config.s2s_bias_rounds == 0 {
-                let rapport = s2s_motion(stacks, config, device)?;
+                let rapport = s2s_motion(stacks, departs, config, device)?;
                 let (poses, slices) =
                     refine_with_slice_to_volume(stacks, rapport.poses, rapport.slices, config, device)?;
                 let volume = reconstruct_with_poses(
@@ -456,7 +476,7 @@ pub fn reconstruct(
                 });
             }
             let biais = BiasConfig::default();
-            let AlignmentReport { poses, slices } = s2s_motion(stacks, config, device)?;
+            let AlignmentReport { poses, slices } = s2s_motion(stacks, departs, config, device)?;
             let corriges = phase("champ de biais (aux poses finales)", || -> Result<_, SvrError> {
                 Ok(correct_stacks(
                     stacks,
@@ -493,7 +513,7 @@ pub fn reconstruct(
         }
         Motion::SliceToVolume => {
             let loop_config = loop_config(config);
-            let (stacks, departs) = s2v_start(stacks, header_poses, config)?;
+            let (stacks, departs) = s2v_start(stacks, departs.clone(), config)?;
             let stacks = stacks.as_slice();
             let result =
                 reconstruct_with_motion_correction(&grid, stacks, &departs, loop_config, device, |_, _, _| {})?;
@@ -621,16 +641,20 @@ pub fn check_consensus(config: &ReconstructionConfig) -> Result<(), SvrError> {
     }
 }
 
-/// Un lancement complet de l'estimation du mouvement coupe-coupe, depuis les poses d'en-tête : sans correction de biais (`s2s_bias_rounds = 0`) un recalage sur les stacks bruts ; sinon les alternances
-/// « champ de biais estimé aux poses courantes (celles de l'en-tête au départ), stacks corrigés, recalage depuis les poses courantes ».
-fn s2s_chain(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) -> Result<AlignmentReport, SvrError> {
-    let header_poses = SlicePoses::identity(stacks);
+/// Un lancement complet de l'estimation du mouvement coupe-coupe, depuis les poses `departs` (celles de l'en-tête, sauf avec [`reconstruct_from`]) : sans correction de biais (`s2s_bias_rounds = 0`) un recalage sur les stacks bruts ; sinon les alternances
+/// « champ de biais estimé aux poses courantes (`departs` au début), stacks corrigés, recalage depuis les poses courantes ».
+fn s2s_chain(
+    stacks: &[Stack],
+    departs: &SlicePoses,
+    config: &ReconstructionConfig,
+    device: &Device,
+) -> Result<AlignmentReport, SvrError> {
     if config.s2s_bias_rounds == 0 {
-        return register_slices_s2s(stacks, &header_poses, &s2s_config(config), device);
+        return register_slices_s2s(stacks, departs, &s2s_config(config), device);
     }
     let biais = BiasConfig::default();
     let mut rapport = AlignmentReport {
-        poses: header_poses,
+        poses: departs.clone(),
         slices: Vec::new(),
     };
     for _ in 0..config.s2s_bias_rounds {
@@ -655,9 +679,14 @@ fn s2s_chain(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) -
 ///
 /// # Erreurs
 /// Celles de [`s2s_chain`] (la première dans l'ordre des graines) et de [`fuse_runs`].
-fn s2s_motion(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) -> Result<AlignmentReport, SvrError> {
+fn s2s_motion(
+    stacks: &[Stack],
+    departs: &SlicePoses,
+    config: &ReconstructionConfig,
+    device: &Device,
+) -> Result<AlignmentReport, SvrError> {
     if config.s2s_consensus == S2sConsensus::None {
-        return s2s_chain(stacks, config, device);
+        return s2s_chain(stacks, departs, config, device);
     }
     let k = config.s2s_consensus_runs;
     let fils = (rayon::current_num_threads() / k).max(1);
@@ -673,7 +702,7 @@ fn s2s_motion(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) 
                         .num_threads(fils)
                         .build()
                         .expect("pool rayon du consensus");
-                    pool.install(|| s2s_chain(stacks, &config_j, device))
+                    pool.install(|| s2s_chain(stacks, departs, &config_j, device))
                 })
             })
             .collect();

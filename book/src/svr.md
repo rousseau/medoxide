@@ -242,6 +242,16 @@ La commande imprime la couverture (coupes à masque qui ont une pose, stacks tou
 de la matrice croisée n'est évaluée que si les poses couvrent au moins 50 % des coupes à masque et au moins deux stacks (« non
 évaluable » sinon). Avec `--poses`, ce sont les poses **calées** des coupes présentes qui sont écrites.
 
+### Partir de ces poses et les affiner : `--poses-initiales`
+
+`--poses-initiales <fichier ou dossier> --format …` lit les mêmes formats, mais les poses ne sont que le **point de départ** de
+l'estimation du mouvement, à la place de l'en-tête : toute la chaîne de `--motion` suit (champ de biais, alignement par stack,
+balayages, reconstruction), avec `--quality` si on le demande. Les poses sont d'abord calées sur l'en-tête comme ci-dessus ; une
+coupe absente n'est pas exclue, elle part de la pose de la coupe présente la plus proche de son stack. L'usage visé est un réseau
+qui prédit la pose de chaque coupe sans partir de l'en-tête, comme SVoRT (`nesvor register --registration svort-only`), pour un
+fœtus dont le mouvement dépasse la portée du recalage local. **Le gain n'est pas encore mesuré** : `scripts/depart_svort.py` fait
+la comparaison, avec sa règle de décision écrite d'avance.
+
 Dans l'autre sens, `medx svr export-poses` écrit des poses (TSV) au format d'entrée de l'outil, pour qu'il reconstruise à nos poses :
 `--format svrtk` (des `transformationN.dof` pour `-transformations`, numérotés d'après un passage `-debug` de référence,
 `--svrtk-reference`), `niftymic` (des `.tfm` pour `--dir-input-mc`), `nesvor` (des coupes pour `--input-slices`).

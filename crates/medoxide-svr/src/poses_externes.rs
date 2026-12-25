@@ -223,6 +223,31 @@ impl PosesExternes {
         Ok((calees, g))
     }
 
+    /// **Poses de départ** d'une estimation du mouvement ([`crate::pipeline::reconstruct_from`]) : les poses calées sur
+    /// l'en-tête, une par coupe. Une coupe absente du fichier est recalée ensuite comme les autres : elle part de la pose
+    /// calée de la coupe présente la plus proche de son stack (la plus basse à égale distance), ou de l'en-tête
+    /// (l'identité) si son stack n'a aucune coupe présente.
+    ///
+    /// # Erreurs
+    /// Celles de [`PosesExternes::calage_sur_en_tete`].
+    pub fn poses_de_depart(&self, stacks: &[Stack]) -> Result<SlicePoses, SvrError> {
+        let (calees, _) = self.calees_sur_en_tete(stacks)?;
+        let mut departs = calees.poses.clone();
+        for (s, presentes) in self.presentes.iter().enumerate() {
+            for k in self.absentes(s) {
+                let voisine = (0..presentes.len())
+                    .filter(|&j| presentes[j])
+                    .min_by_key(|&j| (j.abs_diff(k), j));
+                departs.set(
+                    s,
+                    k,
+                    voisine.map_or_else(Matrix4::identity, |j| *calees.poses.get(s, j)),
+                );
+            }
+        }
+        Ok(departs)
+    }
+
     /// Les `stacks` dont les coupes absentes sont retirées du masque (elles ne contribuent pas à la reconstruction).
     ///
     /// # Erreurs

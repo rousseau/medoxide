@@ -3006,6 +3006,86 @@ mod tests {
         );
     }
 
+    /// **Poses de départ** (`pipeline::reconstruct_from`), blobs à mouvement connu, poses lues dans un repère déplacé de `G₀` et
+    /// sans la pose d'une coupe : (a) la coupe absente part de la pose calée de sa voisine ; (b) avec une estimation du
+    /// mouvement vide (aucun balayage, aucun alignement), les poses rendues sont exactement celles de départ, avec et sans
+    /// correction de biais : rien ne repart de l'en-tête ; (c) aucune coupe n'est exclue, et le volume est celui des poses
+    /// figées quand toutes les coupes sont présentes (écart relatif < 1e-6) ; (d) un balayage part bien d'elles : poses
+    /// différentes du départ et d'un balayage depuis l'en-tête ; (e) des poses qui n'ont pas la forme des stacks sont refusées.
+    #[test]
+    fn motion_estimation_can_start_from_external_poses() {
+        use crate::pipeline::{reconstruct, reconstruct_from, reconstruct_with_external_poses, ReconstructionConfig};
+        use crate::poses_externes::PosesExternes;
+        let t = Temp::new("poses_de_depart");
+        let (stacks, vraies) = stacks_de_blobs(&t, &volume_de_blobs(), 3.0, 5);
+        let device = burn::tensor::Device::flex().autodiff();
+        let g0 = mouvement_rigide(
+            &Vector3::new(0.3, -0.25, 0.2),
+            &Vector3::new(12.0, -5.0, 3.0),
+            &Vector3::zeros(),
+        );
+        let lues = |absente: Option<(usize, usize)>| {
+            let mut p = PosesExternes::vides(&stacks);
+            for (s, stack) in stacks.iter().enumerate() {
+                for k in (0..stack.dim().2).filter(|&k| Some((s, k)) != absente) {
+                    p.set(s, k, g0 * vraies.get(s, k));
+                }
+            }
+            p
+        };
+        let trouee = lues(Some((1, 2)));
+        let departs = trouee.poses_de_depart(&stacks).unwrap();
+        let (calees, _) = trouee.calees_sur_en_tete(&stacks).unwrap();
+        assert_eq!(departs.get(1, 2), calees.poses().get(1, 1), "(a)");
+        assert_eq!(departs.get(0, 2), calees.poses().get(0, 2), "(a) coupe présente");
+
+        let vide = ReconstructionConfig {
+            s2s_block_levels: 0,
+            s2s_coarse_sweeps: 0,
+            s2s_sweeps: 0,
+            resolution_mm: 2.0,
+            ..Default::default()
+        };
+        let memes = |a: &SlicePoses, b: &SlicePoses| {
+            (0..stacks.len()).all(|s| (0..stacks[s].dim().2).all(|k| a.get(s, k) == b.get(s, k)))
+        };
+        for s2s_bias_rounds in [0, 1] {
+            let config = ReconstructionConfig {
+                s2s_bias_rounds,
+                ..vide.clone()
+            };
+            let r = reconstruct_from(&stacks, &departs, &config, &device).unwrap();
+            assert!(memes(&r.poses, &departs), "(b) biais {s2s_bias_rounds}");
+            assert!(r.excluded.is_empty(), "(c)");
+        }
+
+        let completes = lues(None);
+        let fige = reconstruct_with_external_poses(&stacks, &completes, &vide).unwrap();
+        let depuis = reconstruct_from(&stacks, &completes.poses_de_depart(&stacks).unwrap(), &vide, &device).unwrap();
+        let norme = fige.volume.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let ecart = (&fige.volume - &depuis.volume)
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt()
+            / norme;
+        assert!(ecart < 1e-6, "(c) écart relatif {ecart:.2e}");
+
+        let un = ReconstructionConfig { s2s_sweeps: 1, ..vide };
+        let affine = reconstruct_from(&stacks, &departs, &un, &device).unwrap();
+        let entete = reconstruct(&stacks, &un, &device).unwrap();
+        assert!(!memes(&affine.poses, &departs), "(d)");
+        assert!(!memes(&affine.poses, &entete.poses), "(d)");
+
+        assert!(
+            matches!(
+                reconstruct_from(&stacks, &SlicePoses::identity(&stacks[..1]), &un, &device),
+                Err(crate::SvrError::PoseMismatch)
+            ),
+            "(e)"
+        );
+    }
+
     /// Critère 1 (version analytique, sans bruit, ±2°/±2 mm) : le recalage de toutes les coupes contre le volume de référence retrouve leurs poses :
     /// chaque erreur de pose est ≤ 1 mm et nettement inférieure à l'erreur de départ ; les poses identité de départ sont bien composées (`D · M`).
     #[test]
