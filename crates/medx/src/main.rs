@@ -745,7 +745,8 @@ enum Command {
     #[cfg(feature = "ulf")]
     Ulf {
         /// Dossier des fichiers ISMRMRD `.h5` du sujet : une acquisition normale et une inversée par plan (yz, xy, zx ;
-        /// plan et polarité lus dans les fichiers), rien d'autre
+        /// plan et polarité lus dans les fichiers), rien d'autre ; ou dossier de séance Spinloop importée
+        /// (`manifest.json`) : ses acquisitions au contrat multiplane-1, les autres laissées de côté
         input: PathBuf,
         /// Dossier de sortie : `sr_a1.nii.gz`, `sr_a0.5.nii.gz`, `sr.tsv`, `recalage.h5`, `etape1/<plan>.h5`,
         /// `provenance.json`

@@ -542,18 +542,14 @@ pub fn ecrire_recalage(chemin: &Path, recalages: &BTreeMap<String, Recalage>) ->
     Ok(())
 }
 
-/// Paires (reg, inv) de chaque plan parmi les fichiers ISMRMRD `.h5` d'un dossier. Fichiers au contrat multiplane-1
+/// Paires (reg, inv) de chaque plan parmi les fichiers ISMRMRD d'un dossier ([`fichiers_ismrmrd`] : un dossier à plat,
+/// ou une séance Spinloop importée). Fichiers au contrat multiplane-1
 /// (ADR 0029 de Spinloop) : appariés par `pair` ; sinon par le plan et la polarité de lecture lus dans les fichiers
 /// (séances antérieures au contrat). Voir [`apparier`] pour les refus.
 pub fn paires_du_dossier(
     dossier: &Path,
 ) -> Result<BTreeMap<String, (std::path::PathBuf, std::path::PathBuf)>, ErreurSr> {
-    let mut fichiers: Vec<_> = std::fs::read_dir(dossier)
-        .map_err(|e| ErreurSr(format!("{} : {e}", dossier.display())))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "h5"))
-        .collect();
-    fichiers.sort();
+    let fichiers = fichiers_ismrmrd(dossier)?;
     let mut lus = Vec::new();
     for f in fichiers {
         let a = medoxide_ismrmrd::lire(&f).map_err(|e| ErreurSr(format!("{} : {e:?}", f.display())))?;
@@ -565,6 +561,53 @@ pub fn paires_du_dossier(
         });
     }
     apparier(lus)
+}
+
+/// Fichier qui signe un dossier de séance Spinloop importée (`spinloop-data`, `MANIFEST_FILE`).
+pub const MANIFESTE_SPINLOOP: &str = "manifest.json";
+
+/// Les fichiers ISMRMRD à lire dans `dossier`, triés par nom.
+///
+/// - Dossier de séance Spinloop importée (`manifest.json`, une acquisition par sous-dossier `acq-NN_<slug>/raw.h5`) :
+///   les `raw.h5` qui annoncent un contrat (`acquisition_contract`), les autres (bruit, référence, profils…) laissés de
+///   côté ; refus s'il n'y en a aucun.
+/// - Sinon : les `.h5` du dossier lui-même, tous lus.
+pub fn fichiers_ismrmrd(dossier: &Path) -> Result<Vec<std::path::PathBuf>, ErreurSr> {
+    let lister = |d: &Path| -> Result<Vec<std::path::PathBuf>, ErreurSr> {
+        let mut v: Vec<_> = std::fs::read_dir(d)
+            .map_err(|e| ErreurSr(format!("{} : {e}", d.display())))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        v.sort();
+        Ok(v)
+    };
+    if !dossier.join(MANIFESTE_SPINLOOP).is_file() {
+        return Ok(lister(dossier)?
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "h5"))
+            .collect());
+    }
+    let mut retenus = Vec::new();
+    for sous in lister(dossier)? {
+        let nom = sous.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let brut = sous.join("raw.h5");
+        if !nom.starts_with("acq-") || !brut.is_file() {
+            continue;
+        }
+        let annonce =
+            medoxide_ismrmrd::contrat_annonce(&brut).map_err(|e| ErreurSr(format!("{} : {e}", brut.display())))?;
+        if annonce.is_some() {
+            retenus.push(brut);
+        }
+    }
+    if retenus.is_empty() {
+        return Err(ErreurSr(format!(
+            "{} : séance Spinloop sans acquisition au contrat {} (rôle multiplane)",
+            dossier.display(),
+            medoxide_ismrmrd::CONTRAT_MULTIPLANS
+        )));
+    }
+    Ok(retenus)
 }
 
 /// Ce que [`apparier`] retient d'un fichier ISMRMRD.
@@ -753,5 +796,82 @@ mod tests_apparier {
             ],
             "plus d'une paire",
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_seance {
+    //! Critère 1 de S1.3 (docs/ULF.md) : lecture d'une séance Spinloop importée.
+    use super::{fichiers_ismrmrd, MANIFESTE_SPINLOOP};
+    use hdf5::types::VarLenUnicode;
+    use std::path::{Path, PathBuf};
+
+    fn fixture() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../medoxide-ismrmrd/tests/donnees/spinloop.h5")
+    }
+
+    fn dossier(nom: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("medoxide-seance-{nom}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Copie de la fixture Spinloop à `vers`, avec `acquisition_contract` dans l'en-tête si `contrat`.
+    fn copie(vers: &Path, contrat: bool) {
+        std::fs::create_dir_all(vers.parent().unwrap()).unwrap();
+        std::fs::copy(fixture(), vers).unwrap();
+        if !contrat {
+            return;
+        }
+        let xml = medoxide_ismrmrd::lire(vers).unwrap().xml;
+        let ligne =
+            "<userParameterString><name>acquisition_contract</name><value>multiplane-1</value></userParameterString>";
+        let xml = xml.replacen("<userParameters>", &format!("<userParameters>{ligne}"), 1);
+        let f = hdf5::File::open_rw(vers).unwrap();
+        f.unlink("dataset/xml").unwrap();
+        let v: VarLenUnicode = xml.parse().unwrap();
+        f.new_dataset_builder()
+            .with_data(&ndarray::arr1(&[v]))
+            .create("dataset/xml")
+            .unwrap();
+    }
+
+    #[test]
+    fn dossier_a_plat_comme_avant() {
+        let d = dossier("plat");
+        copie(&d.join("b.h5"), false);
+        copie(&d.join("a.h5"), true);
+        std::fs::write(d.join("notes.txt"), "x").unwrap();
+        assert_eq!(fichiers_ismrmrd(&d).unwrap(), [d.join("a.h5"), d.join("b.h5")]);
+        assert_eq!(
+            medoxide_ismrmrd::contrat_annonce(&d.join("a.h5")).unwrap().as_deref(),
+            Some("multiplane-1")
+        );
+        assert_eq!(medoxide_ismrmrd::contrat_annonce(&d.join("b.h5")).unwrap(), None);
+    }
+
+    #[test]
+    fn seance_garde_les_acquisitions_au_contrat() {
+        let d = dossier("seance");
+        std::fs::write(d.join(MANIFESTE_SPINLOOP), "{}").unwrap();
+        copie(&d.join("acq-01_n-noise-t1w/raw.h5"), false);
+        copie(&d.join("acq-03_mp1-yz-inv/raw.h5"), true);
+        copie(&d.join("acq-02_mp1-yz-reg/raw.h5"), true);
+        copie(&d.join("autre/raw.h5"), true);
+        std::fs::create_dir_all(d.join("acq-04_vide")).unwrap();
+        assert_eq!(
+            fichiers_ismrmrd(&d).unwrap(),
+            [d.join("acq-02_mp1-yz-reg/raw.h5"), d.join("acq-03_mp1-yz-inv/raw.h5")]
+        );
+    }
+
+    #[test]
+    fn seance_sans_contrat_refusee() {
+        let d = dossier("sans");
+        std::fs::write(d.join(MANIFESTE_SPINLOOP), "{}").unwrap();
+        copie(&d.join("acq-01_ref/raw.h5"), false);
+        let e = fichiers_ismrmrd(&d).unwrap_err().0;
+        assert!(e.contains("multiplane-1"), "{e}");
     }
 }
