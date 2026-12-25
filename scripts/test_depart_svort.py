@@ -1,10 +1,15 @@
-"""Tests de la règle de décision de `depart_svort.py` : python scripts/test_depart_svort.py"""
+"""Tests de la règle de décision et du nettoyage des masques de `depart_svort.py` : python scripts/test_depart_svort.py"""
 
 import os
 import sys
+import tempfile
+from types import SimpleNamespace
+
+import nibabel as nib
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from depart_svort import decision, resumer  # noqa: E402
+from depart_svort import decision, entrees, nettoyer_masques, plus_grande_composante, resumer  # noqa: E402
 
 
 def r(q2=0.05, etendue=0.03, juge=0.02, ok=True):
@@ -33,4 +38,27 @@ def proche(s, q2, etendue, juge):
 
 assert proche(resumer(m, "svort"), 0.11, 0.04, 0.03)
 assert proche(resumer(m, "svort_libre"), 0.15, 0.02, -0.01), "la meilleure des deux références compte, pour chaque mesure"
+# deux moitiés jointes par un coin (26 voisins) l'emportent sur un îlot plus gros que chacune
+masque = np.zeros((12, 12, 12), dtype=bool)
+masque[4:6, 4:6, 4:6] = masque[6:8, 6:8, 6:8] = True
+cerveau = masque.copy()
+masque[0:1, 0:3, 0:4] = True
+assert np.array_equal(plus_grande_composante(masque), cerveau)
+egaux = np.zeros((5, 5, 5), dtype=bool)
+egaux[0, 0, 0] = egaux[4, 4, 4] = True
+assert plus_grande_composante(egaux)[0, 0, 0] and plus_grande_composante(egaux).sum() == 1
+
+with tempfile.TemporaryDirectory() as t:
+    anat, derive = f"{t}/jeu/sub-x/ses-1/anat", f"{t}/jeu/derivatives/medx-fetalbet/sub-x/ses-1/anat"
+    os.makedirs(anat)
+    os.makedirs(derive)
+    affine = np.diag([-0.8, 0.8, 3.5, 1.0])
+    original = f"{derive}/sub-x_ses-1_acq-trufiax_run-1_desc-brain_mask.nii.gz"
+    nib.save(nib.Nifti1Image(masque.astype(np.uint8), affine), f"{anat}/sub-x_ses-1_acq-trufiax_run-1_T2w.nii.gz")
+    nib.save(nib.Nifti1Image(masque.astype(np.uint8), affine), original)
+    args = SimpleNamespace(racine=f"{t}/jeu", sortie=f"{t}/sortie")
+    nettoyer_masques(args, "sub-x")
+    (copie,) = entrees(args, "sub-x")[1]
+    assert np.array_equal(np.asarray(nib.load(copie).dataobj) > 0, cerveau) and np.allclose(nib.load(copie).affine, affine)
+    assert np.array_equal(np.asarray(nib.load(original).dataobj) > 0, masque), "l'original reste intact"
 print("ok")

@@ -19,6 +19,10 @@ sans lui. Un bon départ pourrait donc être défait par l'affinage par défaut,
 Le volume jugé est refait de la même façon pour tous les bras, aux poses finales figées et calées sur l'en-tête (`--poses-externes`,
 couverture minimale 1 comme l'exige le juge) : ni le repère ni la fin de la chaîne ne diffèrent d'un bras à l'autre.
 
+Masques : tous les bras, SVoRT et Q2 lisent des copies réduites à la plus grande composante connexe (`<sortie>/<sujet>/masques/`, originaux
+intacts). medx écarte déjà les îlots de lui-même, mais NeSVoR non : un îlot loin du cerveau décentre sa fenêtre de 128 mm, et le réseau verrait
+un cerveau tronqué.
+
 Mesures : Q2, concordance aux intersections, tous les stacks, mêmes coupes pour tous (`intersection_consistency.py`) ; juge, NCC moyenne
 des coupes du stack mis de côté recalées contre le volume qui ne les a pas vues (`judge_a_volume_with_a_held_out_stack`) ; netteté.
 
@@ -50,7 +54,9 @@ import subprocess
 import sys
 import time
 
+import nibabel as nib
 import numpy as np
+from scipy.ndimage import label
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPTS)
@@ -73,6 +79,40 @@ def lancer(commande, journal, **options):
     return code
 
 
+def plus_grande_composante(masque):
+    """Comme `BrainMask` de medoxide-svr : 26 voisins, à taille égale la première rencontrée (ordre x, y, z)."""
+    etiquettes, n = label(masque, structure=np.ones((3, 3, 3)))
+    if n == 0:
+        return np.zeros(masque.shape, dtype=bool)
+    return etiquettes == 1 + np.argmax(np.bincount(etiquettes.ravel())[1:])
+
+
+def entrees(args, sujet):
+    """Stacks du sujet et chemins des copies nettoyées de leurs masques (écrites par `nettoyer_masques`)."""
+    from f52_matrice import stacks_du_sujet
+
+    stacks, masques = stacks_du_sujet(args.racine, sujet)
+    return stacks, [f"{args.sortie}/{sujet}/masques/{os.path.basename(m)}" for m in masques]
+
+
+def nettoyer_masques(args, sujet):
+    from f52_matrice import stacks_du_sujet
+
+    for original, copie in zip(stacks_du_sujet(args.racine, sujet)[1], entrees(args, sujet)[1]):
+        image = nib.load(original)
+        brut = np.asarray(image.dataobj) != 0  # même seuil que medx
+        garde = plus_grande_composante(brut)
+        if not garde.any():
+            raise SystemExit(f"masque vide : {original}")
+        entete = image.header.copy()
+        entete.set_data_dtype(np.uint8)
+        entete.set_slope_inter(1, 0)
+        os.makedirs(os.path.dirname(copie), exist_ok=True)
+        nib.save(nib.Nifti1Image(garde.astype(np.uint8), image.affine, entete), copie)
+        etendue = max((np.ptp(np.nonzero(garde)[a]) + 1) * image.header.get_zooms()[a] for a in range(3))
+        print(f"{sujet} {os.path.basename(copie)} : {brut.sum() - garde.sum()} voxels d'îlots écartés, étendue {etendue:.0f} mm", flush=True)
+
+
 def commande_svort(args, stacks, masques, dossier):
     return [args.python_nesvor, "-m", "nesvor.cli.main", "register", "--input-stacks", *stacks, "--stack-masks", *masques,
             "--registration", "svort-only", "--svort-version", "v2", "--device", str(args.device_nesvor), "--verbose", "2",
@@ -85,9 +125,7 @@ def commande_recon(args, stacks, masques, volume, poses, options):
 
 def taches(args, sujet):
     """[(nom, sortie attendue, commande, options de subprocess)], dans l'ordre des dépendances."""
-    from f52_matrice import stacks_du_sujet
-
-    stacks, masques = stacks_du_sujet(args.racine, sujet)
+    stacks, masques = entrees(args, sujet)
     n = len(stacks)
     if n < 3:
         raise SystemExit(f"{sujet} : {n} stacks, il en faut au moins 3")
@@ -126,10 +164,10 @@ def juger(args, sujet, h, volume):
 
 def mesurer(args, sujet):
     """{bras: {q2, juge, nettete}} d'un sujet ; le bras `identite` (en-tête sans correction) n'a que Q2."""
-    from f52_matrice import lire_calees, nettete, stacks_du_sujet
+    from f52_matrice import lire_calees, nettete
     from intersection_consistency import Jeu, concordance
 
-    stacks, masques = stacks_du_sujet(args.racine, sujet)
+    stacks, masques = entrees(args, sujet)
     d = f"{args.sortie}/{sujet}"
     poses = {b: lire_calees(f"{d}/tous/{b}.tsv", stacks) for b in BRAS}
     communes = sorted(set.intersection(*(set(p) for p in poses.values())))
@@ -221,6 +259,8 @@ def main():
 
     tous = args.sujets + args.temoins
     for sujet in tous:
+        if not args.plan:
+            nettoyer_masques(args, sujet)
         for nom, attendu, commande, options in taches(args, sujet):
             if os.path.exists(attendu):
                 continue
