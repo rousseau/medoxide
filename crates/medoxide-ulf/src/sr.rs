@@ -542,28 +542,96 @@ pub fn ecrire_recalage(chemin: &Path, recalages: &BTreeMap<String, Recalage>) ->
     Ok(())
 }
 
-/// Paires (reg, inv) de chaque plan parmi les fichiers ISMRMRD `.h5` d'un dossier, selon le plan et la polarité de
-/// lecture lus dans les fichiers. Refuse un plan qui a plus d'une acquisition de chaque polarité.
+/// Paires (reg, inv) de chaque plan parmi les fichiers ISMRMRD `.h5` d'un dossier. Fichiers au contrat multiplane-1
+/// (ADR 0029 de Spinloop) : appariés par `pair` ; sinon par le plan et la polarité de lecture lus dans les fichiers
+/// (séances antérieures au contrat). Voir [`apparier`] pour les refus.
 pub fn paires_du_dossier(
     dossier: &Path,
 ) -> Result<BTreeMap<String, (std::path::PathBuf, std::path::PathBuf)>, ErreurSr> {
-    use medoxide_ismrmrd::Polarite;
-    let mut vus: BTreeMap<String, [Vec<std::path::PathBuf>; 2]> = BTreeMap::new();
     let mut fichiers: Vec<_> = std::fs::read_dir(dossier)
         .map_err(|e| ErreurSr(format!("{} : {e}", dossier.display())))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "h5"))
         .collect();
     fichiers.sort();
+    let mut lus = Vec::new();
     for f in fichiers {
         let a = medoxide_ismrmrd::lire(&f).map_err(|e| ErreurSr(format!("{} : {e:?}", f.display())))?;
-        let (Some(plan), Some(pol)) = (crate::entrees::plan_de(&a), a.polarite_lecture) else {
-            return erreur(format!("{} : plan ou polarité de lecture absents", f.display()));
-        };
-        let i = if pol == Polarite::Normale { 0 } else { 1 };
-        vus.entry(plan).or_default()[i].push(f);
+        lus.push(FichierLu {
+            plan: crate::entrees::plan_de(&a),
+            polarite: a.polarite_lecture,
+            multiplans: a.multiplans,
+            chemin: f,
+        });
     }
+    apparier(lus)
+}
+
+/// Ce que [`apparier`] retient d'un fichier ISMRMRD.
+#[derive(Debug, Clone)]
+pub struct FichierLu {
+    /// Chemin du fichier.
+    pub chemin: std::path::PathBuf,
+    /// Plan (contrat, `plane` de fmi, ou deux premiers axes de `axes`).
+    pub plan: Option<String>,
+    /// Polarité de la lecture.
+    pub polarite: Option<medoxide_ismrmrd::Polarite>,
+    /// Champs du contrat multiplane-1, s'il est porté.
+    pub multiplans: Option<medoxide_ismrmrd::Multiplans>,
+}
+
+/// Apparie des fichiers lus en (reg, inv) par plan. Avec le contrat multiplane-1 : une paire = exactement une `reg` et
+/// une `inv` de même `pair` et même plan. Sans contrat : une acquisition de chaque polarité par plan. Refuse un mélange
+/// de fichiers avec et sans contrat, et deux paires du même plan.
+pub fn apparier(
+    fichiers: Vec<FichierLu>,
+) -> Result<BTreeMap<String, (std::path::PathBuf, std::path::PathBuf)>, ErreurSr> {
+    use medoxide_ismrmrd::Polarite;
+    let avec_contrat = fichiers.iter().filter(|f| f.multiplans.is_some()).count();
+    if avec_contrat != 0 && avec_contrat != fichiers.len() {
+        return erreur(format!(
+            "{avec_contrat} fichier(s) au contrat {} et {} sans : mélange refusé",
+            medoxide_ismrmrd::CONTRAT_MULTIPLANS,
+            fichiers.len() - avec_contrat
+        ));
+    }
+    let indice = |p: Polarite| if p == Polarite::Normale { 0 } else { 1 };
     let mut out = BTreeMap::new();
+    if avec_contrat > 0 {
+        // clé : identifiant de paire ; valeur : plan, fichiers [reg, inv]
+        let mut paires: BTreeMap<String, (String, [Vec<std::path::PathBuf>; 2])> = BTreeMap::new();
+        for f in fichiers {
+            let m = f.multiplans.expect("compté plus haut");
+            let e = paires
+                .entry(m.paire.clone())
+                .or_insert_with(|| (m.plan.clone(), Default::default()));
+            if e.0 != m.plan {
+                return erreur(format!("paire {} : plans {} et {}", m.paire, e.0, m.plan));
+            }
+            e.1[indice(m.polarite)].push(f.chemin);
+        }
+        for (paire, (plan, [reg, inv])) in paires {
+            if reg.len() != 1 || inv.len() != 1 {
+                return erreur(format!(
+                    "paire {paire} : {} reg et {} inv, une de chaque attendue",
+                    reg.len(),
+                    inv.len()
+                ));
+            }
+            if out.contains_key(&plan) {
+                return erreur(format!("plan {plan} : plus d'une paire (dont {paire})"));
+            }
+            out.insert(plan, (reg[0].clone(), inv[0].clone()));
+        }
+        return Ok(out);
+    }
+    let mut vus: BTreeMap<String, [Vec<std::path::PathBuf>; 2]> = BTreeMap::new();
+    for f in fichiers {
+        let (Some(plan), Some(pol)) = (f.plan, f.polarite) else {
+            return erreur(format!("{} : plan ou polarité de lecture absents", f.chemin.display()));
+        };
+        vus.entry(plan).or_default()[indice(pol)].push(f.chemin);
+    }
     for (plan, [reg, inv]) in vus {
         if reg.len() != 1 || inv.len() != 1 {
             return erreur(format!(
@@ -623,4 +691,67 @@ pub fn plans_depuis_dossiers(
         });
     }
     Ok(plans)
+}
+
+#[cfg(test)]
+mod tests_apparier {
+    //! Critère 3 de S1.2 (docs/ULF.md) : appariement par `pair` avec le contrat multiplane-1.
+    use super::{apparier, FichierLu};
+    use medoxide_ismrmrd::{Multiplans, Polarite};
+
+    fn f(nom: &str, plan: &str, pol: Polarite, paire: Option<&str>) -> FichierLu {
+        FichierLu {
+            chemin: nom.into(),
+            plan: Some(plan.into()),
+            polarite: Some(pol),
+            multiplans: paire.map(|p| Multiplans {
+                plan: plan.into(),
+                polarite: pol,
+                paire: p.into(),
+                serie: "mp1".into(),
+            }),
+        }
+    }
+    use Polarite::{Inversee as I, Normale as N};
+
+    #[test]
+    fn par_paire() {
+        let out = apparier(vec![
+            f("a", "yz", I, Some("p-yz")),
+            f("b", "xy", N, Some("p-xy")),
+            f("c", "yz", N, Some("p-yz")),
+            f("d", "xy", I, Some("p-xy")),
+        ])
+        .unwrap();
+        assert_eq!(out["yz"], ("c".into(), "a".into()));
+        assert_eq!(out["xy"], ("b".into(), "d".into()));
+    }
+
+    #[test]
+    fn sans_contrat_comme_avant() {
+        let out = apparier(vec![f("a", "yz", N, None), f("b", "yz", I, None)]).unwrap();
+        assert_eq!(out["yz"], ("a".into(), "b".into()));
+    }
+
+    fn refus(v: Vec<FichierLu>, mot: &str) {
+        let e = apparier(v).unwrap_err().to_string();
+        assert!(e.contains(mot), "« {mot} » absent de : {e}");
+    }
+
+    #[test]
+    fn refus_contrat() {
+        refus(vec![f("a", "yz", N, Some("p")), f("b", "yz", I, None)], "mélange");
+        refus(vec![f("a", "yz", N, Some("p")), f("b", "xy", I, Some("p"))], "plans");
+        refus(vec![f("a", "yz", N, Some("p")), f("b", "yz", N, Some("p"))], "2 reg");
+        refus(vec![f("a", "yz", N, Some("p"))], "0 inv");
+        refus(
+            vec![
+                f("a", "yz", N, Some("p")),
+                f("b", "yz", I, Some("p")),
+                f("c", "yz", N, Some("q")),
+                f("d", "yz", I, Some("q")),
+            ],
+            "plus d'une paire",
+        );
+    }
 }

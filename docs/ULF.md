@@ -3309,3 +3309,31 @@ probables, non départagées :
 On garde la SR d'une séance. Une suite éventuelle demanderait d'affiner les poses par plan et par séance dans la SR et de
 mettre la GNL dans R_p ; elle n'est pas engagée. Le code (`seances`, `ulf_sr_seances`) reste, sans effet sur la chaîne
 d'une séance.
+
+## S1.2 : lecture des séances au contrat multiplane-1 (2026-12-25)
+
+L'ADR 0029 de Spinloop (acceptée le 2026-12-03) fixe ce qu'une acquisition destinée à la reconstruction multi-plans porte
+dans ses paramètres utilisateur : `acquisition_contract` = `multiplane-1`, puis `plane` (`yz`, `xy`, `zx`), `polarity`
+(`reg` : lecture +, `inv` : lecture −), `pair` et `series`. Jusqu'ici, medoxide déduisait le plan des deux premiers axes de
+`axes` et la polarité de `read_sign` ; cette lecture reste celle des séances antérieures au contrat (« à leurs risques »).
+
+### Ce qui change
+- `medoxide-ismrmrd` lit le contrat quand `acquisition_contract` est présent : `plane`, `polarity`, `pair`, `series` vont dans
+  `Acquisition::multiplans`, et `plane` dans `Acquisition::plan`.
+- `paires_du_dossier` apparie par `pair` quand les fichiers portent le contrat, et par plan sinon (inchangé).
+- Hors de cette étape : `noise_ref`, `calibration_sha256`, `encoding_scale_xyz`, `tuning_id`, `partial_fourier` et les autres
+  champs de la section 2 de l'ADR (lus plus tard, quand une étape s'en servira) ; le contrôle « une série a ses trois plans »
+  (la séance du 27/11 n'a qu'un plan : medoxide doit encore accepter un plan seul).
+
+### Critères (écrits avant le code)
+1. **Lecture** : un fichier au contrat donne `plan`, polarité, `pair` et `series` exactement comme écrits ; un fichier sans
+   `acquisition_contract` est lu comme avant (fixture `spinloop.h5` et ses valeurs attendues inchangées).
+2. **Refus** (message qui nomme le champ), chacun couvert par un test :
+   (a) `acquisition_contract` autre que `multiplane-1` ;
+   (b) un des quatre champs absent ou vide ; `plane` hors de `yz`, `xy`, `zx` ; `polarity` hors de `reg`, `inv` ;
+   (c) `plane` ≠ les deux premiers caractères de `axes` ;
+   (d) `polarity` en désaccord avec `read_sign` (`reg` ↔ 1, `inv` ↔ −1), ou `read_sign` absent.
+3. **Appariement** : avec le contrat, une paire = exactement une `reg` et une `inv` de même `pair` et même `plane` ; refus
+   sinon, et refus d'un dossier qui mêle fichiers au contrat et fichiers sans contrat. Deux paires du même plan dans un
+   dossier sont refusées (la chaîne prend un plan une fois). Les clés de sortie restent les noms de plans.
+4. **Pas de régression** : `cargo test -p medoxide-ismrmrd -p medoxide-ulf` vert ; `cargo clippy -D warnings` vert.
