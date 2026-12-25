@@ -1,0 +1,15 @@
+# Configuration de `cargo audit` (.github/workflows/audit.yml).
+# N'ignorer un avis que si le code visé n'est pas compilé chez nous, et dire pourquoi.
+[advisories]
+ignore = [
+    # zip 0.6.6 et zstd-safe 5.0.2 : dépendances de tch / torch-sys (backend LibTorch de Burn), présentes dans
+    # Cargo.lock mais jamais compilées (aucune feature de ce dépôt n'active tch : `cargo tree -i zip` est vide).
+    # À retirer quand Burn ne les référence plus.
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0548",
+    "RUSTSEC-2026-0403",
+]

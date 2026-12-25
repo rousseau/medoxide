@@ -1,0 +1,31 @@
+name: Audit
+
+# Avis de sécurité RustSec sur les dépendances de Cargo.lock (`cargo audit`, exceptions motivées dans
+# .cargo/audit.toml) : à chaque changement des dépendances, et chaque lundi pour les avis publiés entre-temps.
+# Séparé de la CI : un nouvel avis ne bloque pas une PR qui ne touche pas aux dépendances.
+
+on:
+  push:
+    branches: [main]
+    paths: ["**/Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["**/Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: true
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
