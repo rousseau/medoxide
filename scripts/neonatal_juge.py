@@ -9,7 +9,7 @@ Trois bras, chacun reconstruit **sans** la pile retirée, puis jugé sur les mê
 Les images restent sur la machine qui les héberge. Les sorties par séance (journaux, volumes, tables du juge) vont dans
 `--travail`, hors git ; seul `agrege` écrit un tableau sans identifiant, par clé anonyme.
 
-  python neonatal_juge.py lance  --bids B --neosr N --medx M --fetalbet F --seances S.tsv --cles S03 S05 … --travail T
+  python neonatal_juge.py lance  --bids B --neosr N --medx M --fetalbet F --seances S.tsv --cles CLE … --travail T
   python neonatal_juge.py complet (mêmes arguments)      # toutes les piles, pour regarder les volumes
   python neonatal_juge.py agrege --travail T --seances S.tsv
 
