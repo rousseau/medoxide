@@ -123,6 +123,19 @@ pub fn profils_lecture(profil: &[f64], n_hr: usize) -> [Vec<f64>; 2] {
     [Acq::Reg, Acq::Inv].map(|a| profil_lecture(&profil_miroir(profil, a), n_hr))
 }
 
+/// Profil commun aux deux acquisitions, √(p_reg p_inv) : à utiliser quand [`mettre_a_jour`] estime les gains reg / inv.
+/// Ces gains portent déjà le rapport p_reg / p_inv mesuré sur les données ; multiplier ensuite chaque acquisition par son
+/// propre profil compterait ce rapport deux fois. La moyenne géométrique ne garde que la part commune, que les gains
+/// (de produit 1) ne portent pas.
+pub fn profils_paire(profils: &[Vec<f64>; 2]) -> [Vec<f64>; 2] {
+    let p: Vec<f64> = profils[0]
+        .iter()
+        .zip(&profils[1])
+        .map(|(a, b)| (a * b).sqrt())
+        .collect();
+    [p.clone(), p]
+}
+
 /// Multiplie les sensibilités (reg, inv) par le profil de lecture de chaque acquisition (`profils` : n_hr valeurs
 /// chacun, axe 0 de la grille fine ; [`profils_lecture`]).
 pub fn appliquer_profil(c: &[Complexe<3>; 2], profils: &[Vec<f64>; 2]) -> [Complexe<3>; 2] {

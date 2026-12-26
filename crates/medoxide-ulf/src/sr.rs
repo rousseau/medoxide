@@ -26,7 +26,7 @@ use crate::operateur::Complexe;
 use crate::operateur_sr::OperateurSr;
 use crate::poids::{poids_zone, PonderationK, AXE_X_REF};
 use crate::reechantillonnage::{Recalage, Reechantillonneur};
-use crate::sensibilites::{profils_lecture, sensibilites_initiales};
+use crate::sensibilites::{profils_lecture, profils_paire, sensibilites_initiales};
 use crate::separable::interpoler;
 
 /// Ordre des plans (`mo_sr1mm` trie les plans ainsi ; σ_ref et σ_y viennent du premier). Un plan est nommé par les
@@ -153,6 +153,9 @@ pub struct ReglagesSr {
     pub gnl: Option<ReglagesGnl>,
     /// Acquisitions écartées de l'attache : (plan, 0 pour reg ou 1 pour inv). Elles servent encore aux sensibilités.
     pub exclues: Vec<(String, usize)>,
+    /// Profil de lecture commun à reg et inv ([`profils_paire`]) quand le rapport d'intensité reg / inv est déjà estimé
+    /// sur les données (`hqs.gain`) ; `false` (défaut, fmi) : un profil par acquisition, multiplié par ce gain.
+    pub profil_paire: bool,
 }
 
 /// GNL de la SR : modèle (avec son `l_min`) et coupure facultative (x_max, raccord en mm, `--gnl-xmax` de G0).
@@ -171,6 +174,7 @@ impl Default for ReglagesSr {
             alphas: vec![1.0, 0.5],
             gnl: None,
             exclues: Vec::new(),
+            profil_paire: false,
         }
     }
 }
@@ -355,6 +359,7 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
             Some(s) => s + ri,
             None => ri,
         });
+        let profils = profils_lecture(&bruit.profil, dims_hr[0]);
         out.push(PlanSr {
             r,
             op,
@@ -364,7 +369,11 @@ pub fn assembler(plans: &[PlanEntree], reglages: &ReglagesSr, device: &Device) -
                 complexe_vers(&e.k_reg, device, dtype),
                 complexe_vers(&e.k_inv, device, dtype),
             ],
-            profil: Some(profils_lecture(&bruit.profil, dims_hr[0])),
+            profil: Some(if reglages.profil_paire && reglages.hqs.gain {
+                profils_paire(&profils)
+            } else {
+                profils
+            }),
         });
         profils_bruit.push(bruit.profil.clone());
         acqs.push(acq);

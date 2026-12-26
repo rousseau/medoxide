@@ -5,7 +5,8 @@
 //!         <dossier ISMRMRD> <recalage.h5 | calcul> <dossier de sortie> [--etape1 <dossier>] [--sans-a-priori] \
 //!         [--dispositif cpu|wgpu|cuda] [--graine n] [--iterations n] [--sans-deformation] \
 //!         [--gnl <modèle.json> [--gnl-sha256 h] [--gnl-signes sx,sy,sz] [--gnl-centre x,y,z] [--gnl-limite-x mm]
-//!          [--gnl-sans-lineaire]] [--orientation PLI] [--robuste c [--robuste-debut k]] [--exclure plan:reg|inv]
+//!          [--gnl-sans-lineaire]] [--orientation PLI] [--robuste c [--robuste-debut k]] [--exclure plan:reg|inv] \
+//!         [--profil-paire]
 //!
 //! - `<dossier ISMRMRD>` : une acquisition normale et une inversée par plan (plan et polarité lus dans les fichiers) ;
 //! - `<recalage.h5>` : `scripts/recalage_h5.py` ; les plans retenus sont ceux du recalage ; `calcul` : recalage
@@ -24,6 +25,8 @@
 //!   `--robuste-debut` (défaut 4) ; facteurs finaux dans `facteurs_robustes.h5`.
 //! - `--exclure plan:reg|inv` (répétable) : écarte cette acquisition de l'attache (poids nul ; elle sert encore aux
 //!   sensibilités), par exemple un volume abîmé par un repliement.
+//! - `--profil-paire` : même profil de lecture pour reg et inv ; leur rapport d'intensité vient des seuls gains estimés
+//!   sur les données (sans l'option, il est compté deux fois, comme dans fmi).
 //! - `--orientation` : vers où croît chaque indice de la grille de référence (lettres R, L, A, P, S, I) ; les volumes
 //!   portent alors une affine RAS+ (sans elle : identité).
 //!
@@ -59,6 +62,7 @@ struct Options {
     orientation: Option<[char; 3]>,
     robuste: Option<medoxide_ulf::robuste::ReglagesRobustes>,
     exclues: Vec<(String, usize)>,
+    profil_paire: bool,
 }
 
 fn trois(texte: &str) -> [f64; 3] {
@@ -88,6 +92,7 @@ fn options() -> Options {
         orientation: None,
         robuste: None,
         exclues: Vec::new(),
+        profil_paire: false,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -117,6 +122,7 @@ fn options() -> Options {
                 };
                 o.exclues.push((plan.to_string(), a));
             }
+            "--profil-paire" => o.profil_paire = true,
             "--robuste-debut" => {
                 let r = o.robuste.get_or_insert_with(Default::default);
                 r.debut = args.next().expect("itération").parse().expect("entier");
@@ -174,6 +180,7 @@ fn main() {
     }
     options.sr.hqs.robuste = o.robuste.clone();
     options.sr.exclues = o.exclues.clone();
+    options.sr.profil_paire = o.profil_paire;
     let lancement = Lancement {
         outil: "ulf_sr".into(),
         version: env!("CARGO_PKG_VERSION").into(),

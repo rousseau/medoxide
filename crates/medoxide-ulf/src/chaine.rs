@@ -449,6 +449,7 @@ fn provenance(
                             .collect(),
                     ),
                 ),
+                ("pair_readout_profile", Json::Bool(options.sr.profil_paire)),
                 ("deformation", Json::Bool(options.deformation)),
                 ("stage1", options.etape1.as_deref().map_or(Json::Null, chemin)),
                 ("registration", options.recalage.as_deref().map_or(Json::Null, chemin)),
@@ -628,6 +629,9 @@ pub fn executer(
             "acquisition écartée de l'attache : {p} {}",
             if *a == 0 { "reg" } else { "inv" }
         ));
+    }
+    if reglages.profil_paire {
+        journal("profil de lecture commun à reg et inv".into());
     }
     if let Some(rr) = &reglages.hqs.robuste {
         journal(format!(
