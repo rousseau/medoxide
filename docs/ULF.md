@@ -3359,3 +3359,7 @@ qui ne contienne que les six fichiers : il fallait les rassembler à la main.
    refus qui nomme `multiplane-1` (tests `tests_seance`).
 2. Sur la première séance jouée par `seance_multiplans`, `medx ulf <dossier de séance> -o <sortie>` va jusqu'au volume
    super-résolu sans copie à la main (à faire après la séance).
+
+Sur la PGX ou la RTX, la même lecture passe par `lance` : `scripts/ulf_seance.sh garage:spinloop/exams/<…>/ses-<…>`
+copie la séance depuis Garage, compile medx, prépare l'a priori et écrit la sortie de `medx ulf` dans `$SORTIE/ulf`
+(préférer la PGX : sur la RTX, étape 1 et recalage dans un même processus manquent de mémoire).
