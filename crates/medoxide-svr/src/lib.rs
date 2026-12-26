@@ -949,16 +949,30 @@ pub fn read_stacks(chemins: &[PathBuf]) -> Result<Vec<Stack>, SvrError> {
 /// `SliceTiming` du fichier JSON voisin d'un stack NIfTI (`pile.nii.gz` ou `pile.nii` → `pile.json`) : instants d'acquisition des coupes, indexés par coupe.
 /// `None` si le JSON est absent, illisible, sans clé `SliceTiming`, ou si cette clé n'est pas une liste de nombres : l'ordre d'acquisition est alors inconnu (pas une erreur : beaucoup de stacks n'ont pas ce champ).
 pub fn read_slice_timing(chemin: &Path) -> Option<Vec<f64>> {
-    let nom = chemin.file_name()?.to_str()?;
-    let base = nom.strip_suffix(".nii.gz").or_else(|| nom.strip_suffix(".nii"))?;
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(chemin.with_file_name(format!("{base}.json"))).ok()?).ok()?;
     // `collect` rassemble des `Option<f64>` en un `Option<Vec<f64>>` : `None` dès qu'une valeur n'est pas un nombre.
-    json.get("SliceTiming")?
+    json_voisin(chemin)?
+        .get("SliceTiming")?
         .as_array()?
         .iter()
         .map(|v| v.as_f64())
         .collect()
+}
+
+/// `SliceThickness` (mm) du fichier JSON voisin d'un stack NIfTI : l'épaisseur excitée, plus petite que l'espacement entre coupes quand
+/// l'acquisition laisse un écart (`SpacingBetweenSlices > SliceThickness`). `None` si le JSON est absent, illisible, sans cette clé, ou si
+/// sa valeur n'est pas un nombre fini strictement positif : l'appelant retombe sur l'espacement.
+pub fn read_slice_thickness(chemin: &Path) -> Option<f64> {
+    json_voisin(chemin)?
+        .get("SliceThickness")?
+        .as_f64()
+        .filter(|e| e.is_finite() && *e > 0.0)
+}
+
+/// Contenu du fichier JSON voisin d'un NIfTI (`pile.nii.gz` ou `pile.nii` → `pile.json`), ou `None` s'il est absent ou illisible.
+fn json_voisin(chemin: &Path) -> Option<serde_json::Value> {
+    let nom = chemin.file_name()?.to_str()?;
+    let base = nom.strip_suffix(".nii.gz").or_else(|| nom.strip_suffix(".nii"))?;
+    serde_json::from_str(&std::fs::read_to_string(chemin.with_file_name(format!("{base}.json"))).ok()?).ok()
 }
 
 /// Un stack : un volume 3D de coupes 2D, avec sa géométrie voxel → monde.
@@ -974,6 +988,7 @@ pub struct Stack {
     spacing: [f64; 3],
     mask: Option<BrainMask>,
     slice_times: Option<Vec<f64>>,
+    slice_thickness: Option<f64>,
 }
 
 impl Stack {
@@ -1048,6 +1063,7 @@ impl Stack {
             spacing: normes,
             mask: None,
             slice_times: None,
+            slice_thickness: None,
         })
     }
 
@@ -1183,6 +1199,19 @@ impl Stack {
         self.slice_times.as_deref()
     }
 
+    /// Fixe l'épaisseur des coupes (mm), à la place de l'espacement : elle ne sert qu'à la PSF hors plan ([`Slice::psf`]), jamais à la
+    /// position des coupes, qui reste celle de l'affine.
+    ///
+    /// # Panique
+    /// Si `epaisseur_mm` n'est pas finie et strictement positive ([`read_slice_thickness`] ne rend que de telles valeurs).
+    pub fn set_slice_thickness(&mut self, epaisseur_mm: f64) {
+        assert!(
+            epaisseur_mm.is_finite() && epaisseur_mm > 0.0,
+            "épaisseur de coupe invalide : {epaisseur_mm}"
+        );
+        self.slice_thickness = Some(epaisseur_mm);
+    }
+
     /// Masque cérébral attaché, s'il y en a un.
     pub fn brain_mask(&self) -> Option<&BrainMask> {
         self.mask.as_ref()
@@ -1291,15 +1320,16 @@ impl<'a> Slice<'a> {
         self.colonne_mobile(2).normalize()
     }
 
-    /// Épaisseur de la coupe en mm : l'espacement entre coupes (NIfTI-1 n'a pas de champ
-    /// d'épaisseur ; hypothèse vérifiée sans écart sur les 96 stacks du jeu de développement).
+    /// Épaisseur de la coupe en mm : celle fixée par [`Stack::set_slice_thickness`], sinon l'espacement entre coupes (NIfTI-1 n'a
+    /// pas de champ d'épaisseur ; hypothèse vérifiée sans écart sur les 96 stacks du jeu de développement, fausse quand
+    /// l'acquisition laisse un écart entre coupes).
     pub fn thickness(&self) -> f64 {
-        self.stack.spacing()[2]
+        self.stack.slice_thickness.unwrap_or(self.stack.spacing()[2])
     }
 
     /// PSF de la coupe : gaussienne orientée selon (u, v, normale), de FWHM `1,2 ×` la taille du pixel dans le
     /// plan ([`PSF_INPLANE_FWHM_FACTOR`], par axe) et égale à l'[épaisseur](Slice::thickness) hors plan ;
-    /// `σ = FWHM / 2,3548`. L'épaisseur est `pixdim[3]` : le JSON n'est jamais consulté.
+    /// `σ = FWHM / 2,3548`. Le JSON n'est jamais consulté ici.
     pub fn psf(&self) -> Psf {
         let s = self.stack.spacing();
         let [u, v] = self.in_plane_axes();
@@ -1637,6 +1667,30 @@ mod tests {
         let f = t.fichier("coupes.nii.gz");
         ecrire_3d(&f, &en_tete(lignes, pixdim, 1));
         Stack::read(&f).unwrap()
+    }
+
+    /// Une épaisseur fixée ne change que l'écart type hors plan de la PSF : ni la position des coupes, ni la PSF dans le plan ; les copies
+    /// du stack la gardent.
+    #[test]
+    fn a_given_slice_thickness_only_changes_the_through_plane_psf() {
+        let t = Temp::new("epaisseur");
+        let nominal = stack_synthetique(&t, DIAG, [1.0, 2.0, 3.0]);
+        let mut fin = nominal.clone();
+        fin.set_slice_thickness(2.0);
+        let (a, b) = (nominal.slice(1).unwrap(), fin.slice(1).unwrap());
+        assert_eq!((a.thickness(), b.thickness()), (3.0, 2.0));
+        assert_eq!(a.affine(), b.affine());
+        assert_eq!(fin.spacing(), nominal.spacing());
+        assert_eq!(a.psf().sigma()[..2], b.psf().sigma()[..2]);
+        assert!((b.psf().sigma()[2] - 2.0 / FWHM_PER_SIGMA).abs() < 1e-14);
+        assert_eq!(fin.without_slices(&[0]).slice(1).unwrap().thickness(), 2.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "épaisseur de coupe invalide")]
+    fn a_non_positive_slice_thickness_is_rejected() {
+        let t = Temp::new("epaisseur_nulle");
+        stack_synthetique(&t, DIAG, [1.0, 2.0, 3.0]).set_slice_thickness(0.0);
     }
 
     #[test]
@@ -3425,6 +3479,17 @@ mod tests {
             assert_eq!(read_slice_timing(&t.fichier(&format!("{nom}.nii.gz"))), None, "{nom}");
         }
         assert_eq!(read_slice_timing(&t.fichier("a.txt")), None, "pas un NIfTI");
+        assert_eq!(read_slice_thickness(&t.fichier("a.nii.gz")), Some(3.5));
+        assert_eq!(read_slice_thickness(&t.fichier("b.nii")), Some(3.5), "extension .nii");
+        ecrire("f.json", r#"{"SliceThickness": 0}"#);
+        ecrire("g.json", r#"{"SliceThickness": "3.5"}"#);
+        for nom in ["c", "d", "f", "g", "absent"] {
+            assert_eq!(
+                read_slice_thickness(&t.fichier(&format!("{nom}.nii.gz"))),
+                None,
+                "{nom}"
+            );
+        }
         let mut h = en_tete(
             [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
             [1.0, 1.0, 1.0],

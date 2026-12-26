@@ -288,6 +288,13 @@ Un creux de signal est une coupe dont le signal moyen est inférieur à 0,6 fois
 
 `score_before` est donc un indicateur grossier du mouvement, pas un classificateur fiable de coupe à coupe ; les motifs du contrôle (masque, partenaires, creux de signal) sont, eux, validés. Les défauts injectés sont des défauts d'intensité simples : le contrôle ne détecte pas d'artefacts d'image (rayures, repliement, bruit), qui n'ont pas été traités.
 
+## Épaisseur de coupe et écart entre coupes : `--slice-thickness auto`
+
+Par défaut, la PSF hors plan prend l'espacement entre coupes comme épaisseur (coupes jointives). Quand l'acquisition
+laisse un écart entre coupes, cette épaisseur est trop grande et le modèle floute trop. `medx svr recon
+--slice-thickness auto` lit `SliceThickness` dans le JSON voisin de chaque stack ; un stack sans cette clé garde
+l'espacement. La position des coupes ne change pas.
+
 ## Décrire des stacks : `medx svr info`
 
 Avant de reconstruire, `medx svr info` affiche la géométrie de chacun des stacks (dimensions,

@@ -179,6 +179,15 @@ enum SliceTimingArg {
     Auto,
 }
 
+/// Épaisseur de coupe de la PSF, telle qu'écrite sur la ligne de commande (`--slice-thickness`).
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SliceThicknessArg {
+    /// L'espacement entre coupes (`pixdim[3]`) : coupes jointives supposées
+    Spacing,
+    /// `SliceThickness` du JSON voisin de chaque stack, quand il y en a un (sinon : l'espacement)
+    Auto,
+}
+
 /// Modèle de mouvement vrai de `medx svr simulate` (`--motion`).
 #[derive(Clone, Copy, ValueEnum)]
 enum MouvementSimule {
@@ -443,6 +452,9 @@ enum SvrAction {
         /// Voisines temporelles de l'a priori temporel (coupe-coupe et coupe-volume) : par indice, ou d'après l'ordre d'acquisition (`SliceTiming`) du JSON voisin de chaque stack
         #[arg(long, value_enum, default_value_t = SliceTimingArg::Index)]
         slice_timing: SliceTimingArg,
+        /// Épaisseur de coupe utilisée par la PSF hors plan : l'espacement, ou `SliceThickness` du JSON voisin de chaque stack (acquisitions avec un écart entre coupes)
+        #[arg(long, value_enum, default_value_t = SliceThicknessArg::Spacing)]
+        slice_thickness: SliceThicknessArg,
         /// Avec `--motion s2v` : départ de la boucle (poses de l'en-tête, ou alignement par stack entier, avec ou sans correction de biais des stacks)
         #[arg(long, value_enum, default_value_t = ReconstructionConfig::default().s2v_init.into())]
         s2v_init: S2vInitArg,
@@ -918,6 +930,7 @@ fn avertir_si_non_converge(c: &medoxide_svr::recon::Convergence) {
 }
 
 /// Reconstruit un volume depuis des stacks : lit les stacks et leurs masques, estime le mouvement, reconstruit, écrit les résultats à `destination`.
+#[allow(clippy::too_many_arguments)]
 fn svr_recon(
     entrees: &[PathBuf],
     masques: &[PathBuf],
@@ -925,6 +938,7 @@ fn svr_recon(
     device: Option<DeviceArg>,
     config: &ReconstructionConfig,
     slice_timing: SliceTimingArg,
+    slice_thickness: SliceThicknessArg,
     externes: Option<&(PathBuf, FormatPoses)>,
 ) -> ExitCode {
     if let Some(Err(e)) = device.map(DeviceArg::verifie) {
@@ -958,6 +972,20 @@ fn svr_recon(
                 "ordre d'acquisition lu dans le JSON voisin pour {lus} stack(s) sur {}",
                 stacks.len()
             );
+        }
+        if slice_thickness == SliceThicknessArg::Auto {
+            for s in &mut stacks {
+                match medoxide_svr::read_slice_thickness(s.path()) {
+                    Some(e) => {
+                        eprintln!("épaisseur de coupe {e} mm (espacement {:.2} mm)", s.spacing()[2]);
+                        s.set_slice_thickness(e);
+                    }
+                    None => eprintln!(
+                        "pas de SliceThickness : épaisseur = espacement, {:.2} mm",
+                        s.spacing()[2]
+                    ),
+                }
+            }
         }
         let n_coupes: usize = stacks.iter().map(|s| s.dim().2).sum();
         let kind = device.map_or_else(
@@ -1759,6 +1787,7 @@ fn main() -> ExitCode {
                     s2s_temporal_info_exponent,
                     s2s_anchor_stack,
                     slice_timing,
+                    slice_thickness,
                     s2v_init,
                     s2v_temporal_weight,
                     s2v_similarity,
@@ -1857,6 +1886,7 @@ fn main() -> ExitCode {
                 device,
                 &config,
                 slice_timing,
+                slice_thickness,
                 externes.as_ref(),
             )
         }
@@ -2270,6 +2300,10 @@ mod tests {
             *recon.get_one::<super::SliceTimingArg>("slice_timing").unwrap() == super::SliceTimingArg::Index,
             "l'ordre d'acquisition n'est utilisé que sur demande"
         );
+        assert!(
+            *recon.get_one::<super::SliceThicknessArg>("slice_thickness").unwrap() == super::SliceThicknessArg::Spacing,
+            "l'épaisseur du JSON n'est utilisée que sur demande"
+        );
         let avec_auto = Cli::command()
             .try_get_matches_from([
                 "medx",
@@ -2285,6 +2319,8 @@ mod tests {
                 "v",
                 "--slice-timing",
                 "auto",
+                "--slice-thickness",
+                "auto",
             ])
             .unwrap();
         let recon = avec_auto
@@ -2293,6 +2329,9 @@ mod tests {
             .subcommand_matches("recon")
             .unwrap();
         assert!(*recon.get_one::<super::SliceTimingArg>("slice_timing").unwrap() == super::SliceTimingArg::Auto);
+        assert!(
+            *recon.get_one::<super::SliceThicknessArg>("slice_thickness").unwrap() == super::SliceThicknessArg::Auto
+        );
     }
 
     /// Arguments de `medx svr recon` : hors BIDS `--input`, `--mask` et `--output` sont requis ; en BIDS seul `--participant` l'est, `--input` restreint la liste des piles (au moins deux) ; `--mask`, `--output`, `--poses` et `--quality` sont exclusifs de `--bids` ; `--participant`, `--session` et `--output-dir` demandent `--bids`.
