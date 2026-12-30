@@ -1,0 +1,56 @@
+# Chaîne de reconstruction de `medx svr recon --briques`, brique par brique (B0 à B9).
+# Chaque valeur écrite ici est le défaut : effacer une ligne, ou une brique entière, ne change rien.
+# Entre crochets dans les commentaires : les autres variantes et leurs réglages.
+version = 1
+
+[masque]            # B0
+variante = "fourni"                 # masques de --mask (ou de medx fetalbet avec --bids), plus grande composante connexe
+
+[intensite]         # B1
+biais = "champ-par-pile"            # ["aucun"]
+tours = 1                           # estimer le champ, corriger, recaler (mouvement s2s et s2s-consensus seulement)
+reduction_min = 0.1                 # réduction relative minimale de l'incohérence pour corriger
+echelle = "par-coupe"               # ["aucune"]
+tours_echelle = 1
+
+[depart]            # B2 (sans objet avec poses-externes)
+variante = "pile-entiere"           # ["blocs" : niveaux (2 au moins), balayages, recherche_mm] ["en-tete"]
+balayages = 2
+recherche_mm = 12.0
+
+[mouvement]         # B3
+variante = "s2s"                    # ["s2s-consensus" : fusion = "mediane" ou "centrale", lancements = 3, et les réglages de s2s sauf mise_a_jour]
+mise_a_jour = "gauss-seidel"        # ["jacobi"]
+balayages = 3                       # ["s2v" : similarite = "ncc" ou "lncc", cycles = 6, temporel, ordre]
+passe_haut_mm = 25.0                # ["poses-externes" : format = "svrtk", "niftymic", "nesvor" ou "tsv", et fichier, ou --poses-externes]
+temporel = 0.01                     # poids de l'a priori temporel (1/mm²) ; 0 : aucun
+temporel_robuste_mm = 0.0           # 0 : pénalité quadratique
+temporel_robuste_depart_mm = 0.0    # 0 : échelle robuste constante
+temporel_information = 0.0          # 0 : poids égal pour toutes les coupes
+ordre = "indice"                    # ["json" : SliceTiming du fichier voisin de chaque pile]
+
+[rejet]             # B4
+variante = "aucun"                  # ["coupes-faibles" : fraction (s2s seulement)] ["residus" : tours = 1, seuil = 3.0]
+
+[modele]            # B5
+variante = "psf-gaussienne"
+epaisseur = "espacement"            # ["json" : SliceThickness du fichier voisin de chaque pile]
+
+[representation]    # B6
+variante = "tikhonov"               # ["huber" : alpha, kappa, tours = 3]
+alpha = 0.05
+
+[grille]            # B7
+variante = "piles"
+resolution_mm = 0.8
+marge_mm = 10.0
+piles_min = 2                       # piles qui doivent voir un voxel pour qu'il soit reconstruit
+
+[post_traitement]   # B8
+variante = "aucun"
+
+[boucle]            # B9 (sans objet avec s2v, dont la boucle se règle par cycles, et avec poses-externes)
+variante = "gros-vers-fin"          # ["directe"] ["raffinement-s2v" : cycles, resolution_mm = 2.0, et les trois réglages ci-dessous]
+sigma_pixels = 1.0
+niveaux = 2
+balayages = 3

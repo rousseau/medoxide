@@ -172,6 +172,43 @@ Sur le sujet réel la qualité est la même ; sur les simulés faciles elle bais
 
 `MEDX_S2S_TRACE=1` affiche aussi une ligne par balayage (nombre de mises à jour, concordance, déplacement moyen, durée) et la concordance finale mesurée de la même façon pour les deux variantes ; `MEDX_S2S_TRACE_DIR=<dossier>` écrit les poses après chaque balayage.
 
+## Chaîne à briques déclarée : `--briques`
+
+`medx svr recon --briques plan.toml` lit dans un fichier la **variante de chaque brique** de la chaîne, au lieu des options de réglage. Pour comparer deux chaînes, deux fichiers qui diffèrent d'une ligne suffisent.
+
+```bash
+medx svr briques > plan.toml      # le plan par défaut, commenté, avec les autres variantes possibles
+medx svr recon --input a.nii.gz b.nii.gz c.nii.gz --mask ma.nii.gz mb.nii.gz mc.nii.gz \
+  --output volume.nii.gz --briques plan.toml
+```
+
+Une brique ou une clé absente garde son défaut : ce plan ne change que la reconstruction, et un plan réduit à `version = 1` donne exactement le volume du réglage par défaut.
+
+```toml
+version = 1
+
+[representation]
+variante = "huber"
+kappa = 1.5
+```
+
+| Brique | Variantes (la première est le défaut) | Options équivalentes |
+|---|---|---|
+| `[masque]` (B0) | `fourni` | `--mask` |
+| `[intensite]` (B1) | `biais` : `champ-par-pile`, `aucun` ; `echelle` : `par-coupe`, `aucune` | `--s2s-bias-rounds`, `--s2s-bias-min-reduction`, `--slice-scale-rounds` |
+| `[depart]` (B2) | `pile-entiere`, `blocs`, `en-tete` | `--s2s-block-…`, `--s2v-init` |
+| `[mouvement]` (B3) | `s2s`, `s2s-consensus`, `s2v`, `poses-externes` | `--motion`, `--s2s-…`, `--s2v-…`, `--slice-timing`, `--poses-externes`, `--format` |
+| `[rejet]` (B4) | `aucun`, `coupes-faibles`, `residus` | `--s2s-exclude-fraction`, `--robust-…` |
+| `[modele]` (B5) | `psf-gaussienne` ; `epaisseur` : `espacement`, `json` | `--slice-thickness` |
+| `[representation]` (B6) | `tikhonov`, `huber` | `--alpha`, `--edge-kappa` |
+| `[grille]` (B7) | `piles` | `--resolution-mm`, `--min-stack-coverage` |
+| `[post_traitement]` (B8) | `aucun` | |
+| `[boucle]` (B9) | `gros-vers-fin`, `directe`, `raffinement-s2v` | `--s2s-coarse-…`, `--s2v-refine-…` |
+
+- **Une seule source par réglage** : `--briques` exclut toutes les options de réglage. Restent permises les entrées, les sorties, `--device`, `--s2s-seed` et `--s2s-anchor-stack`.
+- **Rien n'est ignoré en silence** : une clé inconnue, une valeur hors de son domaine ou une combinaison sans effet (par exemple `coupes-faibles` ou `[boucle]` avec `s2v`) est refusée avant toute lecture d'image, avec le nom de la brique. Avec `s2v`, `en-tete` demande `biais = "aucun"` : un départ depuis l'en-tête ne corrige pas le biais.
+- **Poses externes** : le plan donne `format`, et soit `fichier`, soit l'option `--poses-externes`, pour qu'un même plan serve à plusieurs sujets. Un chemin relatif part du dossier courant, comme pour les options.
+
 ## CPU ou GPU
 
 Par défaut, les calculs se font sur **le CPU de la machine**. Le choix du device est fait **par

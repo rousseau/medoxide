@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use medoxide_svr::briques::{Chaine, Epaisseur, Ordre, Plan, PLAN_PAR_DEFAUT};
 use medoxide_svr::pipeline::{DeviceKind, Motion, ReconstructionConfig};
 use medoxide_svr::poses_externes::{self, FormatPoses};
 
@@ -330,11 +331,52 @@ impl From<SiamDeviceArg> for medoxide_siam::Appareil {
     }
 }
 
+/// Options de `medx svr recon` qui règlent la chaîne : `--briques` les exclut toutes (une seule source par réglage).
+const OPTIONS_DE_REGLAGE: [&str; 35] = [
+    "motion",
+    "resolution_mm",
+    "alpha",
+    "min_stack_coverage",
+    "edge_kappa",
+    "s2s_sweeps",
+    "s2s_update",
+    "s2s_consensus",
+    "s2s_consensus_runs",
+    "s2s_block_parallel_gradient",
+    "s2s_coarse_sigma",
+    "s2s_coarse_sweeps",
+    "s2s_coarse_levels",
+    "s2s_highpass_mm",
+    "s2s_block_levels",
+    "s2s_block_sweeps",
+    "s2s_block_search_mm",
+    "s2s_bias_rounds",
+    "s2s_bias_min_reduction",
+    "s2s_temporal_weight",
+    "s2s_temporal_robust_mm",
+    "s2s_temporal_robust_start_mm",
+    "s2s_temporal_info_exponent",
+    "slice_timing",
+    "slice_thickness",
+    "s2v_init",
+    "s2v_temporal_weight",
+    "s2v_similarity",
+    "robust_rounds",
+    "robust_threshold",
+    "slice_scale_rounds",
+    "s2v_refine_cycles",
+    "s2v_refine_resolution_mm",
+    "s2s_exclude_fraction",
+    "s2v_cycles",
+];
+
 // `Recon` porte beaucoup d'options et `Info` très peu : l'énumération est construite une seule fois par appel du programme, boxer une variante n'apporterait rien.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum SvrAction {
     /// Reconstruit un volume 3D à partir de stacks 2D (IRM fœtale) : estime le mouvement de chaque coupe, puis reconstruit
+    // le format des poses externes vient de `--format` ou du plan, jamais des deux
+    #[command(group(clap::ArgGroup::new("source_du_format").args(["format", "briques"])))]
     Recon {
         /// Deux stacks NIfTI au moins (`.nii` ou `.nii.gz`), de plans différents. Avec --bids : restreint la liste des
         /// stacks (par défaut, tous les `*_T2w.nii.gz` de la session)
@@ -355,12 +397,17 @@ enum SvrAction {
         /// Poses par coupe d'un autre outil (SVRTK, NiftyMIC, NeSVoR) ou d'un fichier `--poses`, **figées** : aucune
         /// estimation du mouvement ; poses recalées rigidement sur l'en-tête (Kabsch), coupes absentes exclues, puis
         /// champ de biais, reconstruction et échelle par coupe aux réglages donnés. Avec `--poses`, écrit les poses
-        /// calées des coupes présentes. Hors BIDS ; demande `--format`
-        #[arg(long, requires = "format", conflicts_with_all = ["bids", "quality", "motion"])]
+        /// calées des coupes présentes. Hors BIDS ; demande `--format`, ou `--briques` avec un plan qui dit le format
+        #[arg(long, requires = "source_du_format", conflicts_with_all = ["bids", "quality", "motion"])]
         poses_externes: Option<PathBuf>,
         /// Format de `--poses-externes`
         #[arg(long, value_enum, requires = "poses_externes")]
         format: Option<FormatPosesArg>,
+        /// Plan TOML qui nomme la variante de chaque brique de la chaîne (masque, intensité, départ, mouvement, rejet, modèle
+        /// direct, représentation, grille, boucle) ; `medx svr briques` en écrit un, commenté. Exclut toutes les options de
+        /// réglage : restent les entrées, les sorties, `--device`, `--s2s-seed` et `--s2s-anchor-stack`
+        #[arg(long, conflicts_with_all = OPTIONS_DE_REGLAGE)]
+        briques: Option<PathBuf>,
         /// Racine d'un jeu de données BIDS : lit les stacks de `sub-X/ses-Y/anat/` et leurs masques dans
         /// `<étude>/derivatives/medx-fetalbet/`, écrit dans `<étude>/derivatives/medx-svr/sub-X/ses-Y/anat/` (volume
         /// `_desc-svr_T2w.nii.gz` et son `.json`, `_desc-svr_motion.tsv`, `_desc-svr_slicequality.tsv`) ; `<étude>` est le
@@ -492,6 +539,9 @@ enum SvrAction {
         #[arg(long, default_value_t = ReconstructionConfig::default().s2v_cycles)]
         s2v_cycles: usize,
     },
+    /// Écrit sur la sortie standard le plan de briques par défaut, commenté, avec les autres variantes possibles : point de
+    /// départ de `medx svr recon --briques`
+    Briques,
     /// Contrôle qualité des acquisitions avant reconstruction : pixels de masque, signal, partenaires, concordance aux poses d'en-tête, par coupe
     Qc {
         /// Deux stacks NIfTI au moins. Avec --bids : restreint la liste des stacks (par défaut, tous les `*_T2w.nii.gz` de la session)
@@ -929,6 +979,130 @@ fn avertir_si_non_converge(c: &medoxide_svr::recon::Convergence) {
     }
 }
 
+/// Chaîne demandée à `medx svr recon` : celle du plan de `--briques`, sinon celle des options de réglage. Refuse avant toute lecture d'image un plan ou des réglages incohérents.
+fn chaine_svr(action: &SvrAction) -> Result<Chaine, String> {
+    let SvrAction::Recon {
+        quality,
+        poses_externes,
+        format,
+        briques,
+        bids,
+        motion,
+        resolution_mm,
+        alpha,
+        min_stack_coverage,
+        edge_kappa,
+        s2s_sweeps,
+        s2s_update,
+        s2s_seed,
+        s2s_consensus,
+        s2s_consensus_runs,
+        s2s_block_parallel_gradient,
+        s2s_coarse_sigma,
+        s2s_coarse_sweeps,
+        s2s_coarse_levels,
+        s2s_highpass_mm,
+        s2s_block_levels,
+        s2s_block_sweeps,
+        s2s_block_search_mm,
+        s2s_bias_rounds,
+        s2s_bias_min_reduction,
+        s2s_temporal_weight,
+        s2s_temporal_robust_mm,
+        s2s_temporal_robust_start_mm,
+        s2s_temporal_info_exponent,
+        s2s_anchor_stack,
+        slice_timing,
+        slice_thickness,
+        s2v_init,
+        s2v_temporal_weight,
+        s2v_similarity,
+        robust_rounds,
+        robust_threshold,
+        slice_scale_rounds,
+        s2v_refine_cycles,
+        s2v_refine_resolution_mm,
+        s2s_exclude_fraction,
+        s2v_cycles,
+        ..
+    } = action
+    else {
+        unreachable!("appelée pour `medx svr recon` seulement")
+    };
+    if let Some(chemin) = briques {
+        let texte = std::fs::read_to_string(chemin).map_err(|e| format!("plan {chemin:?} illisible : {e}"))?;
+        let mut chaine = Plan::lire(&texte)
+            .and_then(|plan| plan.resoudre(poses_externes.as_deref()))
+            .map_err(|e| format!("{chemin:?} : {e}"))?;
+        // clap ne voit pas les poses externes nommées dans le plan : mêmes exclusions que pour `--poses-externes`
+        if chaine.poses_externes.is_some() && (bids.is_some() || quality.is_some()) {
+            return Err(format!(
+                "{chemin:?} : [mouvement] poses-externes est exclusif de --bids et de --quality"
+            ));
+        }
+        chaine.config.s2s_seed = *s2s_seed;
+        chaine.config.s2s_anchor_stack = *s2s_anchor_stack;
+        return Ok(chaine);
+    }
+    if s2s_consensus_runs.is_some() && matches!(s2s_consensus, ConsensusArg::None) {
+        return Err("--s2s-consensus-runs demande --s2s-consensus median ou best".to_string());
+    }
+    let config = ReconstructionConfig {
+        motion: (*motion).into(),
+        resolution_mm: *resolution_mm,
+        alpha: *alpha,
+        min_stack_coverage: *min_stack_coverage,
+        edge_kappa: *edge_kappa,
+        s2s_sweeps: *s2s_sweeps,
+        s2s_update: (*s2s_update).into(),
+        s2s_seed: *s2s_seed,
+        s2s_consensus: (*s2s_consensus).into(),
+        s2s_consensus_runs: s2s_consensus_runs.unwrap_or(ReconstructionConfig::default().s2s_consensus_runs),
+        s2s_block_parallel_gradient: *s2s_block_parallel_gradient,
+        s2s_coarse_sigma_pixels: *s2s_coarse_sigma,
+        s2s_coarse_sweeps: *s2s_coarse_sweeps,
+        s2s_coarse_levels: *s2s_coarse_levels,
+        s2s_highpass_mm: *s2s_highpass_mm,
+        s2s_block_levels: *s2s_block_levels,
+        s2s_block_sweeps: *s2s_block_sweeps,
+        s2s_block_search_mm: *s2s_block_search_mm,
+        s2s_bias_rounds: *s2s_bias_rounds,
+        s2s_bias_min_reduction: *s2s_bias_min_reduction,
+        s2s_temporal_weight: *s2s_temporal_weight,
+        s2s_temporal_robust_mm: *s2s_temporal_robust_mm,
+        s2s_temporal_robust_start_mm: *s2s_temporal_robust_start_mm,
+        s2s_temporal_info_exponent: *s2s_temporal_info_exponent,
+        s2s_anchor_stack: *s2s_anchor_stack,
+        s2v_init: (*s2v_init).into(),
+        s2v_temporal_weight: *s2v_temporal_weight,
+        s2v_similarity: (*s2v_similarity).into(),
+        robust_rounds: *robust_rounds,
+        robust_threshold: *robust_threshold,
+        slice_scale_rounds: *slice_scale_rounds,
+        s2v_refine_cycles: *s2v_refine_cycles,
+        s2v_refine_resolution_mm: *s2v_refine_resolution_mm,
+        s2s_exclude_fraction: *s2s_exclude_fraction,
+        s2v_cycles: *s2v_cycles,
+        ..Default::default()
+    };
+    medoxide_svr::pipeline::check_consensus(&config).map_err(|e| e.to_string())?;
+    Ok(Chaine {
+        config,
+        epaisseur: match slice_thickness {
+            SliceThicknessArg::Spacing => Epaisseur::Espacement,
+            SliceThicknessArg::Auto => Epaisseur::Json,
+        },
+        ordre: match slice_timing {
+            SliceTimingArg::Index => Ordre::Indice,
+            SliceTimingArg::Auto => Ordre::Json,
+        },
+        poses_externes: poses_externes
+            .clone()
+            .zip(*format)
+            .map(|(p, f)| (p, FormatPoses::from(f))),
+    })
+}
+
 /// Reconstruit un volume depuis des stacks : lit les stacks et leurs masques, estime le mouvement, reconstruit, écrit les résultats à `destination`.
 #[allow(clippy::too_many_arguments)]
 fn svr_recon(
@@ -936,11 +1110,9 @@ fn svr_recon(
     masques: &[PathBuf],
     destination: &DestinationSvr,
     device: Option<DeviceArg>,
-    config: &ReconstructionConfig,
-    slice_timing: SliceTimingArg,
-    slice_thickness: SliceThicknessArg,
-    externes: Option<&(PathBuf, FormatPoses)>,
+    chaine: &Chaine,
 ) -> ExitCode {
+    let (config, externes) = (&chaine.config, chaine.poses_externes.as_ref());
     if let Some(Err(e)) = device.map(DeviceArg::verifie) {
         eprintln!("medx svr recon : {e}");
         return ExitCode::FAILURE;
@@ -960,7 +1132,7 @@ fn svr_recon(
             s.set_brain_mask(m)?;
         }
         destination.verifier(&stacks)?;
-        if slice_timing == SliceTimingArg::Auto {
+        if chaine.ordre == Ordre::Json {
             let mut lus = 0;
             for s in &mut stacks {
                 if let Some(instants) = medoxide_svr::read_slice_timing(s.path()) {
@@ -973,7 +1145,7 @@ fn svr_recon(
                 stacks.len()
             );
         }
-        if slice_thickness == SliceThicknessArg::Auto {
+        if chaine.epaisseur == Epaisseur::Json {
             for s in &mut stacks {
                 match medoxide_svr::read_slice_thickness(s.path()) {
                     Some(e) => {
@@ -1747,106 +1919,37 @@ fn main() -> ExitCode {
             svr_simulate(&source, source_mask.as_deref(), &template, &output_dir, &name, &config)
         }
         Command::Svr {
-            action:
-                SvrAction::Recon {
-                    input,
-                    mask,
-                    output,
-                    quality,
-                    poses,
-                    poses_externes,
-                    format,
-                    bids,
-                    participant,
-                    session,
-                    output_dir,
-                    motion,
-                    device,
-                    resolution_mm,
-                    alpha,
-                    min_stack_coverage,
-                    edge_kappa,
-                    s2s_sweeps,
-                    s2s_update,
-                    s2s_seed,
-                    s2s_consensus,
-                    s2s_consensus_runs,
-                    s2s_block_parallel_gradient,
-                    s2s_coarse_sigma,
-                    s2s_coarse_sweeps,
-                    s2s_coarse_levels,
-                    s2s_highpass_mm,
-                    s2s_block_levels,
-                    s2s_block_sweeps,
-                    s2s_block_search_mm,
-                    s2s_bias_rounds,
-                    s2s_bias_min_reduction,
-                    s2s_temporal_weight,
-                    s2s_temporal_robust_mm,
-                    s2s_temporal_robust_start_mm,
-                    s2s_temporal_info_exponent,
-                    s2s_anchor_stack,
-                    slice_timing,
-                    slice_thickness,
-                    s2v_init,
-                    s2v_temporal_weight,
-                    s2v_similarity,
-                    robust_rounds,
-                    robust_threshold,
-                    slice_scale_rounds,
-                    s2v_refine_cycles,
-                    s2v_refine_resolution_mm,
-                    s2s_exclude_fraction,
-                    s2v_cycles,
-                },
+            action: SvrAction::Briques,
         } => {
-            let config = ReconstructionConfig {
-                motion: motion.into(),
-                resolution_mm,
-                alpha,
-                min_stack_coverage,
-                edge_kappa,
-                s2s_sweeps,
-                s2s_update: s2s_update.into(),
-                s2s_seed,
-                s2s_consensus: s2s_consensus.into(),
-                s2s_consensus_runs: s2s_consensus_runs.unwrap_or(ReconstructionConfig::default().s2s_consensus_runs),
-                s2s_block_parallel_gradient,
-                s2s_coarse_sigma_pixels: s2s_coarse_sigma,
-                s2s_coarse_sweeps,
-                s2s_coarse_levels,
-                s2s_highpass_mm,
-                s2s_block_levels,
-                s2s_block_sweeps,
-                s2s_block_search_mm,
-                s2s_bias_rounds,
-                s2s_bias_min_reduction,
-                s2s_temporal_weight,
-                s2s_temporal_robust_mm,
-                s2s_temporal_robust_start_mm,
-                s2s_temporal_info_exponent,
-                s2s_anchor_stack,
-                s2v_init: s2v_init.into(),
-                s2v_temporal_weight,
-                s2v_similarity: s2v_similarity.into(),
-                robust_rounds,
-                robust_threshold,
-                slice_scale_rounds,
-                s2v_refine_cycles,
-                s2v_refine_resolution_mm,
-                s2s_exclude_fraction,
-                s2v_cycles,
-                ..Default::default()
+            print!("{PLAN_PAR_DEFAUT}");
+            ExitCode::SUCCESS
+        }
+        Command::Svr {
+            action: action @ SvrAction::Recon { .. },
+        } => {
+            let chaine = match chaine_svr(&action) {
+                Ok(chaine) => chaine,
+                Err(e) => {
+                    eprintln!("medx svr recon : {e}");
+                    return ExitCode::FAILURE;
+                }
             };
-            // refus avant toute lecture : nombre de lancements sans consensus actif, puis réglages incohérents
-            if s2s_consensus_runs.is_some() && matches!(s2s_consensus, ConsensusArg::None) {
-                eprintln!("medx svr recon : --s2s-consensus-runs demande --s2s-consensus median ou best");
-                return ExitCode::FAILURE;
-            }
-            if let Err(e) = medoxide_svr::pipeline::check_consensus(&config) {
-                eprintln!("medx svr recon : {e}");
-                return ExitCode::FAILURE;
-            }
+            let SvrAction::Recon {
+                input,
+                mask,
+                output,
+                quality,
+                poses,
+                bids,
+                participant,
+                session,
+                output_dir,
+                device,
+                ..
+            } = action
+            else {
+                unreachable!("motif du bras")
+            };
             let (entrees, masques, destination) = match (&bids, output) {
                 (Some(racine), _) => {
                     match svr_recon_bids(
@@ -1878,17 +1981,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let externes = poses_externes.zip(format).map(|(p, f)| (p, FormatPoses::from(f)));
-            svr_recon(
-                &entrees,
-                &masques,
-                &destination,
-                device,
-                &config,
-                slice_timing,
-                slice_thickness,
-                externes.as_ref(),
-            )
+            svr_recon(&entrees, &masques, &destination, device, &chaine)
         }
         Command::Fetalbet {
             input,
@@ -1978,7 +2071,7 @@ fn fetalbet_bids(
 mod tests {
     use clap::{CommandFactory, Parser};
 
-    use super::{calcul_des_reseaux, Cli, DestinationSvr, DeviceArg};
+    use super::{calcul_des_reseaux, chaine_svr, Cli, DestinationSvr, DeviceArg, OPTIONS_DE_REGLAGE};
 
     /// `medx svr recon` refuse avant le calcul un dossier de sortie absent, et deux stacks de même nom si des tableaux sont demandés.
     #[test]
@@ -2012,6 +2105,172 @@ mod tests {
             ));
         }
         std::fs::remove_dir_all(&racine).unwrap();
+    }
+
+    /// Chaîne donnée par une ligne de commande `medx svr recon`, écrite en entier (`Debug` : tous les champs).
+    fn chaine_de(options: &[&str]) -> Result<String, String> {
+        let base = [
+            "medx", "svr", "recon", "--input", "a", "b", "--mask", "c", "d", "--output", "v.nii.gz",
+        ];
+        let cli = Cli::try_parse_from(base.iter().chain(options)).map_err(|e| e.to_string())?;
+        match cli.command {
+            Some(super::Command::Svr { action }) => chaine_svr(&action).map(|c| format!("{c:?}")),
+            _ => unreachable!(),
+        }
+    }
+
+    /// `--briques` (E104) : chaque variante du plan donne exactement la chaîne des options actuelles (une ligne par variante du tableau F5.1.1, réglages différents des défauts).
+    #[test]
+    fn each_brick_variant_is_the_chain_of_its_options() {
+        let dossier = std::env::temp_dir().join(format!("medx-briques-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let fichier = dossier.join("plan.toml");
+        let plan = fichier.to_str().unwrap();
+        let cas: &[(&str, &str)] = &[
+            ("", ""),
+            (super::PLAN_PAR_DEFAUT, ""),
+            ("[masque]\nvariante = 'fourni'", ""),
+            ("[intensite]\nbiais = 'aucun'\nechelle = 'aucune'", "--s2s-bias-rounds 0 --slice-scale-rounds 0"),
+            (
+                "[intensite]\nbiais = 'champ-par-pile'\ntours = 2\nreduction_min = 0.2\nechelle = 'par-coupe'\ntours_echelle = 3",
+                "--s2s-bias-rounds 2 --s2s-bias-min-reduction 0.2 --slice-scale-rounds 3",
+            ),
+            (
+                "[depart]\nvariante = 'pile-entiere'\nbalayages = 3\nrecherche_mm = 6",
+                "--s2s-block-sweeps 3 --s2s-block-search-mm 6",
+            ),
+            (
+                "[depart]\nvariante = 'blocs'\nniveaux = 3\nbalayages = 1\nrecherche_mm = 0",
+                "--s2s-block-levels 3 --s2s-block-sweeps 1 --s2s-block-search-mm 0",
+            ),
+            ("[depart]\nvariante = 'en-tete'", "--s2s-block-levels 0"),
+            (
+                "[mouvement]\nvariante = 's2s'\nmise_a_jour = 'jacobi'\nbalayages = 5\npasse_haut_mm = 10\ntemporel = 0.02\ntemporel_robuste_mm = 2\ntemporel_robuste_depart_mm = 4\ntemporel_information = 0.5\nordre = 'json'",
+                "--s2s-update jacobi --s2s-sweeps 5 --s2s-highpass-mm 10 --s2s-temporal-weight 0.02 --s2s-temporal-robust-mm 2 --s2s-temporal-robust-start-mm 4 --s2s-temporal-info-exponent 0.5 --slice-timing auto",
+            ),
+            (
+                "[mouvement]\nvariante = 's2s-consensus'\nfusion = 'mediane'\nlancements = 5\nbalayages = 2",
+                "--s2s-consensus median --s2s-consensus-runs 5 --s2s-sweeps 2",
+            ),
+            (
+                "[mouvement]\nvariante = 's2s-consensus'\nfusion = 'centrale'\nlancements = 2",
+                "--s2s-consensus best --s2s-consensus-runs 2",
+            ),
+            (
+                "[mouvement]\nvariante = 's2v'\nsimilarite = 'lncc'\ncycles = 2\ntemporel = 0.05\nordre = 'json'",
+                "--motion s2v --s2v-similarity lncc --s2v-cycles 2 --s2v-temporal-weight 0.05 --slice-timing auto",
+            ),
+            (
+                "[mouvement]\nvariante = 's2v'\n[intensite]\nbiais = 'aucun'",
+                "--motion s2v --s2v-init stacks",
+            ),
+            (
+                "[mouvement]\nvariante = 's2v'\n[intensite]\nbiais = 'aucun'\n[depart]\nvariante = 'en-tete'",
+                "--motion s2v --s2v-init header",
+            ),
+            (
+                "[mouvement]\nvariante = 'poses-externes'\nformat = 'svrtk'\nfichier = 'p'",
+                "--poses-externes p --format svrtk",
+            ),
+            (
+                "[mouvement]\nvariante = 'poses-externes'\nformat = 'niftymic'\nfichier = 'p'",
+                "--poses-externes p --format niftymic",
+            ),
+            (
+                "[mouvement]\nvariante = 'poses-externes'\nformat = 'nesvor'\nfichier = 'p'",
+                "--poses-externes p --format nesvor",
+            ),
+            (
+                "[mouvement]\nvariante = 'poses-externes'\nformat = 'tsv'\nfichier = 'p'\n[intensite]\nbiais = 'aucun'",
+                "--poses-externes p --format tsv --s2s-bias-rounds 0",
+            ),
+            ("[rejet]\nvariante = 'coupes-faibles'\nfraction = 0.1", "--s2s-exclude-fraction 0.1"),
+            ("[rejet]\nvariante = 'residus'\ntours = 2\nseuil = 4", "--robust-rounds 2 --robust-threshold 4"),
+            ("[modele]\nvariante = 'psf-gaussienne'\nepaisseur = 'json'", "--slice-thickness auto"),
+            ("[representation]\nvariante = 'tikhonov'\nalpha = 0.1", "--alpha 0.1"),
+            ("[representation]\nvariante = 'huber'\nalpha = 0.03\nkappa = 1.5", "--alpha 0.03 --edge-kappa 1.5"),
+            (
+                "[grille]\nvariante = 'piles'\nresolution_mm = 0.5\npiles_min = 1",
+                "--resolution-mm 0.5 --min-stack-coverage 1",
+            ),
+            (
+                "[boucle]\nvariante = 'gros-vers-fin'\nsigma_pixels = 2\nniveaux = 1\nbalayages = 4",
+                "--s2s-coarse-sigma 2 --s2s-coarse-levels 1 --s2s-coarse-sweeps 4",
+            ),
+            ("[boucle]\nvariante = 'directe'", "--s2s-coarse-sigma 0"),
+            (
+                "[boucle]\nvariante = 'raffinement-s2v'\ncycles = 2\nresolution_mm = 1.5",
+                "--s2v-refine-cycles 2 --s2v-refine-resolution-mm 1.5",
+            ),
+        ];
+        for (corps, options) in cas {
+            let version = if corps.contains("version") { "" } else { "version = 1\n" };
+            std::fs::write(&fichier, format!("{version}{corps}")).unwrap();
+            let attendue = chaine_de(&options.split_whitespace().collect::<Vec<_>>()).unwrap();
+            assert_eq!(chaine_de(&["--briques", plan]).unwrap(), attendue, "{corps}\n{options}");
+        }
+        // hors du plan : graine, pile d'ancrage, et poses externes quand le plan ne nomme que leur format
+        std::fs::write(&fichier, "version = 1").unwrap();
+        let hors = ["--s2s-seed", "7", "--s2s-anchor-stack", "1"];
+        assert_eq!(
+            chaine_de(&[&["--briques", plan], &hors[..]].concat()).unwrap(),
+            chaine_de(&hors).unwrap()
+        );
+        assert!(chaine_de(&["--briques", plan, "--poses-externes", "p"]).is_err());
+        std::fs::write(
+            &fichier,
+            "version = 1\n[mouvement]\nvariante = 'poses-externes'\nformat = 'tsv'",
+        )
+        .unwrap();
+        assert_eq!(
+            chaine_de(&["--briques", plan, "--poses-externes", "p"]).unwrap(),
+            chaine_de(&["--poses-externes", "p", "--format", "tsv"]).unwrap()
+        );
+        // poses externes nommées dans le plan : mêmes exclusions que l'option
+        std::fs::write(
+            &fichier,
+            "version = 1\n[mouvement]\nvariante = 'poses-externes'\nformat = 'tsv'\nfichier = 'p'",
+        )
+        .unwrap();
+        assert!(chaine_de(&["--briques", plan, "--quality", "q.tsv"]).is_err());
+        std::fs::remove_dir_all(&dossier).unwrap();
+        assert!(chaine_de(&["--briques", plan]).unwrap_err().contains("illisible"));
+    }
+
+    /// `--briques` exclut toutes les options de réglage : une option ajoutée plus tard à `medx svr recon` doit être classée ici, entrée ou sortie, ou bien réglage.
+    #[test]
+    fn the_brick_plan_excludes_every_tuning_option() {
+        let permises = "input mask output quality poses poses_externes briques bids participant session output_dir device s2s_seed s2s_anchor_stack help";
+        let commande = Cli::command();
+        let recon = commande
+            .find_subcommand("svr")
+            .unwrap()
+            .find_subcommand("recon")
+            .unwrap();
+        for option in recon.get_arguments() {
+            let id = option.get_id().as_str();
+            if permises.split(' ').any(|p| p == id) {
+                continue;
+            }
+            assert!(
+                OPTIONS_DE_REGLAGE.contains(&id) || id == "format",
+                "option « {id} » non classée"
+            );
+            let nom = format!("--{}", option.get_long().unwrap());
+            let valeur = option
+                .get_possible_values()
+                .first()
+                .map_or("1".to_string(), |v| v.get_name().to_string());
+            let mut arguments = vec!["--briques", "plan.toml", &nom];
+            if option.get_action().takes_values() {
+                arguments.push(&valeur);
+            }
+            if id == "format" {
+                arguments.extend(["--poses-externes", "p"]);
+            }
+            let e = chaine_de(&arguments).unwrap_err();
+            assert!(e.contains("cannot be used with"), "{nom} : {e}");
+        }
     }
 
     /// `medx fetalbet` accepte `--device`, comme les autres réseaux ; sans lui, la machine par défaut ne demande pas de GPU sous Linux.

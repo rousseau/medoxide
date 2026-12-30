@@ -20,6 +20,9 @@ ureq = "3"
 sha2 = "0.11"
 # Matrices de taille fixe (affines 4x4, rotations) pour la géométrie des coupes du SVR.
 nalgebra = "0.35"
+# Plan de briques de `medx svr recon --briques` (TOML) ; les deux crates sont déjà dans le graphe de dépendances par Burn.
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 # Parallélisme de données (boucles sur les coupes) : l'opérateur d'acquisition et son adjoint, écrits à la main sur `ndarray`.
 rayon = "1"
 
