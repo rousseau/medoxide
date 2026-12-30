@@ -1,0 +1,32 @@
+# Branche temporaire : empreintes au bit des chemins de reconstruction, avant et après la factorisation, sur la même machine (PR 57).
+name: Mesure des empreintes
+on:
+  push:
+    branches: [mesure/empreintes-e104]
+permissions:
+  contents: read
+jobs:
+  empreintes:
+    strategy:
+      fail-fast: false
+      matrix:
+        essai: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      T: recon::tests::the_other_reconstruction_paths_are_bit_identical
+    steps:
+      - run: lscpu | grep -E "Model name|Vendor"
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup default 1.99.1
+      - name: avant (58c8a86)
+        run: |
+          git checkout -q 58c8a86
+          cargo test --release -p medoxide-svr --lib -- "$T" --exact --nocapture 2>&1 | tail -20 || true
+      - name: après (29d3947)
+        run: |
+          git checkout -q 29d3947
+          touch crates/medoxide-svr/src/*.rs
+          cargo test --release -p medoxide-svr --lib -- "$T" --exact --nocapture 2>&1 | tail -20 || true
