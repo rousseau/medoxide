@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use medoxide_svr::briques::{Chaine, Epaisseur, Ordre, Plan, PLAN_PAR_DEFAUT};
+use medoxide_svr::briques::{self, Chaine, Epaisseur, Ordre, Plan, PLAN_PAR_DEFAUT};
 use medoxide_svr::pipeline::{DeviceKind, Motion, ReconstructionConfig};
 use medoxide_svr::poses_externes::{self, FormatPoses};
 
@@ -405,7 +405,9 @@ enum SvrAction {
         format: Option<FormatPosesArg>,
         /// Plan TOML qui nomme la variante de chaque brique de la chaîne (masque, intensité, départ, mouvement, rejet, modèle
         /// direct, représentation, grille, boucle) ; `medx svr briques` en écrit un, commenté. Exclut toutes les options de
-        /// réglage : restent les entrées, les sorties, `--device`, `--s2s-seed` et `--s2s-anchor-stack`
+        /// réglage : restent les entrées, les sorties, `--device`, `--s2s-seed` et `--s2s-anchor-stack`. Un fichier voisin
+        /// (`.json`) écrit par un passage précédent avec --briques convient aussi. Le plan complet est écrit dans le fichier
+        /// voisin du volume (clé `Bricks`), hors BIDS aussi
         #[arg(long, conflicts_with_all = OPTIONS_DE_REGLAGE)]
         briques: Option<PathBuf>,
         /// Racine d'un jeu de données BIDS : lit les stacks de `sub-X/ses-Y/anat/` et leurs masques dans
@@ -979,13 +981,13 @@ fn avertir_si_non_converge(c: &medoxide_svr::recon::Convergence) {
     }
 }
 
-/// Chaîne demandée à `medx svr recon` : celle du plan de `--briques`, sinon celle des options de réglage. Refuse avant toute lecture d'image un plan ou des réglages incohérents.
-fn chaine_svr(action: &SvrAction) -> Result<Chaine, String> {
+/// Chaîne demandée à `medx svr recon` : celle du plan de `--briques`, avec l'empreinte SHA-256 de ce fichier, sinon celle des options de réglage. Refuse avant toute lecture d'image un plan ou des réglages incohérents.
+fn chaine_svr(action: &SvrAction) -> Result<(Chaine, Option<String>), String> {
     let SvrAction::Recon {
         quality,
         poses_externes,
         format,
-        briques,
+        briques: fichier_de_plan,
         bids,
         motion,
         resolution_mm,
@@ -1029,9 +1031,15 @@ fn chaine_svr(action: &SvrAction) -> Result<Chaine, String> {
     else {
         unreachable!("appelée pour `medx svr recon` seulement")
     };
-    if let Some(chemin) = briques {
+    if let Some(chemin) = fichier_de_plan {
         let texte = std::fs::read_to_string(chemin).map_err(|e| format!("plan {chemin:?} illisible : {e}"))?;
-        let mut chaine = Plan::lire(&texte)
+        // un volume reconstruit avec --briques porte son plan dans son fichier voisin
+        let plan = if chemin.extension().is_some_and(|e| e == "json") {
+            Plan::lire_trace(&texte)
+        } else {
+            Plan::lire(&texte)
+        };
+        let mut chaine = plan
             .and_then(|plan| plan.resoudre(poses_externes.as_deref()))
             .map_err(|e| format!("{chemin:?} : {e}"))?;
         // clap ne voit pas les poses externes nommées dans le plan : mêmes exclusions que pour `--poses-externes`
@@ -1042,7 +1050,7 @@ fn chaine_svr(action: &SvrAction) -> Result<Chaine, String> {
         }
         chaine.config.s2s_seed = *s2s_seed;
         chaine.config.s2s_anchor_stack = *s2s_anchor_stack;
-        return Ok(chaine);
+        return Ok((chaine, Some(briques::empreinte(texte.as_bytes()))));
     }
     if s2s_consensus_runs.is_some() && matches!(s2s_consensus, ConsensusArg::None) {
         return Err("--s2s-consensus-runs demande --s2s-consensus median ou best".to_string());
@@ -1086,7 +1094,7 @@ fn chaine_svr(action: &SvrAction) -> Result<Chaine, String> {
         ..Default::default()
     };
     medoxide_svr::pipeline::check_consensus(&config).map_err(|e| e.to_string())?;
-    Ok(Chaine {
+    let chaine = Chaine {
         config,
         epaisseur: match slice_thickness {
             SliceThicknessArg::Spacing => Epaisseur::Espacement,
@@ -1100,7 +1108,8 @@ fn chaine_svr(action: &SvrAction) -> Result<Chaine, String> {
             .clone()
             .zip(*format)
             .map(|(p, f)| (p, FormatPoses::from(f))),
-    })
+    };
+    Ok((chaine, None))
 }
 
 /// Reconstruit un volume depuis des stacks : lit les stacks et leurs masques, estime le mouvement, reconstruit, écrit les résultats à `destination`.
@@ -1111,8 +1120,10 @@ fn svr_recon(
     destination: &DestinationSvr,
     device: Option<DeviceArg>,
     chaine: &Chaine,
+    empreinte_du_plan: Option<&str>,
 ) -> ExitCode {
     let (config, externes) = (&chaine.config, chaine.poses_externes.as_ref());
+    let trace = empreinte_du_plan.map(|e| briques::trace(chaine, e));
     if let Some(Err(e)) = device.map(DeviceArg::verifie) {
         eprintln!("medx svr recon : {e}");
         return ExitCode::FAILURE;
@@ -1184,7 +1195,7 @@ fn svr_recon(
             }
         );
         if let Some((chemin, format)) = externes {
-            return recon_aux_poses_externes(&stacks, masques, chemin, *format, destination, config);
+            return recon_aux_poses_externes(&stacks, masques, chemin, *format, destination, config, trace.as_ref());
         }
         let sortie_reconstruction =
             medoxide_svr::pipeline::reconstruct(&stacks, config, &medoxide_svr::pipeline::autodiff_device(kind))?;
@@ -1198,6 +1209,18 @@ fn svr_recon(
                 if let Some(q) = qualite {
                     sortie_reconstruction.write_quality(&stacks, q)?;
                 }
+                if let Some(trace) = &trace {
+                    medoxide_svr::sortie::ecrire_description_libre(
+                        volume,
+                        poses.as_deref(),
+                        false,
+                        &sortie_reconstruction.convergence,
+                        &stacks,
+                        config,
+                        &generateur("medx svr recon"),
+                        trace,
+                    )?;
+                }
                 Ok(volume.clone())
             }
             DestinationSvr::Bids(fichiers) => {
@@ -1207,6 +1230,7 @@ fn svr_recon(
                     &stacks,
                     config,
                     &generateur("medx svr recon"),
+                    trace.as_ref(),
                 )?;
                 Ok(fichiers.volume.clone())
             }
@@ -1290,6 +1314,7 @@ fn recon_aux_poses_externes(
     format: FormatPoses,
     destination: &DestinationSvr,
     config: &ReconstructionConfig,
+    trace: Option<&medoxide_core::json::Json>,
 ) -> Result<PathBuf, medoxide_svr::SvrError> {
     let DestinationSvr::Libre { volume, poses, .. } = destination else {
         unreachable!("--poses-externes est exclusif de --bids (clap)")
@@ -1316,6 +1341,18 @@ fn recon_aux_poses_externes(
     sortie.write_volume(volume)?;
     if let Some(p) = poses {
         calees.write_tsv(stacks, p)?;
+    }
+    if let Some(trace) = trace {
+        medoxide_svr::sortie::ecrire_description_libre(
+            volume,
+            poses.as_deref(),
+            true,
+            &sortie.convergence,
+            stacks,
+            config,
+            &generateur("medx svr recon"),
+            trace,
+        )?;
     }
     Ok(volume.clone())
 }
@@ -1927,8 +1964,8 @@ fn main() -> ExitCode {
         Command::Svr {
             action: action @ SvrAction::Recon { .. },
         } => {
-            let chaine = match chaine_svr(&action) {
-                Ok(chaine) => chaine,
+            let (chaine, empreinte_du_plan) = match chaine_svr(&action) {
+                Ok(demande) => demande,
                 Err(e) => {
                     eprintln!("medx svr recon : {e}");
                     return ExitCode::FAILURE;
@@ -1981,7 +2018,14 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            svr_recon(&entrees, &masques, &destination, device, &chaine)
+            svr_recon(
+                &entrees,
+                &masques,
+                &destination,
+                device,
+                &chaine,
+                empreinte_du_plan.as_deref(),
+            )
         }
         Command::Fetalbet {
             input,
@@ -2114,7 +2158,7 @@ mod tests {
         ];
         let cli = Cli::try_parse_from(base.iter().chain(options)).map_err(|e| e.to_string())?;
         match cli.command {
-            Some(super::Command::Svr { action }) => chaine_svr(&action).map(|c| format!("{c:?}")),
+            Some(super::Command::Svr { action }) => chaine_svr(&action).map(|(c, _)| format!("{c:?}")),
             _ => unreachable!(),
         }
     }
@@ -2208,6 +2252,18 @@ mod tests {
             std::fs::write(&fichier, format!("{version}{corps}")).unwrap();
             let attendue = chaine_de(&options.split_whitespace().collect::<Vec<_>>()).unwrap();
             assert_eq!(chaine_de(&["--briques", plan]).unwrap(), attendue, "{corps}\n{options}");
+            // la trace du volume, donnée à la place du plan, redonne la même chaîne
+            let chaine = medoxide_svr::briques::Plan::lire(&std::fs::read_to_string(&fichier).unwrap())
+                .and_then(|p| p.resoudre(None))
+                .unwrap();
+            let voisin = medoxide_core::json::Json::objet([("Bricks", medoxide_svr::briques::trace(&chaine, "00"))]);
+            let json = dossier.join("volume.json");
+            std::fs::write(&json, voisin.en_texte()).unwrap();
+            assert_eq!(
+                chaine_de(&["--briques", json.to_str().unwrap()]).unwrap(),
+                attendue,
+                "{corps}"
+            );
         }
         // hors du plan : graine, pile d'ancrage, et poses externes quand le plan ne nomme que leur format
         std::fs::write(&fichier, "version = 1").unwrap();

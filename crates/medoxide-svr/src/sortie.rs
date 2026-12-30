@@ -172,9 +172,9 @@ fn reglages(c: &ReconstructionConfig) -> Json {
 }
 
 /// Sens des matrices de `…_desc-svr_motion.tsv`, pour un lecteur qui n'a pas le code : voir [`ReconstructionOutput::write_poses`].
-fn convention_du_mouvement() -> Json {
+fn convention_du_mouvement(fichier: &str) -> Json {
     Json::objet([
-        ("File", Json::texte("*_desc-svr_motion.tsv")),
+        ("File", Json::texte(fichier)),
         (
             "Matrix",
             Json::texte(
@@ -200,12 +200,16 @@ fn convention_du_mouvement() -> Json {
     ])
 }
 
-/// Contenu du fichier voisin du volume : résolution, mode de mouvement, réglages, piles utilisées (noms sans extension) et ligne de commande.
+/// Contenu du fichier voisin du volume : résolution, mode de mouvement, réglages, piles utilisées (noms sans extension), ligne de commande, et plan de briques (`Bricks`, voir [`crate::briques::trace`]) s'il y en a un.
+/// `fichier_du_mouvement` : tableau des poses écrit avec le volume, s'il y en a un.
 fn description_du_volume(
     stacks: &[Stack],
     config: &ReconstructionConfig,
     convergence: &Convergence,
     generateur: &Generateur,
+    mode_de_mouvement: &str,
+    fichier_du_mouvement: Option<&str>,
+    briques: Option<&Json>,
 ) -> Json {
     let mut champs = vec![
         (
@@ -213,7 +217,7 @@ fn description_du_volume(
             Json::texte("Volume T2 reconstruit à partir de piles 2D par reconstruction coupe-vers-volume (SVR)"),
         ),
         ("ResolutionMm", Json::Nombre(config.resolution_mm)),
-        ("MotionMode", Json::texte(nom_du_mouvement(config.motion))),
+        ("MotionMode", Json::texte(mode_de_mouvement)),
         (
             "Stacks",
             Json::Liste(
@@ -232,15 +236,20 @@ fn description_du_volume(
                 ("Converged", Json::Bool(convergence.converged)),
             ]),
         ),
-        ("MotionConvention", convention_du_mouvement()),
     ];
+    if let Some(briques) = briques {
+        champs.push(("Bricks", briques.clone()));
+    }
+    if let Some(fichier) = fichier_du_mouvement {
+        champs.push(("MotionConvention", convention_du_mouvement(fichier)));
+    }
     if let Some(ligne) = &generateur.ligne_de_commande {
         champs.push(("CommandLine", Json::texte(ligne)));
     }
     Json::objet(champs)
 }
 
-/// Écrit les résultats aux chemins `fichiers` (dossiers créés au besoin) : volume, fichier voisin du volume, mouvement, qualité par coupe, et `dataset_description.json` (décrit par `generateur`). `stacks` sont les piles de `sortie`, dans le même ordre ; `config` est la configuration effectivement utilisée.
+/// Écrit les résultats aux chemins `fichiers` (dossiers créés au besoin) : volume, fichier voisin du volume, mouvement, qualité par coupe, et `dataset_description.json` (décrit par `generateur`). `stacks` sont les piles de `sortie`, dans le même ordre ; `config` est la configuration effectivement utilisée ; `briques` : trace du plan, s'il y en a un.
 ///
 /// # Erreurs
 /// [`SvrError::Write`] si un fichier ne peut pas être écrit, [`SvrError::PoseMismatch`] si `stacks` n'a pas la forme des poses.
@@ -250,6 +259,7 @@ pub fn ecrire(
     stacks: &[Stack],
     config: &ReconstructionConfig,
     generateur: &Generateur,
+    briques: Option<&Json>,
 ) -> Result<(), SvrError> {
     bids::creer_dossier_parent(&fichiers.volume)?;
     sortie.write_volume(&fichiers.volume)?;
@@ -257,10 +267,54 @@ pub fn ecrire(
     sortie.write_quality(stacks, &fichiers.qualite)?;
     bids::ecrire_texte(
         &fichiers.description,
-        &description_du_volume(stacks, config, &sortie.convergence, generateur).en_texte(),
+        &description_du_volume(
+            stacks,
+            config,
+            &sortie.convergence,
+            generateur,
+            nom_du_mouvement(config.motion),
+            Some("*_desc-svr_motion.tsv"),
+            briques,
+        )
+        .en_texte(),
     )?;
     bids::ecrire_description_derivee(&fichiers.derive, bids::PIPELINE_SVR, generateur)?;
     Ok(())
+}
+
+/// Hors BIDS, écrit à côté de `volume` (même nom, extension `.json`) le même fichier voisin qu'en BIDS, avec la trace `briques` du plan ; rend son chemin. `poses` : tableau des poses demandé, s'il y en a un ;
+/// `poses_externes` : le mouvement n'a pas été estimé (`MotionMode` vaut `external`).
+///
+/// # Erreurs
+/// [`SvrError::Write`] si le fichier ne peut pas être écrit.
+pub fn ecrire_description_libre(
+    volume: &Path,
+    poses: Option<&Path>,
+    poses_externes: bool,
+    convergence: &Convergence,
+    stacks: &[Stack],
+    config: &ReconstructionConfig,
+    generateur: &Generateur,
+    briques: &Json,
+) -> Result<PathBuf, SvrError> {
+    let chemin = volume.with_file_name(format!("{}.json", bids::nom_de_pile(volume)));
+    let mode = if poses_externes {
+        "external"
+    } else {
+        nom_du_mouvement(config.motion)
+    };
+    let poses = poses.and_then(Path::file_name).map(|n| n.to_string_lossy());
+    let description = description_du_volume(
+        stacks,
+        config,
+        convergence,
+        generateur,
+        mode,
+        poses.as_deref(),
+        Some(briques),
+    );
+    bids::ecrire_texte(&chemin, &description.en_texte())?;
+    Ok(chemin)
 }
 
 #[cfg(test)]
