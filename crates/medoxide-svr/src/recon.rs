@@ -5504,6 +5504,152 @@ mod tests {
         );
     }
 
+    /// Empreintes SHA-256 (poses et volume) des chemins que `the_default_slice_to_slice_output_is_bit_identical` ne couvre pas (E104) : coupe-volume aux défauts, coupe-volume avec Huber et
+    /// rejet robuste, poses externes avec et sans champ de biais, coupe-coupe avec toutes les options de fin de chaîne. Mesurées sur le code de `main` (5771375) **avant** la factorisation de
+    /// la fin de chaîne : celle-ci doit rendre exactement les mêmes octets. Une empreinte par machine, pour la même raison que le test précédent.
+    #[test]
+    fn the_other_reconstruction_paths_are_bit_identical() {
+        use crate::pipeline::{reconstruct, reconstruct_with_external_poses, Motion, ReconstructionConfig};
+        use crate::poses_externes::PosesExternes;
+        use sha2::{Digest, Sha256};
+        let t = Temp::new("empreinte_chemins");
+        // jeu réduit (3 piles de 24 × 24 × 5 au lieu de 28 × 28 × 12), au-dessus des MIN_MASK_PIXELS sans lesquels aucune coupe n'est recalée ni mise à l'échelle
+        let quart = std::f64::consts::FRAC_PI_2;
+        let modeles: Vec<Stack> = [
+            ("ax", Rotation3::identity()),
+            ("cor", Rotation3::from_euler_angles(quart, 0.0, 0.0)),
+            ("sag", Rotation3::from_euler_angles(0.0, quart, 0.0)),
+        ]
+        .iter()
+        .map(|(nom, r)| {
+            let affine = affine_centree(r, [1.0, 1.0, 3.0], [11.5, 11.5, 2.0], [0.0, 0.0, 0.0]);
+            stack_avec_masque(
+                &t,
+                &format!("{nom}_reduit"),
+                &Array3::zeros((24, 24, 5)),
+                &Array3::from_elem((24, 24, 5), 1u8),
+                &affine,
+                [1.0, 1.0, 3.0],
+            )
+        })
+        .collect();
+        let vraies = poses_aleatoires(&modeles, 2.0, 2.0, 91);
+        // un gain par coupe (± 15 %, une sur deux) : sans lui, l'échelle par coupe et le champ de biais n'auraient rien à corriger
+        let gain = |pile: usize, x: &Vector3<f64>| {
+            let coupe = ([x.z, x.y, x.x][pile] / 3.0 + 2.0).round() as i64;
+            if coupe % 2 == 0 {
+                0.15
+            } else {
+                -0.15
+            }
+        };
+        let stacks = simuler_blobs_avec_champ(&t, &volume_de_blobs(), &modeles, &vraies, Some(&gain));
+        let device = burn::tensor::Device::flex().autodiff();
+        let base = ReconstructionConfig {
+            resolution_mm: 3.0,
+            cg_max_iterations: 7,
+            s2s_sweeps: 1,
+            s2s_coarse_sweeps: 1,
+            s2s_coarse_levels: 1,
+            s2s_block_sweeps: 1,
+            s2v_cycles: 1,
+            s2v_extra_starts: 1,
+            s2s_bias_min_reduction: -1.0, // le champ de biais est toujours appliqué, sinon ses chemins ne seraient pas vérifiés
+            ..Default::default()
+        };
+        let s2v = ReconstructionConfig {
+            motion: Motion::SliceToVolume,
+            ..base.clone()
+        };
+        let empreinte = |sortie: crate::pipeline::ReconstructionOutput| {
+            let mut h = Sha256::new();
+            for (si, s) in stacks.iter().enumerate() {
+                for k in 0..s.dim().2 {
+                    for v in sortie.poses.get(si, k).iter() {
+                        h.update(v.to_le_bytes());
+                    }
+                }
+            }
+            for v in sortie.volume.iter() {
+                h.update(v.to_le_bytes());
+            }
+            h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let estimee = |config: &ReconstructionConfig| {
+            let sortie = reconstruct(&stacks, config, &device).unwrap();
+            let recalees = sortie.slices.iter().filter(|r| r.registered).count();
+            assert_eq!(recalees, 15, "le jeu réduit doit faire recaler toutes ses coupes");
+            empreinte(sortie)
+        };
+        let mut externes = PosesExternes::vides(&stacks);
+        for (si, s) in stacks.iter().enumerate() {
+            for k in (0..s.dim().2).filter(|k| (si, *k) != (1, 2)) {
+                externes.set(si, k, *vraies.get(si, k)); // une coupe absente : elle ne doit pas contribuer
+            }
+        }
+        let figee = |config: &ReconstructionConfig| {
+            empreinte(reconstruct_with_external_poses(&stacks, &externes, config).unwrap())
+        };
+        let obtenues = [
+            estimee(&s2v),
+            estimee(&ReconstructionConfig {
+                edge_kappa: 1.5,
+                robust_rounds: 1,
+                ..s2v.clone()
+            }),
+            figee(&base),
+            figee(&ReconstructionConfig {
+                s2s_bias_rounds: 0,
+                robust_rounds: 1,
+                ..base.clone()
+            }),
+            estimee(&ReconstructionConfig {
+                s2s_exclude_fraction: 0.2,
+                robust_rounds: 1,
+                s2v_refine_cycles: 1,
+                s2v_refine_resolution_mm: 4.0,
+                ..base.clone()
+            }),
+        ];
+        let sans_biais = figee(&ReconstructionConfig {
+            s2s_bias_rounds: 0,
+            ..base.clone()
+        });
+        assert_ne!(sans_biais, obtenues[2], "le champ de biais ne change rien");
+        eprintln!("empreintes des autres chemins : {obtenues:#?}");
+        let distinctes: std::collections::HashSet<_> = obtenues.iter().collect();
+        assert_eq!(
+            distinctes.len(),
+            obtenues.len(),
+            "deux réglages différents rendent les mêmes octets"
+        );
+        let attendues: &[[&str; 5]] = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => &[
+                // conteneur cloud et runner ubuntu-latest (30 décembre 2026 ; processeur qui rend les empreintes de la RTX dans le test précédent)
+                [
+                    "a71be2effa1d1f8faae058094fcc48b05ac795944cc38b3c1e5792232819538a",
+                    "be067b5a9b308c365c3ded5c67cf61ca78c99502a7d8cb06ef410cda44a49997",
+                    "ae43cedd0945046cf93be51d0a9a1cbedef5e044312cfa2491a35cbc3c2cb30d",
+                    "ce5cf7c09f2d6a5e3a897481e3d2c3ed678d21c93f368691def4493f395ce363",
+                    "37551821df06611749e212e64397a1d96d4387df88a7be42dbbbdec550a18b9c",
+                ],
+            ],
+            // Mac : runner macos-latest de la CI (30 décembre 2026)
+            ("macos", "aarch64") => &[[
+                "da480e50d90e99a74c5e4cfad4dc5ee3cd834e45dcd46de256cf4a64f5e2501e",
+                "f0bf2778f3aaca6352b00e46886131768ae7ec93d4f3268f89d05a7c9b21c7f2",
+                "ae43cedd0945046cf93be51d0a9a1cbedef5e044312cfa2491a35cbc3c2cb30d",
+                "ce5cf7c09f2d6a5e3a897481e3d2c3ed678d21c93f368691def4493f395ce363",
+                "a4408602b3b8f37d009610724b75b09667ca1464c3c40274eaf554f62a071df7",
+            ]],
+            _ => &[],
+        };
+        assert!(
+            attendues.iter().any(|a| a.iter().zip(&obtenues).all(|(x, y)| x == y)),
+            "empreintes inconnues pour cette machine : les mesurer sur medoxide@5771375 (avec ce test) ; si elles sont identiques, les ajouter"
+        );
+    }
+
     /// Un lancement fictif du coupe-coupe : les poses `base` perturbées coupe par coupe (±`degres`, ±`mm`, graine `graine` ; 0 : aucune perturbation), un rapport par coupe qui porte le numéro du lancement
     /// dans `runs` (pour savoir de quel lancement vient le rapport rendu).
     fn lancement_fictif(
