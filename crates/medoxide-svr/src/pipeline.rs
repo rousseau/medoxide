@@ -4,6 +4,7 @@
 //! `MEDOXIDE_*` lues par des tests) en une seule structure, [`ReconstructionConfig`], que la ligne de
 //! commande `medx svr` remplit.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use burn::prelude::Device;
@@ -427,60 +428,24 @@ pub fn reconstruct(
     let header_poses = SlicePoses::identity(stacks);
     match config.motion {
         Motion::SliceToSlice => {
-            if config.s2s_bias_rounds == 0 {
-                let rapport = s2s_motion(stacks, config, device)?;
-                let (poses, slices) =
-                    refine_with_slice_to_volume(stacks, rapport.poses, rapport.slices, config, device)?;
-                let volume = reconstruct_with_poses(
-                    &grid,
-                    &without_excluded_slices(stacks, &slices, config.s2s_exclude_fraction),
-                    &poses,
-                    config,
-                )?;
-                let (utilises, volume) = scale_refinement(
-                    &grid,
-                    without_excluded_slices(stacks, &slices, config.s2s_exclude_fraction),
-                    &poses,
-                    volume,
-                    config,
-                )?;
-                let volume = robust_refinement(&grid, &utilises, &poses, volume, config)?;
-                let excluded = slices_to_exclude(&slices, config.s2s_exclude_fraction);
-                return Ok(ReconstructionOutput {
-                    grid,
-                    volume: volume.volume,
-                    poses,
-                    slices,
-                    excluded,
-                    convergence: volume.convergence,
-                });
-            }
-            let biais = BiasConfig::default();
             let AlignmentReport { poses, slices } = s2s_motion(stacks, config, device)?;
-            let corriges = phase("champ de biais (aux poses finales)", || -> Result<_, SvrError> {
-                Ok(correct_stacks(
-                    stacks,
-                    &estimate_bias_fields(stacks, &poses, &biais)?,
-                    config.s2s_bias_min_reduction,
-                ))
-            })?;
+            let corriges = if config.s2s_bias_rounds > 0 {
+                Cow::Owned(phase(
+                    "champ de biais (aux poses finales)",
+                    || -> Result<_, SvrError> {
+                        Ok(correct_stacks(
+                            stacks,
+                            &estimate_bias_fields(stacks, &poses, &BiasConfig::default())?,
+                            config.s2s_bias_min_reduction,
+                        ))
+                    },
+                )?)
+            } else {
+                Cow::Borrowed(stacks)
+            };
             let (poses, slices) = refine_with_slice_to_volume(&corriges, poses, slices, config, device)?;
-            let volume = phase("reconstruction du volume", || {
-                reconstruct_with_poses(
-                    &grid,
-                    &without_excluded_slices(&corriges, &slices, config.s2s_exclude_fraction),
-                    &poses,
-                    config,
-                )
-            })?;
-            let (utilises, volume) = scale_refinement(
-                &grid,
-                without_excluded_slices(&corriges, &slices, config.s2s_exclude_fraction),
-                &poses,
-                volume,
-                config,
-            )?;
-            let volume = robust_refinement(&grid, &utilises, &poses, volume, config)?;
+            let utiles = without_excluded_slices(&corriges, &slices, config.s2s_exclude_fraction);
+            let volume = finish(&grid, utiles, &poses, None, config)?;
             let excluded = slices_to_exclude(&slices, config.s2s_exclude_fraction);
             Ok(ReconstructionOutput {
                 grid,
@@ -494,20 +459,14 @@ pub fn reconstruct(
         Motion::SliceToVolume => {
             let loop_config = loop_config(config);
             let (stacks, departs) = s2v_start(stacks, header_poses, config)?;
-            let stacks = stacks.as_slice();
             let result =
-                reconstruct_with_motion_correction(&grid, stacks, &departs, loop_config, device, |_, _, _| {})?;
+                reconstruct_with_motion_correction(&grid, &stacks, &departs, loop_config, device, |_, _, _| {})?;
             // la boucle rend une reconstruction de Tikhonov ; avec `edge_kappa > 0`, la reconstruction finale est refaite préservant les contours, aux poses finales
-            let volume = if config.edge_kappa > 0.0 {
-                reconstruct_with_poses(&grid, stacks, &result.poses, config)?
-            } else {
-                Reconstruction {
-                    volume: result.volume,
-                    convergence: result.convergence,
-                }
-            };
-            let (utilises, volume) = scale_refinement(&grid, stacks.to_vec(), &result.poses, volume, config)?;
-            let volume = robust_refinement(&grid, &utilises, &result.poses, volume, config)?;
+            let deja = (config.edge_kappa <= 0.0).then_some(Reconstruction {
+                volume: result.volume,
+                convergence: result.convergence,
+            });
+            let volume = finish(&grid, stacks, &result.poses, deja, config)?;
             let slices = result.cycles.last().map(|r| r.slices.clone()).unwrap_or_default();
             Ok(ReconstructionOutput {
                 grid,
@@ -585,11 +544,7 @@ pub fn reconstruct_with_external_poses(
     } else {
         utiles
     };
-    let volume = phase("reconstruction du volume", || {
-        reconstruct_with_poses(&grid, &corriges, &poses_gardees, config)
-    })?;
-    let (utilises, volume) = scale_refinement(&grid, corriges, &poses_gardees, volume, config)?;
-    let volume = robust_refinement(&grid, &utilises, &poses_gardees, volume, config)?;
+    let volume = finish(&grid, corriges, &poses_gardees, None, config)?;
     let excluded = (0..stacks.len())
         .flat_map(|s| calees.absentes(s).into_iter().map(move |k| (s, k)))
         .collect();
@@ -601,6 +556,28 @@ pub fn reconstruct_with_external_poses(
         excluded,
         convergence: volume.convergence,
     })
+}
+
+/// **Fin de chaîne**, commune à tous les chemins : reconstruction aux poses finales (`deja` si l'appelant l'a déjà, comme la boucle coupe-volume), échelle par coupe
+/// ([`scale_refinement`]), puis rejet robuste ([`robust_refinement`]).
+///
+/// # Erreurs
+/// Celles de la reconstruction.
+fn finish(
+    grid: &GridSpec,
+    stacks: Vec<Stack>,
+    poses: &SlicePoses,
+    deja: Option<Reconstruction>,
+    config: &ReconstructionConfig,
+) -> Result<Reconstruction, SvrError> {
+    let volume = match deja {
+        Some(volume) => volume,
+        None => phase("reconstruction du volume", || {
+            reconstruct_with_poses(grid, &stacks, poses, config)
+        })?,
+    };
+    let (utilises, volume) = scale_refinement(grid, stacks, poses, volume, config)?;
+    robust_refinement(grid, &utilises, poses, volume, config)
 }
 
 /// Refuse les réglages de consensus incohérents : consensus avec le coupe-volume, moins de deux lancements, médiane à deux lancements.
