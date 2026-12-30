@@ -5625,7 +5625,7 @@ mod tests {
         );
         let attendues: &[[&str; 5]] = match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", "x86_64") => &[
-                // conteneur cloud et runners ubuntu-latest AMD EPYC 7763 et 9V74 (30 décembre 2026)
+                // conteneur cloud, runners ubuntu-latest AMD EPYC 7763 et 9V74, RTX 2080 Ti (Ryzen 5 3600) (30 décembre 2026)
                 [
                     "a71be2effa1d1f8faae058094fcc48b05ac795944cc38b3c1e5792232819538a",
                     "be067b5a9b308c365c3ded5c67cf61ca78c99502a7d8cb06ef410cda44a49997",
@@ -5642,6 +5642,14 @@ mod tests {
                     "0a4361b95a65486df3c708fb342dd499042335fe65499c8bc405710967274153",
                 ],
             ],
+            // PGX : mêmes valeurs avant et après la factorisation (30 décembre 2026)
+            ("linux", "aarch64") => &[[
+                "bd2d9f2af487f6777dfe70927b604849b5ab0684e64ae7facf213e1ccc0001ad",
+                "c01243769e5365a6e8b67f11822415ee73a57772b7d52e890d19036dbc28c31c",
+                "ae43cedd0945046cf93be51d0a9a1cbedef5e044312cfa2491a35cbc3c2cb30d",
+                "ce5cf7c09f2d6a5e3a897481e3d2c3ed678d21c93f368691def4493f395ce363",
+                "ff0512571a0e3a6e624294c626cdd668e81f2aabc7f4dce928e6da6e0cb3163a",
+            ]],
             // Mac : runner macos-latest de la CI (30 décembre 2026)
             ("macos", "aarch64") => &[[
                 "da480e50d90e99a74c5e4cfad4dc5ee3cd834e45dcd46de256cf4a64f5e2501e",
