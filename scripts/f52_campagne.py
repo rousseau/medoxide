@@ -12,6 +12,7 @@ Parties (`--parties`, toutes par défaut), chacune sur les sujets donnés, sorti
 - `medoxide` : `medx svr recon` aux défauts (`--motion s2s` et `--motion s2v`), graines 1, 2 et 3 (`--s2s-seed`), tous les
   stacks et chaque repli : volume et poses.
 
+`--seulement` ne garde que les tâches dont le nom correspond (`f52_verifications.py` : volumes complets seulement).
 Chaque tâche est sautée si sa sortie existe (reprise sans perte) ; une tâche qui échoue est notée et la campagne continue.
 Journal : une ligne par tâche (début, durée, code) dans `<resultats>/f52_campagne.log`. `--verifier` contrôle les
 prérequis (images Docker, NeSVoR, exécution amd64 pour NiftyMIC) et sort ; `--plan` liste les tâches à faire sans rien lancer.
@@ -28,6 +29,7 @@ Usage : python scripts/f52_campagne.py --racine data/svr/jeu_reel_tru_haste --re
 import argparse
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -173,6 +175,7 @@ def main():
     parser.add_argument("--python-gsvr", default=os.path.expanduser("~/Exp/oxide/svr/gsvr-env/bin/python"),
                         help="interpréteur de l'environnement de GSVR")
     parser.add_argument("--medx", default=os.path.abspath("target/release/medx"))
+    parser.add_argument("--seulement", default="", help="expression régulière sur le nom des tâches, par exemple '(passe1|tous graine 1)$'")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--verifier", action="store_true")
     args = parser.parse_args()
@@ -187,7 +190,7 @@ def main():
         print("prérequis : tout est là")
         return
 
-    a_faire = [(s, t) for s in args.sujets for t in taches(args, s) if not os.path.exists(t[1])]
+    a_faire = [(s, t) for s in args.sujets for t in taches(args, s) if re.search(args.seulement, t[0]) and not os.path.exists(t[1])]
     total = sum(t[3] for _, t in a_faire)
     print(f"{len(a_faire)} tâches à faire, durée indicative {total / 3600:.1f} h (séquentiel)")
     if args.plan:
