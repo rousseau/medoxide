@@ -5625,13 +5625,21 @@ mod tests {
         );
         let attendues: &[[&str; 5]] = match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", "x86_64") => &[
-                // conteneur cloud et runner ubuntu-latest (30 décembre 2026 ; processeur qui rend les empreintes de la RTX dans le test précédent)
+                // conteneur cloud et runners ubuntu-latest AMD EPYC 7763 et 9V74 (30 décembre 2026)
                 [
                     "a71be2effa1d1f8faae058094fcc48b05ac795944cc38b3c1e5792232819538a",
                     "be067b5a9b308c365c3ded5c67cf61ca78c99502a7d8cb06ef410cda44a49997",
                     "ae43cedd0945046cf93be51d0a9a1cbedef5e044312cfa2491a35cbc3c2cb30d",
                     "ce5cf7c09f2d6a5e3a897481e3d2c3ed678d21c93f368691def4493f395ce363",
                     "37551821df06611749e212e64397a1d96d4387df88a7be42dbbbdec550a18b9c",
+                ],
+                // runner ubuntu-latest Intel Xeon 6975P-C : mêmes valeurs avant et après la factorisation, sur la même machine (30 décembre 2026)
+                [
+                    "b4cf7a324f537c360bf10639d5fc0c2fcf5f74d2cfd1fda64dbddf6accca7471",
+                    "9363c65cb1f8d19b2e70a6eb995b556a8ad51dbeb8e3593e3dfd0616f73e141b",
+                    "ae43cedd0945046cf93be51d0a9a1cbedef5e044312cfa2491a35cbc3c2cb30d",
+                    "ce5cf7c09f2d6a5e3a897481e3d2c3ed678d21c93f368691def4493f395ce363",
+                    "0a4361b95a65486df3c708fb342dd499042335fe65499c8bc405710967274153",
                 ],
             ],
             // Mac : runner macos-latest de la CI (30 décembre 2026)
