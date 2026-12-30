@@ -5309,7 +5309,7 @@ mod tests {
             .avec_commit(Some("abc1234"))
             .avec_ligne_de_commande("medx svr recon --bids etude/sourcedata");
         let config = ReconstructionConfig::default();
-        crate::sortie::ecrire(&fichiers, &sortie, &stacks, &config, &generateur).unwrap();
+        crate::sortie::ecrire(&fichiers, &sortie, &stacks, &config, &generateur, None).unwrap();
 
         let anat = t.fichier("etude/derivatives/medx-svr/sub-01/ses-A/anat");
         for nom in [
@@ -5342,6 +5342,39 @@ mod tests {
         ] {
             assert!(json.contains(attendu), "{attendu} absent de {json}");
         }
+        // plan de briques (E104) : absent sans `--briques` ; hors BIDS, fichier voisin du volume, et poses externes signalées
+        assert!(!json.contains("\"Bricks\""));
+        let chaine = crate::briques::Plan::vide().resoudre(None).unwrap();
+        let trace = crate::briques::trace(&chaine, "00ff");
+        crate::sortie::ecrire(&fichiers, &sortie, &stacks, &config, &generateur, Some(&trace)).unwrap();
+        let json = std::fs::read_to_string(anat.join("sub-01_ses-A_desc-svr_T2w.json")).unwrap();
+        assert!(json.contains("\"PlanSha256\": \"00ff\""), "{json}");
+        assert!(crate::briques::Plan::lire_trace(&json).is_ok());
+        let libre = |poses: Option<&std::path::Path>, externes: bool| {
+            let ecrit = crate::sortie::ecrire_description_libre(
+                &t.fichier("vol.v2.nii.gz"),
+                poses,
+                externes,
+                &sortie.convergence,
+                &stacks,
+                &config,
+                &generateur,
+                &trace,
+            )
+            .unwrap();
+            assert_eq!(ecrit, t.fichier("vol.v2.json"));
+            std::fs::read_to_string(ecrit).unwrap()
+        };
+        let json = libre(Some(&t.fichier("poses.tsv")), false);
+        assert!(
+            json.contains("\"File\": \"poses.tsv\"") && json.contains("\"MotionMode\": \"s2s\""),
+            "{json}"
+        );
+        let json = libre(None, true);
+        assert!(
+            !json.contains("MotionConvention") && json.contains("\"MotionMode\": \"external\""),
+            "{json}"
+        );
         let qualite = std::fs::read_to_string(anat.join("sub-01_ses-A_desc-svr_slicequality.tsv")).unwrap();
         assert!(qualite.starts_with("stack\tslice\tregistered\tscore_before\t"));
         let mouvement = std::fs::read_to_string(anat.join("sub-01_ses-A_desc-svr_motion.tsv")).unwrap();

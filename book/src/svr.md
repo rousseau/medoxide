@@ -208,6 +208,7 @@ kappa = 1.5
 - **Une seule source par réglage** : `--briques` exclut toutes les options de réglage. Restent permises les entrées, les sorties, `--device`, `--s2s-seed` et `--s2s-anchor-stack`.
 - **Rien n'est ignoré en silence** : une clé inconnue, une valeur hors de son domaine ou une combinaison sans effet (par exemple `coupes-faibles` ou `[boucle]` avec `s2v`) est refusée avant toute lecture d'image, avec le nom de la brique. Avec `s2v`, `en-tete` demande `biais = "aucun"` : un départ depuis l'en-tête ne corrige pas le biais.
 - **Poses externes** : le plan donne `format`, et soit `fichier`, soit l'option `--poses-externes`, pour qu'un même plan serve à plusieurs sujets. Un chemin relatif part du dossier courant, comme pour les options.
+- **Trace** : le fichier voisin du volume (`.json`, écrit aussi hors BIDS avec `--briques`) reçoit un objet `Bricks` : l'empreinte SHA-256 du fichier donné (`PlanSha256`) et le plan complet, défauts compris (`Plan`). Pour refaire la même chaîne : `--briques volume.json`, avec la même `--s2s-seed` (écrite dans `Settings`).
 
 ## CPU ou GPU
 

@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
+use medoxide_core::json::Json;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::consensus::S2sConsensus;
 use crate::diff::Similarity;
@@ -390,13 +392,31 @@ impl Plan {
             }
         }
         let plan: Plan = toml::from_str(texte).map_err(|e| ErreurPlan(e.to_string()))?;
-        if plan.version != VERSION {
-            return refus(format!(
+        plan.verifie_version()
+    }
+
+    /// Lit le plan complet d'un volume déjà reconstruit, dans l'objet `Bricks` de son fichier voisin (voir [`trace`]) : le relancer refait la même chaîne.
+    ///
+    /// # Erreurs
+    /// [`ErreurPlan`] : JSON illisible, sans `Bricks.Plan`, ou d'une autre version.
+    pub fn lire_trace(json: &str) -> Result<Plan, ErreurPlan> {
+        let lu: serde_json::Value = serde_json::from_str(json).map_err(|e| ErreurPlan(e.to_string()))?;
+        let Some(plan) = lu.pointer("/Bricks/Plan") else {
+            return refus("pas d'objet Bricks.Plan dans ce fichier JSON : volume écrit sans --briques");
+        };
+        let plan: Plan = serde_json::from_value(plan.clone()).map_err(|e| ErreurPlan(e.to_string()))?;
+        plan.verifie_version()
+    }
+
+    fn verifie_version(self) -> Result<Plan, ErreurPlan> {
+        if self.version == VERSION {
+            Ok(self)
+        } else {
+            refus(format!(
                 "version = {} : seule la version {VERSION} est connue",
-                plan.version
-            ));
+                self.version
+            ))
         }
-        Ok(plan)
     }
 
     /// Traduit le plan vers les réglages de la chaîne. `poses` : fichier ou dossier de poses externes donné au lancement, quand le plan ne le nomme pas.
@@ -885,6 +905,53 @@ impl Chaine {
     }
 }
 
+/// Empreinte SHA-256 d'un fichier de plan, en hexadécimal minuscule.
+pub fn empreinte(octets: &[u8]) -> String {
+    Sha256::digest(octets).iter().map(|o| format!("{o:02x}")).collect()
+}
+
+/// Objet `Bricks` du fichier voisin du volume : empreinte du fichier donné à `--briques`, et plan complet ([`Chaine::plan_complet`]), défauts compris, dans l'ordre des briques. [`Plan::lire_trace`] le relit.
+pub fn trace(chaine: &Chaine, empreinte: &str) -> Json {
+    let plan =
+        serde_json::to_value(chaine.plan_complet()).expect("un plan n'a que des clés textuelles et des nombres finis");
+    Json::objet([("PlanSha256", Json::texte(empreinte)), ("Plan", en_json(&plan))])
+}
+
+/// Ordre d'écriture des clés : version, briques de B0 à B9, et `variante` en tête de chaque brique ; les autres clés suivent, par ordre alphabétique.
+const ORDRE: [&str; 12] = [
+    "version",
+    "masque",
+    "intensite",
+    "depart",
+    "mouvement",
+    "rejet",
+    "modele",
+    "representation",
+    "grille",
+    "post_traitement",
+    "boucle",
+    "variante",
+];
+
+/// Valeur de `serde_json` vers [`Json`] ; les clés absentes du plan (`null`) sont omises.
+fn en_json(v: &serde_json::Value) -> Json {
+    use serde_json::Value;
+    match v {
+        Value::Null => Json::Null,
+        Value::Bool(b) => Json::Bool(*b),
+        Value::Number(n) => n
+            .as_i64()
+            .map_or_else(|| Json::Nombre(n.as_f64().unwrap_or(f64::NAN)), Json::Entier),
+        Value::String(t) => Json::texte(t),
+        Value::Array(l) => Json::Liste(l.iter().map(en_json).collect()),
+        Value::Object(o) => {
+            let mut paires: Vec<(&String, &Value)> = o.iter().filter(|(_, v)| !v.is_null()).collect();
+            paires.sort_by_key(|(cle, _)| (ORDRE.iter().position(|o| o == cle).unwrap_or(ORDRE.len()), cle.as_str()));
+            Json::Objet(paires.into_iter().map(|(cle, v)| (cle.clone(), en_json(v))).collect())
+        }
+    }
+}
+
 /// Réglages communs aux deux variantes coupe-coupe ; `temporel` : poids, échelle robuste, échelle robuste de départ, exposant d'information.
 fn coupe_coupe(
     c: &mut ReconstructionConfig,
@@ -1053,6 +1120,9 @@ mod tests {
             }
             let relu = Plan::lire(&ecrit).unwrap_or_else(|e| panic!("{ecrit}\n{e}"));
             assert_eq!(texte(&relu.resoudre(None).unwrap()), texte(&c), "{p}");
+            let json = Json::objet([("Bricks", trace(&c, "00"))]).en_texte();
+            let relu = Plan::lire_trace(&json).unwrap_or_else(|e| panic!("{json}\n{e}"));
+            assert_eq!(texte(&relu.resoudre(None).unwrap()), texte(&c), "{json}");
         }
         // le plan vide et `rejet aucun` sont la même chaîne ; toutes les autres sont différentes
         assert_eq!(vues.len(), plans.len() - 1);
@@ -1176,6 +1246,42 @@ mod tests {
             let e = chaine(&format!("[{brique}]\n{cle} = \"{variante}\"")).unwrap_err().0;
             assert!(e.contains("pas encore écrite") && e.contains(etape), "{e}");
         }
+    }
+
+    /// `Bricks` : empreinte, puis briques dans l'ordre B0 à B9 et `variante` en tête, sans clé vide ; un JSON sans `Bricks` ou d'une autre version est refusé.
+    #[test]
+    fn the_trace_lists_the_bricks_in_order() {
+        assert_eq!(
+            empreinte(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let json = trace(&chaine("[mouvement]\nvariante = \"s2v\"").unwrap(), "00ff").en_texte();
+        assert!(!json.contains("null") && !json.contains("\"boucle\""), "{json}");
+        let place = |cle: &str| {
+            json.find(&format!("\"{cle}\""))
+                .unwrap_or_else(|| panic!("{cle} absent de {json}"))
+        };
+        let ordre: Vec<usize> = [
+            "PlanSha256",
+            "Plan",
+            "version",
+            "masque",
+            "intensite",
+            "depart",
+            "mouvement",
+            "rejet",
+        ]
+        .iter()
+        .chain(&["modele", "representation", "grille", "post_traitement"])
+        .map(|c| place(c))
+        .collect();
+        assert!(ordre.is_sorted(), "{json}");
+        assert!(json.contains("\"mouvement\": {\n      \"variante\": \"s2v\""), "{json}");
+        assert!(Plan::lire_trace("{}").unwrap_err().0.contains("Bricks"));
+        assert!(Plan::lire_trace("{\"Bricks\": {\"Plan\": {\"version\": 2}}}")
+            .unwrap_err()
+            .0
+            .contains("version = 2"));
     }
 
     /// Le fichier de poses vient du plan ou du lancement, jamais des deux, et seulement avec la variante qui le lit.
