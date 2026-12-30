@@ -980,6 +980,11 @@ mod tests {
         Plan::lire(&format!("version = 1\n{corps}"))?.resoudre(None)
     }
 
+    /// Un entier TOML et le réel de même valeur sont le même réglage.
+    fn nombre(v: &toml::Value) -> toml::Value {
+        v.as_integer().map_or(v.clone(), |n| toml::Value::Float(n as f64))
+    }
+
     /// Égalité champ par champ : `Debug` écrit tous les champs, et un `f64` avec tous ses chiffres.
     fn texte(c: &Chaine) -> String {
         format!("{c:?}")
@@ -1039,6 +1044,13 @@ mod tests {
             let c = chaine(p).unwrap_or_else(|e| panic!("{p}\n{e}"));
             vues.insert(texte(&c));
             let ecrit = toml::to_string(&c.plan_complet()).unwrap();
+            // chaque réglage du plan de départ se retrouve, à la même valeur, dans le plan complet : aucun n'est perdu en route
+            let complet: toml::Table = toml::from_str(&ecrit).unwrap();
+            for (brique, reglages) in &toml::from_str::<toml::Table>(p).unwrap() {
+                for (cle, v) in reglages.as_table().unwrap() {
+                    assert_eq!(nombre(&complet[brique][cle]), nombre(v), "[{brique}] {cle}");
+                }
+            }
             let relu = Plan::lire(&ecrit).unwrap_or_else(|e| panic!("{ecrit}\n{e}"));
             assert_eq!(texte(&relu.resoudre(None).unwrap()), texte(&c), "{p}");
         }
