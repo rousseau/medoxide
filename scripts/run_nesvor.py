@@ -79,6 +79,7 @@ parser.add_argument("--sortie", help="dossier de sortie (volume nesvor.nii.gz, c
 parser.add_argument("--nesvor", default=os.path.expanduser("~/Sync-Exp/NeSVoR-0.5.0"), help="dépôt NeSVoR (lancé depuis les sources)")
 parser.add_argument("--poses", help="fichier de poses à écrire (défaut : <sortie>/poses_nesvor.tsv)")
 parser.add_argument("--graine", type=int, default=1, help="graine de NeSVoR (--seed) ; 1 par défaut, celle des passages déjà faits")
+parser.add_argument("--epaisseur", type=float, help="épaisseur de coupe (mm) de tous les stacks ; défaut : l'espacement de l'en-tête, faux si les coupes se recouvrent ou s'écartent")
 parser.add_argument("--valider", action="store_true", help="vérifie la conversion sur des coupes écrites SANS recalage (`nesvor register --registration none`) : M doit être l'identité")
 parser.add_argument("--coupes", help="avec --valider : dossier de coupes écrites sans recalage")
 args = parser.parse_args()
@@ -100,6 +101,8 @@ commande = [
     "--registration", "stack", "--output-resolution", "0.8", "--device", "-1", "--seed", str(args.graine),
     "--output-volume", os.path.join(sortie, "nesvor.nii.gz"), "--output-slices", os.path.join(sortie, "coupes"),
 ]
+if args.epaisseur:
+    commande += ["--thicknesses", *[str(args.epaisseur)] * len(stacks)]
 debut = time.time()
 resultat = subprocess.run(commande, cwd=os.path.abspath(args.nesvor), env={**os.environ, "PYTHONPATH": os.path.abspath(args.nesvor)}, capture_output=True, text=True)
 duree = time.time() - debut

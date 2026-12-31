@@ -133,6 +133,7 @@ parser.add_argument("--sortie", required=True)
 parser.add_argument("--gsvr", default=os.path.expanduser("~/Exp/oxide/svr/Gaussian-Primitives-for-Fast-SVR"))
 parser.add_argument("--espacement", type=float, default=0.8)
 parser.add_argument("--mini-lot", type=int, default=None, help="mini_batch_size de GSVR ; défaut : lot entier")
+parser.add_argument("--epaisseur", type=float, help="épaisseur de coupe (mm) de tous les stacks ; défaut : l'espacement de l'en-tête, faux si les coupes se recouvrent ou s'écartent")
 parser.add_argument("--poses-figees", help="poses medoxide (TSV) : GSVR reconstruit à ces poses, sans recalage")
 args = parser.parse_args()
 assert len(args.stacks) == len(args.masques)
@@ -189,7 +190,7 @@ with open(os.path.join(args.gsvr, "configs", "config_subjects_real.yaml")) as f:
     cfg = yaml.safe_load(f)
 sortie = os.path.abspath(args.sortie)
 os.makedirs(sortie, exist_ok=True)
-epaisseurs = [round(float(nib.load(s).header.get_zooms()[2]), 4) for s in stacks]
+epaisseurs = [args.epaisseur or round(float(nib.load(s).header.get_zooms()[2]), 4) for s in stacks]
 cfg["data"]["reconstruction"]["spacing"] = [args.espacement] * 3
 cfg["data"]["subject"]["name"] = "gsvr"
 cfg["gsvr"]["mini_batch_size"] = args.mini_lot
