@@ -189,6 +189,7 @@ impl SliceAtlas {
     /// # Erreurs
     /// [`SvrError::NoMask`] si un stack n'a pas de masque.
     pub fn new_blurred(stacks: &[Stack], device: &Device, sigma_pixels: f64) -> Result<SliceAtlas, SvrError> {
+        let device = &device.clone().inner(); // des constantes : voir [`IntersectionProblem::build`]
         let (mut images, mut masks, mut entries) = (Vec::new(), Vec::new(), Vec::new());
         for stack in stacks {
             let masque = stack
@@ -406,6 +407,8 @@ impl IntersectionProblem {
         config: &IntersectionConfig,
         device: &Device,
     ) -> Option<IntersectionProblem> {
+        // les données du problème sont des constantes : sans autodiff, elles ne coûtent rien au graphe (verrou global et mémoire de Burn)
+        let device = &device.clone().inner();
         let mobile = plan_de(&stacks[si], k, poses.get(si, k));
         let masque_mobile = stacks[si].brain_mask()?.voxels();
         let (nx, ny, _) = stacks[si].dim();
@@ -590,6 +593,39 @@ impl IntersectionProblem {
         assert!(robust_mm >= 0.0, "l'échelle robuste est positive ou nulle");
         self.temporal_robust_mm = robust_mm;
         self
+    }
+
+    /// Un des tenseurs constants du problème porte-t-il l'autodiff ? (jamais, voir [`IntersectionProblem::build`])
+    #[cfg(test)]
+    pub(crate) fn carries_autodiff(&self) -> bool {
+        let i = &self.index;
+        [
+            &self.t_grid,
+            &self.image,
+            &self.mask,
+            &self.normal,
+            &self.centre,
+            &self.to_pixel_offset,
+            &self.atlas_images,
+            &self.atlas_masks,
+            &i.max_i,
+            &i.max_j,
+        ]
+        .iter()
+        .any(|t| t.is_autodiff())
+            || [
+                &self.to_pixel_t,
+                &self.partner_normals,
+                &self.partner_offsets,
+                &self.partner_to_pixel_offset,
+            ]
+            .iter()
+            .any(|t| t.is_autodiff())
+            || [&i.offset, &i.ny, &i.max_i_int, &i.max_j_int]
+                .iter()
+                .any(|t| t.is_autodiff())
+            || self.partner_to_pixel_t.is_autodiff()
+            || self.highpass.as_ref().is_some_and(|k| k.is_autodiff())
     }
 
     /// Nombre de points d'intersection valides de la coupe, tous partenaires gardés confondus (voir [`information_weight`]).
@@ -1078,11 +1114,13 @@ pub(crate) fn register_block_s2s(
 ) -> RegistrationResult {
     let device = pivot.device();
     let valeur = |t: Tensor<1>| f64::from(t.into_data().try_to_vec::<f32>().unwrap()[0]);
+    // évaluations sans gradient : hors autodiff, sinon chaque opération est inscrite dans un graphe commun à tous les threads
+    let (device_simple, pivot_simple) = (device.clone().inner(), pivot.clone().inner());
     let evaluer = |p: [f64; 6]| {
         valeur(block_cost(
             problems,
-            Tensor::<1>::from_floats(p.map(|v| v as f32), &device),
-            pivot.clone(),
+            Tensor::<1>::from_floats(p.map(|v| v as f32), &device_simple),
+            pivot_simple.clone(),
             rotation_scale_mm,
         ))
     };
@@ -1428,6 +1466,7 @@ pub fn mean_concordance(
     device: &Device,
 ) -> Result<f64, SvrError> {
     verifier_entrees(stacks, poses)?;
+    let device = &device.clone().inner(); // aucune dérivée ici
     let atlas = SliceAtlas::new(stacks, device)?;
     let coupes: Vec<(usize, usize)> = stacks
         .iter()
