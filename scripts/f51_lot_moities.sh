@@ -10,10 +10,11 @@
 #
 # Variables : PAQUET (dHCP, lecture seule), TRAVAIL (dossier local), ECHANGE (remote rclone, codes seulement, jamais d'identifiant),
 #             DECOUPAGES (1 ou 2), PILOTE (1 : aucune comparaison entre outils), PY, MEMOIRE (plafond par partie, conteneurs Docker compris, ex. 40G), ATLAS,
-#             PARALLELES (reconstructions CPU à la fois ; le plafond MEMOIRE vaut pour leur total, sauf Docker : par conteneur).
+#             PARALLELES (reconstructions CPU à la fois ; le plafond MEMOIRE vaut pour leur total, sauf Docker : par conteneur),
+#             OUTILS (partie cpu, défaut « s2s s2v svrtk nesvor »), REESSAYER (1 : refaire aussi les reconstructions notées en échec).
 # Une sortie déjà là n'est pas recalculée. Compile medx deux fois (CPU et CUDA) dans la partie `preparer`, une seule fois par étude.
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,16p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,17p' "$0" >&2; exit 2; }
 partie=$1; shift
 for c in "$@"; do [[ $c =~ ^[pe][0-9]{2}$ ]] || { echo "code inattendu : $c" >&2; exit 2; }; done
 ICI=$(cd "$(dirname "$0")" && pwd)
@@ -26,6 +27,7 @@ ATLAS=${ATLAS:-$HOME/Exp/oxide/medoxide/data/atlas/gholipour/STA31.nii.gz}
 etape() { echo "== $(date -u +%FT%TZ) $*"; }
 moities() { "$PY" -I -W ignore "$ICI/f51_moities.py" "$@"; }
 communs=(--travail "$T" --medx "$T/bin/cpu/medx" --medx-gpu "$T/bin/cuda/medx" --atlas "$ATLAS" --decoupages "$DECOUPAGES")
+[ "${REESSAYER:-0}" != 1 ] || communs+=(--reessayer)
 [ -z "$MEMOIRE" ] || communs+=(--memoire-docker "$MEMOIRE") # Docker échappe au plafond de systemd-run
 plafonner() { # un dépassement tue le processus fautif, pas les autres calculs de la machine
   if [ -n "$MEMOIRE" ]; then
@@ -61,8 +63,9 @@ case "$partie" in
     done
     ;;
   cpu)
-    etape "s2s, s2v, SVRTK, NeSVoR"
-    plafonner "$PY" -I -W ignore "$ICI/f51_moities.py" reconstruire "${communs[@]}" --paralleles "${PARALLELES:-1}" --outils s2s s2v svrtk nesvor --codes "$@"
+    read -ra outils <<< "${OUTILS:-s2s s2v svrtk nesvor}"
+    etape "${outils[*]}"
+    plafonner "$PY" -I -W ignore "$ICI/f51_moities.py" reconstruire "${communs[@]}" --paralleles "${PARALLELES:-1}" --outils "${outils[@]}" --codes "$@"
     ;;
   gsvr)
     etape "GSVR"
