@@ -116,7 +116,7 @@ def comparer(args):
             with open(f"{args.sortie}/{f}") as t:
                 print(f"--- {f}\n{t.read()}")
     changes = [f"{r['part']} {r['concurrent']}" for r in parts if r["change"] == 1] + [f"trous {r['sujet']} {r['case']}" for r in q4 if r["change"] == 1]
-    print("conclusions changées : " + (", ".join(changes) if changes else "aucune"))
+    print("conclusions changées (Q3 et Q4 ; pour Q2, comparer les deux agregat/q2_parts.tsv) : " + (", ".join(changes) if changes else "aucune"))
 
 
 def main():
