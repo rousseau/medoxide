@@ -9,10 +9,11 @@
 #         bash scripts/f51_lot_moities.sh fin      code…   machine des données (GPU) : volumes de NiftyMIC, BOUNTI, tableaux, purge de $ECHANGE
 #
 # Variables : PAQUET (dHCP, lecture seule), TRAVAIL (dossier local), ECHANGE (remote rclone, codes seulement, jamais d'identifiant),
-#             DECOUPAGES (1 ou 2), PILOTE (1 : aucune comparaison entre outils), PY, MEMOIRE (plafond par partie, conteneurs Docker compris, ex. 40G), ATLAS.
+#             DECOUPAGES (1 ou 2), PILOTE (1 : aucune comparaison entre outils), PY, MEMOIRE (plafond par partie, conteneurs Docker compris, ex. 40G), ATLAS,
+#             PARALLELES (reconstructions CPU à la fois ; le plafond MEMOIRE vaut pour leur total, sauf Docker : par conteneur).
 # Une sortie déjà là n'est pas recalculée. Compile medx deux fois (CPU et CUDA) dans la partie `preparer`, une seule fois par étude.
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,15p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,16p' "$0" >&2; exit 2; }
 partie=$1; shift
 for c in "$@"; do [[ $c =~ ^[pe][0-9]{2}$ ]] || { echo "code inattendu : $c" >&2; exit 2; }; done
 ICI=$(cd "$(dirname "$0")" && pwd)
@@ -61,7 +62,7 @@ case "$partie" in
     ;;
   cpu)
     etape "s2s, s2v, SVRTK, NeSVoR"
-    plafonner "$PY" -I -W ignore "$ICI/f51_moities.py" reconstruire "${communs[@]}" --outils s2s s2v svrtk nesvor --codes "$@"
+    plafonner "$PY" -I -W ignore "$ICI/f51_moities.py" reconstruire "${communs[@]}" --paralleles "${PARALLELES:-1}" --outils s2s s2v svrtk nesvor --codes "$@"
     ;;
   gsvr)
     etape "GSVR"
@@ -71,7 +72,7 @@ case "$partie" in
     trap 'rm -rf "${T:?}"/[pe][0-9][0-9]/entrees "${T:?}"/[pe][0-9][0-9]/recon/niftymic_*/entree' EXIT # les données restent sur la machine d'origine
     for c in "$@"; do rclone copy "$ECHANGE/entrees/$c" "$T/$c"; done
     etape "NiftyMIC"
-    moities reconstruire "${communs[@]}" --outils niftymic --codes "$@"
+    moities reconstruire "${communs[@]}" --paralleles "${PARALLELES:-1}" --outils niftymic --codes "$@"
     for c in "$@"; do
       rclone copy "$T/$c/recon" "$ECHANGE/niftymic/$c/recon" --include 'niftymic_*/{srr.nii.gz,mesure.json,echec.txt,outil.log,niftymic.log}'
     done

@@ -34,6 +34,7 @@ import statistics
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -301,33 +302,39 @@ def executer(cmd, journal, delai_s):
             time.sleep(0.2)
 
 
+def reconstruire_une(args, code, outil, nom, indices):
+    e, d = f"{args.travail}/{code}/entrees", f"{args.travail}/{code}/recon/{outil}_{nom}"
+    volume, echec = f"{d}/{VOLUMES[outil]}", f"{d}/echec.txt"
+    if os.path.exists(volume) or (os.path.exists(echec) and not args.reessayer):
+        return
+    os.makedirs(d, exist_ok=True)
+    cmd = commande(args, outil, d, [f"{e}/pile_{i}.nii.gz" for i in indices], [f"{e}/masque_{i}.nii.gz" for i in indices])
+    code_retour, duree, memoire = executer(cmd, f"{d}/outil.log", args.delai_h * 3600)
+    if outil in ("svrtk", "niftymic") and code_retour != 0:  # délai dépassé : arrêter le client Docker n'arrête pas toujours le conteneur
+        subprocess.run(["docker", "kill", conteneur(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if outil in ("s2s", "s2v") and code_retour == 0 and os.path.exists(f"{d}/en_cours.nii.gz"):
+        os.replace(f"{d}/en_cours.nii.gz", volume)
+    ok = lisible(volume)
+    if ok:
+        if os.path.exists(echec):
+            os.remove(echec)
+    else:
+        if os.path.exists(volume):
+            os.replace(volume, f"{volume}.illisible")
+        with open(echec, "w") as f:
+            f.write(f"code {code_retour}, {duree:.0f} s\n")
+    with open(f"{d}/mesure.json", "w") as f:
+        json.dump({"code_retour": code_retour, "secondes": round(duree, 1), "memoire_go": round(memoire, 2), "machine": platform.node(), "ok": ok}, f)
+    print(f"{time.strftime('%FT%T')} {code} {outil} {nom} : {'ok' if ok else 'ÉCHEC'}, code {code_retour}, {duree:.0f} s", flush=True)
+
+
 def reconstruire(args):
-    for code in args.codes:
-        e = f"{args.travail}/{code}/entrees"
-        for (nom, _, indices), outil in itertools.product(moities(args.travail, code, args.decoupages), args.outils):
-            d = f"{args.travail}/{code}/recon/{outil}_{nom}"
-            volume, echec = f"{d}/{VOLUMES[outil]}", f"{d}/echec.txt"
-            if os.path.exists(volume) or (os.path.exists(echec) and not args.reessayer):
-                continue
-            os.makedirs(d, exist_ok=True)
-            cmd = commande(args, outil, d, [f"{e}/pile_{i}.nii.gz" for i in indices], [f"{e}/masque_{i}.nii.gz" for i in indices])
-            code_retour, duree, memoire = executer(cmd, f"{d}/outil.log", args.delai_h * 3600)
-            if outil in ("svrtk", "niftymic") and code_retour != 0:  # délai dépassé : arrêter le client Docker n'arrête pas toujours le conteneur
-                subprocess.run(["docker", "kill", conteneur(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if outil in ("s2s", "s2v") and code_retour == 0 and os.path.exists(f"{d}/en_cours.nii.gz"):
-                os.replace(f"{d}/en_cours.nii.gz", volume)
-            ok = lisible(volume)
-            if ok:
-                if os.path.exists(echec):
-                    os.remove(echec)
-            else:
-                if os.path.exists(volume):
-                    os.replace(volume, f"{volume}.illisible")
-                with open(echec, "w") as f:
-                    f.write(f"code {code_retour}, {duree:.0f} s\n")
-            with open(f"{d}/mesure.json", "w") as f:
-                json.dump({"code_retour": code_retour, "secondes": round(duree, 1), "memoire_go": round(memoire, 2), "machine": platform.node(), "ok": ok}, f)
-            print(f"{time.strftime('%FT%T')} {code} {outil} {nom} : {'ok' if ok else 'ÉCHEC'}, code {code_retour}, {duree:.0f} s", flush=True)
+    """Toutes les reconstructions, `--paralleles` à la fois (les durées par reconstruction ne se comparent alors plus entre elles)."""
+    a_faire = [(code, outil, nom, indices) for code in args.codes
+               for (nom, _, indices), outil in itertools.product(moities(args.travail, code, args.decoupages), args.outils)]
+    with ThreadPoolExecutor(args.paralleles) as executeur:
+        for f in [executeur.submit(reconstruire_une, args, *r) for r in a_faire]:
+            f.result()
 
 
 # --- segmentation -------------------------------------------------------------------------------------------------------------------
@@ -535,6 +542,7 @@ def main():
     p.add_argument("--n-pilote", type=int, default=4)
     p.add_argument("--n-evaluation", type=int, default=60)
     p.add_argument("--epaisseur", type=float, default=2.2, help="épaisseur de coupe vraie (mm)")
+    p.add_argument("--paralleles", type=int, default=1, help="reconstruire : nombre de reconstructions à la fois")
     p.add_argument("--delai-h", type=float, default=8.0, help="durée maximale d'une reconstruction")
     p.add_argument("--memoire-docker", help="plafond de mémoire de SVRTK et de NiftyMIC, par exemple 40g")
     p.add_argument("--reessayer", action="store_true", help="relance les échecs déjà notés")

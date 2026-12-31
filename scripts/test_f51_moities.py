@@ -183,7 +183,7 @@ else:
 """)
         os.chmod(faux, 0o755)
         self.args = types.SimpleNamespace(travail=self.T, codes=["e01", "e02", "e03"], outils=["s2s", "s2v"], decoupages=2, epaisseur=2.2, medx=faux, medx_gpu=faux, memoire_docker="40g",
-                                          delai_h=1, reessayer=False, partiel=False, pilote=False, sortie=f"{d}/S")
+                                          delai_h=1, paralleles=4, reessayer=False, partiel=False, pilote=False, sortie=f"{d}/S")
 
     def segmenter(self, decalage):
         """Segmentations fabriquées : cortex de 1000 voxels, plus `decalage` voxels dans les moitiés b ; cervelet en bas en arrière."""
