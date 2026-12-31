@@ -4,7 +4,7 @@ Décision du projet : NeSVoR aux réglages par défaut, mais `--registration sta
 rendrait les poses incomparables à celles des autres méthodes. Seuls changements : sortie 0,8 mm (comme SVRTK et medoxide), CPU (`--device -1`), graine fixée, export des coupes.
 
 Conversion (`--valider` la vérifie sans recalage) : NeSVoR n'écrit que les coupes à masque non vide, dans l'ordre des stacks puis des coupes, chacune avec sa propre affine ; son axe x est
-inversé par rapport à l'en-tête (colonne 0 de la rotation de signe opposé). Pour chaque coupe, centre et rotation normalisée sont comparés à ceux de l'en-tête : M = [R_n·diag(−1,1,1)·R_h⁻¹ | c_n − R·c_h],
+inversé par rapport à l'en-tête (colonne 0 de la rotation de signe opposé) si cet en-tête est de déterminant négatif (Marseille), et gardé sinon (dHCP). Pour chaque coupe, centre et rotation normalisée sont comparés à ceux de l'en-tête : M = [R_n·diag(±1,1,1)·R_h⁻¹ | c_n − R·c_h],
 transformation monde appliquée APRÈS l'affine d'en-tête (même convention que `poses_*.tsv`). Format : `stack, coupe, 16 valeurs de M` (ordre colonne). Le repère de sortie de NeSVoR peut différer de celui de
 medoxide : on ne compare que des quantités indépendantes du repère (concordance aux intersections).
 
@@ -55,7 +55,10 @@ def poses_depuis_coupes(chemins_stacks, chemins_masques, dossier_coupes):
             coupe = nib.load(fichier)
             ch, rh = centre_et_rotation(stack.affine, stack.shape, k)
             cn, rn = centre_et_rotation(coupe.affine, coupe.shape, 0)
-            r = rn @ SYMETRIE_X @ np.linalg.inv(rh)
+            # NeSVoR ne retourne l'axe x que si l'en-tête est de déterminant négatif (image_utils.affine2transformation)
+            r = rn @ (SYMETRIE_X if np.linalg.det(rh) < 0 else np.eye(3)) @ np.linalg.inv(rh)
+            if np.linalg.det(r) < 0:
+                raise SystemExit(f"stack {s}, coupe {k} : la pose est une réflexion, convention d'axe inattendue")
             m = np.eye(4)
             m[:3, :3] = r
             m[:3, 3] = cn - r @ ch

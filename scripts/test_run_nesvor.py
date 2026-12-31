@@ -10,7 +10,7 @@ import nibabel as nib
 import numpy as np
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_nesvor.py")
-# Même refus que NeSVoR 0.5.0 (svr/reconstruction.py), puis chaque coupe à masque non vide, axe x de signe opposé, sans mouvement.
+# Même refus que NeSVoR 0.5.0 (svr/reconstruction.py), puis chaque coupe à masque non vide, sans mouvement, axe x retourné si le déterminant est négatif.
 FAUX = '''
 import os, sys
 import nibabel as nib, numpy as np
@@ -27,8 +27,9 @@ for s, (p, q) in enumerate(zip(a[i + 1:j], a[j + 1:k])):
     nib.save(im, temoin.replace("nesvor.nii.gz", f"recu_{s}.nii.gz"))
     for c in range(im.shape[2]):
         if ma.get_fdata()[:, :, c].any():
-            A = im.affine @ np.array([[-1, 0, 0, im.shape[0] - 1], [0, 1, 0, 0], [0, 0, 1, c], [0, 0, 0, 1.0]])
-            nib.save(nib.Nifti1Image(im.get_fdata()[::-1, :, c:c + 1], A), f"{d}/{n}.nii.gz")
+            f = -1 if np.linalg.det(im.affine[:3, :3]) < 0 else 1
+            A = im.affine @ np.array([[f, 0, 0, im.shape[0] - 1 if f < 0 else 0], [0, 1, 0, 0], [0, 0, 1, c], [0, 0, 0, 1.0]])
+            nib.save(nib.Nifti1Image(im.get_fdata()[::f, :, c:c + 1], A), f"{d}/{n}.nii.gz")
             n += 1
 nib.save(im, temoin)
 '''
@@ -44,14 +45,14 @@ def rotation(axe, degres):
 
 
 class PixelsPresqueCarres(unittest.TestCase):
-    def passage(self, pixels):
+    def passage(self, pixels, signe=1):
         with tempfile.TemporaryDirectory() as t:
             os.makedirs(f"{t}/nesvor/cli")
             for f, texte in (("__init__.py", ""), ("cli/__init__.py", ""), ("cli/main.py", FAUX)):
                 with open(f"{t}/nesvor/{f}", "w") as g:
                     g.write(texte)
             affine = np.eye(4)
-            affine[:3, :3] = rotation(0, 20) @ rotation(2, 35) @ np.diag([*pixels, 1.1])
+            affine[:3, :3] = rotation(0, 20) @ rotation(2, 35) @ np.diag([signe * pixels[0], pixels[1], 1.1])
             affine[:3, 3] = [-30, 12, 5]
             image = np.random.default_rng(0).integers(0, 900, (31, 40, 6)).astype(np.int16)
             masque = np.zeros((31, 40, 6), np.uint8)
@@ -68,7 +69,12 @@ class PixelsPresqueCarres(unittest.TestCase):
             return r, affine, recu.affine, recu.shape, poses
 
     def test_dhcp(self):
-        r, avant, apres, forme, poses = self.passage((1.0959, 1.0933))
+        for signe in (1, -1):  # en-têtes du dHCP, puis de Marseille
+            with self.subTest(signe=signe):
+                self.presque_carres(signe)
+
+    def presque_carres(self, signe):
+        r, avant, apres, forme, poses = self.passage((1.0959, 1.0933), signe)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         a, b = np.linalg.norm(avant[:3, :3], axis=0), np.linalg.norm(apres[:3, :3], axis=0)
         self.assertAlmostEqual(b[0], b[1], places=6)
