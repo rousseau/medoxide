@@ -475,7 +475,7 @@ enum SvrAction {
         /// Avec `--motion s2s` : alignement par blocs avant les coupes (niveaux hiérarchiques : le stack entier, puis 2, 4… blocs de coupes consécutives par stack ; 0 : aucun)
         #[arg(long, default_value_t = ReconstructionConfig::default().s2s_block_levels)]
         s2s_block_levels: usize,
-        /// Avant tout recalage, mesure la rotation entre piles sur toutes les orientations et corrige le départ des piles qui ont tourné de plus de 12° (fœtus retourné entre deux piles) ; sans effet si aucune n'a bougé nettement (expérimental)
+        /// Avant tout recalage, mesure la rotation entre piles sur toutes les orientations et corrige leur départ si la tête a nettement tourné de plus de 25° entre deux piles ; sans effet sinon (expérimental)
         #[arg(long)]
         stack_rotation_search: bool,
         /// Avec `--s2s-block-levels` : balayages par niveau
