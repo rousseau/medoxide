@@ -182,7 +182,7 @@ else:
     nib.save(nib.Nifti1Image(np.random.rand(4, 4, 4).astype(np.float32), np.eye(4)), a[a.index("--output") + 1])
 """)
         os.chmod(faux, 0o755)
-        self.args = types.SimpleNamespace(travail=self.T, codes=["e01", "e02", "e03"], outils=["s2s", "s2v"], decoupages=2, epaisseur=2.2, medx=faux, medx_gpu=faux,
+        self.args = types.SimpleNamespace(travail=self.T, codes=["e01", "e02", "e03"], outils=["s2s", "s2v"], decoupages=2, epaisseur=2.2, medx=faux, medx_gpu=faux, memoire_docker="40g",
                                           delai_h=1, reessayer=False, partiel=False, pilote=False, sortie=f"{d}/S")
 
     def segmenter(self, decalage):
@@ -264,6 +264,9 @@ else:
             c = m.commande(a, o, "d", ["a", "b", "c"], ["x", "y", "z"])
             attendu = ["--slice-thickness", "auto"] if o in ("s2s", "s2v") else ["--epaisseur", "2.2"]
             self.assertIn(attendu, [c[i : i + 2] for i in range(len(c))], o)
+        for o in ("svrtk", "niftymic"):
+            c = m.commande(a, o, "d", ["a"], ["x"])
+            self.assertEqual((c[c.index("--conteneur") + 1], c[c.index("--memoire") + 1]), (m.conteneur("d"), "40g"))
         c = m.commande(a, "niftymic", "d", ["a"], ["x"])
         self.assertEqual(c[c.index("--resolution") + 1], "0.8", "1 mm par défaut, les autres outils sont à 0,8 mm")
 

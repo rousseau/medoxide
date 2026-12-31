@@ -245,19 +245,25 @@ def moities(travail, code, n_decoupages):
 # --- reconstructions ----------------------------------------------------------------------------------------------------------------
 
 
+def conteneur(d):
+    """Nom Docker d'une reconstruction, unique sur la machine."""
+    return "f51-" + hashlib.sha256(os.path.abspath(d).encode()).hexdigest()[:16]
+
+
 def commande(args, outil, d, piles, masques):
+    docker = ["--conteneur", conteneur(d), *(["--memoire", args.memoire_docker] if args.memoire_docker else [])]
     ep, py = ["--epaisseur", str(args.epaisseur)], [sys.executable, "-I", "-W", "ignore"]
     arm = platform.machine() not in ("x86_64", "AMD64")
     if outil in ("s2s", "s2v"):
         return [args.medx, "svr", "recon", "--input", *piles, "--mask", *masques, "--motion", outil, "--s2s-seed", "1", "--slice-thickness", "auto",
                 "--output", f"{d}/en_cours.nii.gz", "--poses", f"{d}/poses.tsv", "--quality", f"{d}/qualite.tsv"]
     if outil == "svrtk":
-        return py + [f"{SCRIPTS}/run_svrtk.py", "--stacks", *piles, "--mask", masques[0], "--sortie", d, *ep, "--image",
+        return py + [f"{SCRIPTS}/run_svrtk.py", "--stacks", *piles, "--mask", masques[0], "--sortie", d, *ep, *docker, "--image",
                      f"fetalsvrtk/svrtk:general_auto_{'arm' if arm else 'amd'}", "--plateforme", f"linux/{'arm64' if arm else 'amd64'}"]
     if outil == "nesvor":
         return [args.python_nesvor, "-I", f"{SCRIPTS}/run_nesvor.py", "--stacks", *piles, "--masques", *masques, "--sortie", d, "--nesvor", args.nesvor, *ep]
     if outil == "niftymic":
-        return py + [f"{SCRIPTS}/run_niftymic.py", "--stacks", *piles, "--masques", *masques, "--sortie", d, "--resolution", "0.8", "--delai-h", str(args.delai_h), *ep]
+        return py + [f"{SCRIPTS}/run_niftymic.py", "--stacks", *piles, "--masques", *masques, "--sortie", d, "--resolution", "0.8", "--delai-h", str(args.delai_h), *ep, *docker]
     return [args.python_gsvr, "-I", "-W", "ignore", f"{SCRIPTS}/run_gsvr.py", "--gsvr", args.gsvr, "--stacks", *piles, "--masques", *masques, "--sortie", d, *ep]
 
 
@@ -306,6 +312,8 @@ def reconstruire(args):
             os.makedirs(d, exist_ok=True)
             cmd = commande(args, outil, d, [f"{e}/pile_{i}.nii.gz" for i in indices], [f"{e}/masque_{i}.nii.gz" for i in indices])
             code_retour, duree, memoire = executer(cmd, f"{d}/outil.log", args.delai_h * 3600)
+            if outil in ("svrtk", "niftymic") and code_retour != 0:  # délai dépassé : arrêter le client Docker n'arrête pas toujours le conteneur
+                subprocess.run(["docker", "kill", conteneur(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if outil in ("s2s", "s2v") and code_retour == 0 and os.path.exists(f"{d}/en_cours.nii.gz"):
                 os.replace(f"{d}/en_cours.nii.gz", volume)
             ok = lisible(volume)
@@ -528,6 +536,7 @@ def main():
     p.add_argument("--n-evaluation", type=int, default=60)
     p.add_argument("--epaisseur", type=float, default=2.2, help="épaisseur de coupe vraie (mm)")
     p.add_argument("--delai-h", type=float, default=8.0, help="durée maximale d'une reconstruction")
+    p.add_argument("--memoire-docker", help="plafond de mémoire de SVRTK et de NiftyMIC, par exemple 40g")
     p.add_argument("--reessayer", action="store_true", help="relance les échecs déjà notés")
     p.add_argument("--pilote", action="store_true", help="agreger : durées et faisabilité seulement, aucune comparaison entre outils")
     p.add_argument("--partiel", action="store_true", help="agreger : accepte des moitiés pas encore calculées")

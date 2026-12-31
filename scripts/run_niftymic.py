@@ -19,6 +19,8 @@ parser.add_argument("--masques", nargs="+", required=True)
 parser.add_argument("--sortie", required=True)
 parser.add_argument("--delai-h", type=float, default=4.0, help="durée maximale (heures)")
 parser.add_argument("--mouvement", action="store_true", help="écrit aussi les transformations par coupe (`--write-motion-correction 1`, dossier motion_correction), lues par `medx svr recon --poses-externes … --format niftymic`")
+parser.add_argument("--conteneur", help="nom du conteneur Docker, pour pouvoir l'arrêter")
+parser.add_argument("--memoire", help="plafond de mémoire du conteneur, par exemple 40g")
 parser.add_argument("--epaisseur", type=float, help="épaisseur de coupe (mm) de tous les stacks ; défaut : l'espacement de l'en-tête, faux si les coupes se recouvrent ou s'écartent")
 parser.add_argument("--resolution", type=float, help="côté des voxels de sortie (mm) ; défaut : celui de NiftyMIC (1 mm)")
 args = parser.parse_args()
@@ -35,7 +37,7 @@ for i, (s, m) in enumerate(zip(args.stacks, args.masques)):
     shutil.copy(s, f"{entree}/stack{i}.nii.gz")
     shutil.copy(m, f"{entree}/stack{i}_mask.nii.gz")
 n = len(args.stacks)
-commande = ["docker", "run", "--rm", "--platform", "linux/amd64", "-v", f"{entree}:/in:ro", "-v", f"{sortie}:/out", "renbem/niftymic:latest", "niftymic_reconstruct_volume",
+commande = ["docker", "run", "--rm", *(["--name", args.conteneur] if args.conteneur else []), *(["--memory", args.memoire, "--memory-swap", args.memoire] if args.memoire else []), "--platform", "linux/amd64", "-v", f"{entree}:/in:ro", "-v", f"{sortie}:/out", "renbem/niftymic:latest", "niftymic_reconstruct_volume",
             "--filenames", *[f"/in/stack{i}.nii.gz" for i in range(n)], "--filenames-masks", *[f"/in/stack{i}_mask.nii.gz" for i in range(n)], "--output", "/out/srr.nii.gz", "--use-masks-srr", "1"] + (["--write-motion-correction", "1"] if args.mouvement else [])
 if args.epaisseur:
     commande += ["--slice-thicknesses", *[str(args.epaisseur)] * n]

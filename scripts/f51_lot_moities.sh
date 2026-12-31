@@ -9,7 +9,7 @@
 #         bash scripts/f51_lot_moities.sh fin      code…   machine des données (GPU) : volumes de NiftyMIC, BOUNTI, tableaux, purge de $ECHANGE
 #
 # Variables : PAQUET (dHCP, lecture seule), TRAVAIL (dossier local), ECHANGE (remote rclone, codes seulement, jamais d'identifiant),
-#             DECOUPAGES (1 ou 2), PILOTE (1 : aucune comparaison entre outils), PY, MEMOIRE (plafond des outils hors Docker, ex. 60G), ATLAS.
+#             DECOUPAGES (1 ou 2), PILOTE (1 : aucune comparaison entre outils), PY, MEMOIRE (plafond par partie, conteneurs Docker compris, ex. 40G), ATLAS.
 # Une sortie déjà là n'est pas recalculée. Compile medx deux fois (CPU et CUDA) dans la partie `preparer`, une seule fois par étude.
 set -euo pipefail
 [ $# -ge 2 ] || { sed -n '2,15p' "$0" >&2; exit 2; }
@@ -25,6 +25,7 @@ ATLAS=${ATLAS:-$HOME/Exp/oxide/medoxide/data/atlas/gholipour/STA31.nii.gz}
 etape() { echo "== $(date -u +%FT%TZ) $*"; }
 moities() { "$PY" -I -W ignore "$ICI/f51_moities.py" "$@"; }
 communs=(--travail "$T" --medx "$T/bin/cpu/medx" --medx-gpu "$T/bin/cuda/medx" --atlas "$ATLAS" --decoupages "$DECOUPAGES")
+[ -z "$MEMOIRE" ] || communs+=(--memoire-docker "$MEMOIRE") # Docker échappe au plafond de systemd-run
 plafonner() { # un dépassement tue le processus fautif, pas les autres calculs de la machine
   if [ -n "$MEMOIRE" ]; then
     systemd-run --user --scope -q -p MemoryMax="$MEMOIRE" -p MemorySwapMax=0 -p OOMPolicy=continue "$@"
@@ -41,6 +42,8 @@ case "$partie" in
       cible=${CARGO_TARGET_DIR:-target}
       cargo build --release --locked -p medx
       cp "$cible/release/medx" "$T/bin/cpu/medx"
+      # sous Linux aarch64, la liaison avec CUDA exige lld (README)
+      if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=lld}"; fi
       cargo build --release --locked -p medx --features cuda
       cp "$cible/release/medx" "$T/bin/cuda/medx"
       git rev-parse HEAD > "$T/bin/commit.txt"
