@@ -9,7 +9,7 @@
 //! 3. les paires proposent des poses pour chaque pile (directement, ou par l'intermédiaire d'une autre pile) ; on garde l'ensemble de poses qui maximise la somme des NCC de
 //!    toutes les paires, donc un ensemble cohérent ;
 //! 4. une pile n'est déplacée que si son mouvement sort de la portée de l'alignement par intersections ([`ROTATION_MIN_DEG`] ou [`TRANSLATION_MIN_MM`]) ET si sa NCC moyenne
-//!    dépasse d'au moins [`MARGE_NCC`] celle de l'orientation de l'en-tête et celle de toute autre solution à plus de [`AUTRE_SOLUTION_DEG`].
+//!    dépasse celle de l'orientation de l'en-tête ([`MARGE_NCC`]) et celle de toute autre solution à plus de [`AUTRE_SOLUTION_DEG`] ([`MARGE_AUTRE_NCC`]).
 
 use nalgebra::{Matrix3, Matrix4, Quaternion, Rotation3, UnitQuaternion, Vector3};
 use ndarray::Array3;
@@ -35,8 +35,11 @@ const RAYON_MM: f64 = 35.0;
 /// Rotation (degrés) et translation (mm) au-delà desquelles une pile sort de la portée de l'alignement par intersections (±12 mm, soit une vingtaine de degrés, par axe).
 pub const ROTATION_MIN_DEG: f64 = 12.0;
 pub const TRANSLATION_MIN_MM: f64 = 10.0;
-/// Gain de NCC exigé pour déplacer une pile.
+/// Gain de NCC exigé, pour déplacer une pile, sur l'orientation de l'en-tête.
 pub const MARGE_NCC: f64 = 0.05;
+/// Gain de NCC exigé sur toute autre solution. Fixé sur les quatre séances du pilote E116 : les déplacements confirmés par une mesure indépendante ont au moins 0,129 d'avance ;
+/// le seul douteux (une pile à 125°, que l'ajout de trois piles rend ambiguë) en avait 0,055.
+pub const MARGE_AUTRE_NCC: f64 = 0.10;
 /// Écart angulaire (degrés) à partir duquel une solution est une autre solution.
 pub const AUTRE_SOLUTION_DEG: f64 = 30.0;
 
@@ -121,7 +124,9 @@ impl Pose {
     }
 
     fn angle_deg(&self, autre: &Pose) -> f64 {
-        self.rotation.rotation_to(&autre.rotation).angle().to_degrees()
+        // trace bornée : l'arrondi peut donner un cosinus un peu au-dessus de 1, et `Rotation3::angle` rend alors NaN
+        let trace = (self.rotation.inverse() * autre.rotation).matrix().trace();
+        ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees()
     }
 }
 
@@ -471,7 +476,7 @@ pub fn aligner_piles(stacks: &[Stack]) -> Result<Depart, SvrError> {
             .map(|p| accord(&piles, &poses, s, p))
             .fold(-1.0, f64::max);
         let grand = s > 0 && (rotation_deg > ROTATION_MIN_DEG || translation_mm > TRANSLATION_MIN_MM);
-        let nette = ncc_solution >= ncc_autre + MARGE_NCC
+        let nette = ncc_solution >= ncc_autre + MARGE_AUTRE_NCC
             && (rotation_deg <= ROTATION_MIN_DEG || ncc_solution >= ncc_en_tete + MARGE_NCC);
         let decision = match (grand, nette) {
             (false, _) => Decision::Inchangee,
@@ -703,6 +708,25 @@ mod tests {
             depart.piles
         );
         assert_eq!(depart.poses, SlicePoses::identity(&stacks));
+        assert!(depart.piles[0].rotation_deg < 1e-3, "{:?}", depart.piles[0]);
+        assert!(
+            (depart.piles[1].rotation_deg - 6.0).abs() < 2.0,
+            "{:?}",
+            depart.piles[1]
+        );
+    }
+
+    /// Une rotation composée un grand nombre de fois s'écarte un peu de l'orthogonalité : l'angle avec elle-même reste 0, jamais NaN.
+    #[test]
+    fn the_angle_is_never_nan() {
+        let mut alea = Alea(8);
+        for _ in 0..200 {
+            let mut p = Pose::identite();
+            for _ in 0..300 {
+                p.rotation = Rotation3::new(alea.vecteur(0.2)) * p.rotation;
+            }
+            assert!(p.angle_deg(&p) < 1e-3);
+        }
     }
 
     /// Des piles sans structure (bruit seul dans une boule) ne donnent jamais de déplacement : la mesure est dite ambiguë ou petite, et le départ reste l'en-tête.
