@@ -14,7 +14,7 @@ echelle = "par-coupe"               # ["aucune"]
 tours_echelle = 1
 
 [depart]            # B2 (sans objet avec poses-externes)
-variante = "pile-entiere"           # ["blocs" : niveaux (2 au moins), balayages, recherche_mm] ["en-tete"]
+variante = "pile-entiere"           # ["blocs" : niveaux (2 au moins), balayages, recherche_mm] ["ncc-pile" (grandes rotations entre piles) : niveaux = 1, balayages, recherche_mm] ["en-tete"]
 balayages = 2
 recherche_mm = 12.0
 

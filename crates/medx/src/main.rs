@@ -332,7 +332,7 @@ impl From<SiamDeviceArg> for medoxide_siam::Appareil {
 }
 
 /// Options de `medx svr recon` qui règlent la chaîne : `--briques` les exclut toutes (une seule source par réglage).
-const OPTIONS_DE_REGLAGE: [&str; 35] = [
+const OPTIONS_DE_REGLAGE: [&str; 36] = [
     "motion",
     "resolution_mm",
     "alpha",
@@ -347,6 +347,7 @@ const OPTIONS_DE_REGLAGE: [&str; 35] = [
     "s2s_coarse_sweeps",
     "s2s_coarse_levels",
     "s2s_highpass_mm",
+    "stack_rotation_search",
     "s2s_block_levels",
     "s2s_block_sweeps",
     "s2s_block_search_mm",
@@ -474,6 +475,9 @@ enum SvrAction {
         /// Avec `--motion s2s` : alignement par blocs avant les coupes (niveaux hiérarchiques : le stack entier, puis 2, 4… blocs de coupes consécutives par stack ; 0 : aucun)
         #[arg(long, default_value_t = ReconstructionConfig::default().s2s_block_levels)]
         s2s_block_levels: usize,
+        /// Avant tout recalage, mesure la rotation entre piles sur toutes les orientations et corrige le départ des piles qui ont tourné de plus de 12° (fœtus retourné entre deux piles) ; sans effet si aucune n'a bougé nettement (expérimental)
+        #[arg(long)]
+        stack_rotation_search: bool,
         /// Avec `--s2s-block-levels` : balayages par niveau
         #[arg(long, default_value_t = ReconstructionConfig::default().s2s_block_sweeps)]
         s2s_block_sweeps: usize,
@@ -581,6 +585,18 @@ enum SvrAction {
         /// Écart maximal entre barycentres de masques, en mm, pour que deux stacks soient dans le même groupe
         #[arg(long, default_value_t = medoxide_svr::DEFAULT_GROUP_GAP_MM)]
         group_gap_mm: f64,
+    },
+    /// Mesure en quelques secondes la rotation de la tête entre piles, sans reconstruction : une ligne par pile (rotation et déplacement par rapport à la première pile, NCC, décision de `medx svr recon --stack-rotation-search`)
+    AlignStacks {
+        /// Deux stacks NIfTI au moins
+        #[arg(long, num_args = 2.., required = true)]
+        input: Vec<PathBuf>,
+        /// Masques cérébraux, un par stack et dans le même ordre
+        #[arg(long, num_args = 2.., required = true)]
+        mask: Vec<PathBuf>,
+        /// Écrit aussi les poses de départ (format de `medx svr recon --poses`)
+        #[arg(long)]
+        poses: Option<PathBuf>,
     },
     /// Écrit des poses (fichier de `medx svr recon --poses`) au format d'entrée d'un autre outil, pour qu'il reconstruise à
     /// ces poses figées (matrice croisée de F5.2.1) : SVRTK (`-transformations`), NiftyMIC (`--dir-input-mc`), NeSVoR
@@ -1004,6 +1020,7 @@ fn chaine_svr(action: &SvrAction) -> Result<(Chaine, Option<String>), String> {
         s2s_coarse_sweeps,
         s2s_coarse_levels,
         s2s_highpass_mm,
+        stack_rotation_search,
         s2s_block_levels,
         s2s_block_sweeps,
         s2s_block_search_mm,
@@ -1055,6 +1072,12 @@ fn chaine_svr(action: &SvrAction) -> Result<(Chaine, Option<String>), String> {
     if s2s_consensus_runs.is_some() && matches!(s2s_consensus, ConsensusArg::None) {
         return Err("--s2s-consensus-runs demande --s2s-consensus median ou best".to_string());
     }
+    if *stack_rotation_search && (*s2s_block_levels == 0 || matches!(s2v_init, S2vInitArg::Header)) {
+        return Err(
+            "--stack-rotation-search demande l'alignement des piles qui le suit (ni --s2s-block-levels 0, ni --s2v-init header)"
+                .to_string(),
+        );
+    }
     let config = ReconstructionConfig {
         motion: (*motion).into(),
         resolution_mm: *resolution_mm,
@@ -1071,6 +1094,7 @@ fn chaine_svr(action: &SvrAction) -> Result<(Chaine, Option<String>), String> {
         s2s_coarse_sweeps: *s2s_coarse_sweeps,
         s2s_coarse_levels: *s2s_coarse_levels,
         s2s_highpass_mm: *s2s_highpass_mm,
+        stack_rotation_search: *stack_rotation_search,
         s2s_block_levels: *s2s_block_levels,
         s2s_block_sweeps: *s2s_block_sweeps,
         s2s_block_search_mm: *s2s_block_search_mm,
@@ -1250,6 +1274,51 @@ fn svr_recon(
 
 /// `medx svr export-poses` : lit les stacks, leurs masques et les poses (TSV), écrit les poses au format d'entrée de
 /// l'outil (voir [`poses_externes::write_svrtk`], [`poses_externes::write_niftymic`], [`poses_externes::write_nesvor`]).
+fn svr_align_stacks(entrees: &[PathBuf], masques: &[PathBuf], poses: Option<&std::path::Path>) -> ExitCode {
+    use medoxide_svr::depart::{aligner_piles, Decision};
+    if masques.len() != entrees.len() {
+        eprintln!(
+            "medx svr align-stacks : {} masque(s) pour {} stack(s)",
+            masques.len(),
+            entrees.len()
+        );
+        return ExitCode::FAILURE;
+    }
+    let resultat = (|| -> Result<_, medoxide_svr::SvrError> {
+        let mut stacks = medoxide_svr::read_stacks(entrees)?;
+        for (s, m) in stacks.iter_mut().zip(masques) {
+            s.set_brain_mask(m)?;
+        }
+        let noms = medoxide_svr::pipeline::stack_names(&stacks)?;
+        let depart = aligner_piles(&stacks)?;
+        if let Some(chemin) = poses {
+            poses_externes::PosesExternes::completes(depart.poses, &stacks)?.write_tsv(&stacks, chemin)?;
+        }
+        Ok((noms, depart.piles))
+    })();
+    match resultat {
+        Ok((noms, piles)) => {
+            println!("stack\trotation_deg\ttranslation_mm\tncc\tncc_header\tncc_other\tdecision");
+            for (nom, p) in noms.iter().zip(piles) {
+                let decision = match p.decision {
+                    Decision::Inchangee => "unchanged",
+                    Decision::Deplacee => "moved",
+                    Decision::Ambigue => "ambiguous",
+                };
+                println!(
+                    "{nom}\t{:.1}\t{:.1}\t{:.3}\t{:.3}\t{:.3}\t{decision}",
+                    p.rotation_deg, p.translation_mm, p.ncc, p.ncc_en_tete, p.ncc_autre
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("medx svr align-stacks : {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn svr_export_poses(
     entrees: &[PathBuf],
     masques: &[PathBuf],
@@ -1901,6 +1970,9 @@ fn main() -> ExitCode {
                     group_gap_mm,
                 },
         } => svr_info(&input, &mask, group_gap_mm),
+        Command::Svr {
+            action: SvrAction::AlignStacks { input, mask, poses },
+        } => svr_align_stacks(&input, &mask, poses.as_deref()),
         Command::Svr {
             action:
                 SvrAction::ExportPoses {
