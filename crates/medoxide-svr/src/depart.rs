@@ -8,8 +8,9 @@
 //!    les meilleures, assez différentes entre elles, sont affinées en 6 paramètres (recherche par axes) sur les images lisses, puis sur les images fines ;
 //! 3. les paires proposent des poses pour chaque pile (directement, ou par l'intermédiaire d'une autre pile) ; on garde l'ensemble de poses qui maximise la somme des NCC de
 //!    toutes les paires, donc un ensemble cohérent ;
-//! 4. une pile n'est déplacée que si son mouvement sort de la portée de l'alignement par intersections ([`ROTATION_MIN_DEG`] ou [`TRANSLATION_MIN_MM`]) ET si sa NCC moyenne
-//!    dépasse celle de l'orientation de l'en-tête ([`MARGE_NCC`]) et celle de toute autre solution à plus de [`AUTRE_SOLUTION_DEG`] ([`MARGE_AUTRE_NCC`]).
+//! 4. rien ne bouge tant qu'aucune pile n'a un mouvement hors de la portée de l'alignement par intersections ([`ROTATION_MIN_DEG`] ou [`TRANSLATION_MIN_MM`]) **et** net : NCC moyenne
+//!    supérieure à celle de l'orientation de l'en-tête ([`MARGE_NCC`]) et à celle de toute autre solution à plus de [`AUTRE_SOLUTION_DEG`] ([`MARGE_AUTRE_NCC`]). Sinon, toutes les
+//!    piles dont la solution est nette sont placées ensemble, les petits mouvements compris : déplacer une pile sans les autres les écarterait l'une de l'autre.
 
 use nalgebra::{Matrix3, Matrix4, Quaternion, Rotation3, UnitQuaternion, Vector3};
 use ndarray::Array3;
@@ -32,9 +33,10 @@ const POINTS_GROSSIER: usize = 1000;
 const POINTS_FIN: usize = 4000;
 /// Rayon (mm) qui convertit une rotation en déplacement : ordre de grandeur du rayon du cerveau fœtal.
 const RAYON_MM: f64 = 35.0;
-/// Rotation (degrés) et translation (mm) au-delà desquelles une pile sort de la portée de l'alignement par intersections (±12 mm, soit une vingtaine de degrés, par axe).
-pub const ROTATION_MIN_DEG: f64 = 12.0;
-pub const TRANSLATION_MIN_MM: f64 = 10.0;
+/// Rotation (degrés) et translation (mm) à partir desquelles l'alignement par intersections (±12 mm, par axe) ne suffit plus. Sur les six sujets de développement, la mesure donne jusqu'à
+/// 21° et 8 mm, que s2s et s2v rattrapent seuls (à 1° près l'un de l'autre) : le départ ne doit pas y changer. Sur le dHCP, s2s a laissé une pile à 68° de sa place.
+pub const ROTATION_MIN_DEG: f64 = 25.0;
+pub const TRANSLATION_MIN_MM: f64 = 15.0;
 /// Gain de NCC exigé, pour déplacer une pile, sur l'orientation de l'en-tête.
 pub const MARGE_NCC: f64 = 0.05;
 /// Gain de NCC exigé sur toute autre solution. Fixé sur les quatre séances du pilote E116 : les déplacements confirmés par une mesure indépendante ont au moins 0,129 d'avance ;
@@ -46,11 +48,11 @@ pub const AUTRE_SOLUTION_DEG: f64 = 30.0;
 /// Décision prise pour une pile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Pile de référence, ou pile déjà à portée de l'alignement par intersections : départ inchangé.
+    /// Pile de référence, ou séance sans grand mouvement net : départ inchangé.
     Inchangee,
-    /// Grand mouvement mesuré nettement : la pile part de la pose mesurée.
+    /// La séance a un grand mouvement net, et la solution de cette pile est nette : elle part de la pose mesurée.
     Deplacee,
-    /// Grand mouvement proposé par la mesure, mais sans marge suffisante : départ inchangé, à signaler.
+    /// Solution sans marge suffisante, pour un grand mouvement ou à côté d'une pile déplacée : départ inchangé, à signaler.
     Ambigue,
 }
 
@@ -456,52 +458,56 @@ pub fn aligner_piles(stacks: &[Stack]) -> Result<Depart, SvrError> {
         .fold((f64::NEG_INFINITY, Vec::new()), |m, e| if e.0 > m.0 { e } else { m })
         .1;
 
-    let mut depart = SlicePoses::identity(stacks);
-    let mut mesures = Vec::with_capacity(n);
-    for s in 0..n {
-        let rotation_deg = poses[s].angle_deg(&en_tete[s]);
-        let translation_mm = (poses[s].translation - en_tete[s].translation).norm();
-        let ncc_solution = accord(&piles, &poses, s, &poses[s]);
-        let ncc_en_tete = [poses[s].translation, en_tete[s].translation]
-            .into_iter()
-            .map(|translation| Pose {
-                translation,
-                ..Pose::identite()
-            })
-            .map(|p| affiner(&|q| accord(&piles, &poses, s, q), p, 8.0, 1.0, false).0)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let ncc_autre = propositions(&paires, &poses, s)
-            .iter()
-            .filter(|p| p.angle_deg(&poses[s]) > AUTRE_SOLUTION_DEG)
-            .map(|p| accord(&piles, &poses, s, p))
-            .fold(-1.0, f64::max);
-        let grand = s > 0 && (rotation_deg > ROTATION_MIN_DEG || translation_mm > TRANSLATION_MIN_MM);
-        let nette = ncc_solution >= ncc_autre + MARGE_AUTRE_NCC
-            && (rotation_deg <= ROTATION_MIN_DEG || ncc_solution >= ncc_en_tete + MARGE_NCC);
-        let decision = match (grand, nette) {
-            (false, _) => Decision::Inchangee,
-            (true, true) => Decision::Deplacee,
-            (true, false) => Decision::Ambigue,
-        };
-        if decision == Decision::Deplacee {
-            // y − c₀ = R (x − c_s) + t, en coordonnées monde
-            let r = poses[s].rotation.matrix();
-            let mut m = Matrix4::identity();
-            m.fixed_view_mut::<3, 3>(0, 0).copy_from(r);
-            m.fixed_view_mut::<3, 1>(0, 3)
-                .copy_from(&(piles[0].centre + poses[s].translation - r * piles[s].centre));
-            for k in 0..stacks[s].dim().2 {
-                depart.set(s, k, m);
+    let mut mesures: Vec<DepartPile> = (0..n)
+        .map(|s| {
+            let ncc_en_tete = [poses[s].translation, en_tete[s].translation]
+                .into_iter()
+                .map(|translation| Pose {
+                    translation,
+                    ..Pose::identite()
+                })
+                .map(|p| affiner(&|q| accord(&piles, &poses, s, q), p, 8.0, 1.0, false).0)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let ncc_autre = propositions(&paires, &poses, s)
+                .iter()
+                .filter(|p| p.angle_deg(&poses[s]) > AUTRE_SOLUTION_DEG)
+                .map(|p| accord(&piles, &poses, s, p))
+                .fold(-1.0, f64::max);
+            DepartPile {
+                rotation_deg: poses[s].angle_deg(&en_tete[s]),
+                translation_mm: (poses[s].translation - en_tete[s].translation).norm(),
+                ncc: accord(&piles, &poses, s, &poses[s]),
+                ncc_en_tete,
+                ncc_autre,
+                decision: Decision::Inchangee,
             }
+        })
+        .collect();
+
+    let grande = |p: &DepartPile| p.rotation_deg > ROTATION_MIN_DEG || p.translation_mm > TRANSLATION_MIN_MM;
+    let unique = |p: &DepartPile| p.ncc >= p.ncc_autre + MARGE_AUTRE_NCC;
+    let mieux = |p: &DepartPile| p.rotation_deg <= ROTATION_MIN_DEG || p.ncc >= p.ncc_en_tete + MARGE_NCC;
+    let agir = mesures[1..].iter().any(|p| grande(p) && unique(p) && mieux(p));
+    let mut depart = SlicePoses::identity(stacks);
+    for s in 1..n {
+        let p = &mut mesures[s];
+        if !agir && !grande(p) {
+            continue;
         }
-        mesures.push(DepartPile {
-            rotation_deg,
-            translation_mm,
-            ncc: ncc_solution,
-            ncc_en_tete,
-            ncc_autre,
-            decision,
-        });
+        if !(agir && unique(p) && mieux(p)) {
+            p.decision = Decision::Ambigue;
+            continue;
+        }
+        p.decision = Decision::Deplacee;
+        // y − c₀ = R (x − c_s) + t, en coordonnées monde
+        let r = poses[s].rotation.matrix();
+        let mut m = Matrix4::identity();
+        m.fixed_view_mut::<3, 3>(0, 0).copy_from(r);
+        m.fixed_view_mut::<3, 1>(0, 3)
+            .copy_from(&(piles[0].centre + poses[s].translation - r * piles[s].centre));
+        for k in 0..stacks[s].dim().2 {
+            depart.set(s, k, m);
+        }
     }
     Ok(Depart {
         poses: depart,
@@ -726,6 +732,27 @@ mod tests {
                 p.rotation = Rotation3::new(alea.vecteur(0.2)) * p.rotation;
             }
             assert!(p.angle_deg(&p) < 1e-3);
+        }
+    }
+
+    /// Des mouvements moyens (20°), que l'alignement par intersections rattrape, ne changent rien seuls ; à côté d'une pile tournée de 40°, ils sont corrigés avec elle.
+    #[test]
+    fn a_moderate_motion_is_corrected_only_with_a_large_one() {
+        let seance = |a: f64, b: f64, graine| {
+            let tetes = [
+                tete(Vector3::x(), 0.0, Vector3::zeros()),
+                tete(Vector3::new(1.0, 0.5, 0.0), a, Vector3::zeros()),
+                tete(Vector3::new(0.0, 1.0, 1.0), b, Vector3::zeros()),
+            ];
+            let stacks = piles_fabriquees(&tetes, 0.25, graine);
+            (aligner_piles(&stacks).unwrap(), stacks, tetes)
+        };
+        let (depart, stacks, _) = seance(20.0, -18.0, 31);
+        assert_eq!(depart.poses, SlicePoses::identity(&stacks), "{:?}", depart.piles);
+        let (depart, _, tetes) = seance(20.0, -40.0, 32);
+        for s in 1..3 {
+            assert_eq!(depart.piles[s].decision, Decision::Deplacee, "{:?}", depart.piles[s]);
+            assert!(ecart(&depart, &tetes, s).0 < 5.0);
         }
     }
 
