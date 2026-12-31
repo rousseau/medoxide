@@ -52,6 +52,7 @@ LABELS = [3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17]  # ceux de Q3 (evaluation_an
 NOTE_HAUTE = 4.0
 ANGLE_MIN = 30.0  # degrés : en deçà, s2s ne forme pas de paire
 CORRELATION_MIN = 0.9
+PART_MIN = 0.5  # volume reconstruit (intensité > 0) rapporté à celui du masque : en deçà, l'outil a perdu l'essentiel du cerveau
 MARGE = 0.5  # point d'APD : marge d'équivalence
 N_BOOTSTRAP = 10000
 
@@ -279,6 +280,20 @@ def lisible(chemin):
         return False
 
 
+def ml_non_nuls(chemin):
+    import nibabel as nib
+
+    im = nib.load(chemin)
+    return float((np.asarray(im.dataobj) > 0).sum() * abs(np.linalg.det(im.affine[:3, :3])) / 1000)
+
+
+def part_reconstruite(args, code, outil, nom):
+    """Volume non nul de la reconstruction rapporté à la médiane des masques de ses piles (sert seulement à repérer un volume presque vide)."""
+    indices = next(i for n, _, i in moities(args.travail, code, args.decoupages) if n == nom)
+    masque = statistics.median(ml_non_nuls(f"{args.travail}/{code}/entrees/masque_{i}.nii.gz") for i in indices)
+    return ml_non_nuls(f"{args.travail}/{code}/recon/{outil}_{nom}/{VOLUMES[outil]}") / masque
+
+
 def executer(cmd, journal, delai_s):
     """(code, secondes, pic de mémoire en Go du processus et de ses enfants attendus ; ne voit pas l'intérieur d'un conteneur)."""
     debut = time.time()
@@ -350,7 +365,7 @@ def segmenter(args):
         for outil in args.outils:
             for nom, h, _ in moities(args.travail, code, args.decoupages):
                 source = f"{args.travail}/{code}/recon/{outil}_{nom}/{VOLUMES[outil]}"
-                if os.path.exists(source):
+                if os.path.exists(source) and part_reconstruite(args, code, outil, nom) >= PART_MIN:
                     shutil.copyfile(source, f"{d}/{outil}_h{h}.nii.gz")
                     presents.append(outil)
         variantes = sorted(set(presents))
@@ -421,6 +436,8 @@ def cas(args, code, outil, nom, h):
         if not os.path.exists(f"{args.travail}/{code}/recon/{outil}_{nom}/echec.txt"):
             return ("non calculé", *vides)
         return ("pas de volume", *vides)
+    if part_reconstruite(args, code, outil, nom) < PART_MIN:
+        return ("volume incomplet", *vides)
     seg = f"{A}/seg_{outil}_h{h}.nii.gz"
     if not os.path.exists(seg):
         return ("non segmenté", *vides)

@@ -239,6 +239,20 @@ else:
         self.assertEqual(st, {"1a": "mal placé", "1b": "ok", "2a": "mal placé", "2b": "contrôle anatomique"})
         self.assertFalse([x for x in lire(f"{self.d}/S/apd.tsv") if x["code"] == "e01"])
 
+    def test_volume_incomplet(self):
+        muet(m.preparer, self.args)
+        muet(m.reconstruire, self.args)
+        self.segmenter(0)
+        v = np.zeros((4, 4, 4), np.float32)
+        v[0, 0, :] = 1  # 4 mm³ contre 63 mm³ de masque
+        nib.save(nib.Nifti1Image(v, np.eye(4)), f"{self.T}/e02/recon/s2s_1a/volume.nii.gz")
+        os.remove(f"{self.T}/e02/seg/atlas/seg_s2s_h0.nii.gz")
+        self.assertAlmostEqual(m.part_reconstruite(self.args, "e02", "s2s", "1a"), 4 / (48 * 1.1 * 1.09 * 1.1), places=5)
+        muet(m.agreger, self.args)
+        st = {(x["code"], x["moitie"]): x["statut"] for x in lire(f"{self.d}/S/cas.tsv") if x["outil"] == "s2s"}
+        self.assertEqual({k for k, x in st.items() if x == "volume incomplet"}, {("e02", "1a")})
+        self.assertEqual(st["e02", "1b"], "ok")
+
     def test_pilote_sans_comparaison(self):
         muet(m.preparer, self.args)
         muet(m.reconstruire, self.args)
