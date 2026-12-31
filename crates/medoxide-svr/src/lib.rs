@@ -29,6 +29,7 @@ pub mod align;
 pub mod bias;
 pub mod briques;
 pub mod consensus;
+pub mod depart;
 pub mod diff;
 // Générateurs de mouvement vrai remontés des tests (F4.0.1), utilisés par le simulateur.
 pub(crate) mod mouvement;

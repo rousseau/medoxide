@@ -118,6 +118,8 @@ pub struct ReconstructionConfig {
     pub s2s_highpass_mm: f64,
     /// Coupe-coupe : alignement par blocs avant les balayages par coupe : nombre de niveaux hiérarchiques (stack entier, puis 2, 4… blocs de coupes consécutives par stack) ; 0 : aucun. Défaut 1 (stack entier) : en simulation, 0 → 88 % des coupes à ≤ 1,5 mm pour un décalage de stack de 10°/8 mm ; sur données réelles, juge à 4 stacks +0,016 (sujet agité) et à 2 stacks −0,001, +0,006 et +0,020 sur trois sujets calmes, pour environ 1,5 fois le temps de calcul.
     pub s2s_block_levels: usize,
+    /// Départ des piles à grande rotation ([`crate::depart`]) : avant tout recalage, mesure la rotation entre piles sur toutes les orientations et déplace les piles dont le grand mouvement est net ; les autres gardent l'en-tête, et le résultat est alors celui de la chaîne sans cette étape. Défaut : non, en attendant la mesure sur données réelles (F5.1.4).
+    pub stack_rotation_search: bool,
     /// Coupe-coupe : balayages par niveau de blocs.
     pub s2s_block_sweeps: usize,
     /// Coupe-coupe : nombre d'alternances « estimer le champ de biais de chaque stack, corriger les stacks, recaler » (voir [`crate::bias`]) ; 0 : aucune correction de biais. Le volume est reconstruit à partir des stacks corrigés aux poses finales. Défaut 1 : en simulation avec un biais de 30 % (±4 mm), part des coupes à ≤ 1,5 mm de 3 → 75 % (mouvement lisse) et 71 → 79 % (indépendant) avec l'alignement par stack, sans changement sans biais (garde `s2s_bias_min_reduction`) ; sur données réelles, concordance aux intersections inchangée à 0,01 près sur 6 sujets et décalages de stack de l'alignement par blocs ramenés au consensus de NiftyMIC et NeSVoR sur le sujet le plus agité.
@@ -212,6 +214,7 @@ impl Default for ReconstructionConfig {
             s2s_coarse_levels: 2,
             s2s_highpass_mm: 25.0,
             s2s_block_levels: 1,
+            stack_rotation_search: false,
             s2s_block_sweeps: 2,
             s2s_bias_rounds: 1,
             s2s_temporal_weight: 0.01,
@@ -425,10 +428,10 @@ pub fn reconstruct(
     }
     check_consensus(config)?;
     let grid = reconstruction_grid(stacks, config.resolution_mm, config.margin_mm)?;
-    let header_poses = SlicePoses::identity(stacks);
+    let depart = starting_poses(stacks, config)?;
     match config.motion {
         Motion::SliceToSlice => {
-            let AlignmentReport { poses, slices } = s2s_motion(stacks, config, device)?;
+            let AlignmentReport { poses, slices } = s2s_motion(stacks, &depart, config, device)?;
             let corriges = if config.s2s_bias_rounds > 0 {
                 Cow::Owned(phase(
                     "champ de biais (aux poses finales)",
@@ -458,7 +461,7 @@ pub fn reconstruct(
         }
         Motion::SliceToVolume => {
             let loop_config = loop_config(config);
-            let (stacks, departs) = s2v_start(stacks, header_poses, config)?;
+            let (stacks, departs) = s2v_start(stacks, depart, config)?;
             let result =
                 reconstruct_with_motion_correction(&grid, &stacks, &departs, loop_config, device, |_, _, _| {})?;
             // la boucle rend une reconstruction de Tikhonov ; avec `edge_kappa > 0`, la reconstruction finale est refaite préservant les contours, aux poses finales
@@ -598,16 +601,51 @@ pub fn check_consensus(config: &ReconstructionConfig) -> Result<(), SvrError> {
     }
 }
 
-/// Un lancement complet de l'estimation du mouvement coupe-coupe, depuis les poses d'en-tête : sans correction de biais (`s2s_bias_rounds = 0`) un recalage sur les stacks bruts ; sinon les alternances
-/// « champ de biais estimé aux poses courantes (celles de l'en-tête au départ), stacks corrigés, recalage depuis les poses courantes ».
-fn s2s_chain(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) -> Result<AlignmentReport, SvrError> {
-    let header_poses = SlicePoses::identity(stacks);
+/// Poses de départ de l'estimation du mouvement : celles de l'en-tête (l'identité), ou, avec `stack_rotation_search`, celles de [`crate::depart::aligner_piles`]. Dit sur la sortie d'erreur
+/// quelles piles sont déplacées, et celles dont le grand mouvement reste douteux.
+///
+/// # Erreurs
+/// Celles de [`crate::depart::aligner_piles`].
+pub(crate) fn starting_poses(stacks: &[Stack], config: &ReconstructionConfig) -> Result<SlicePoses, SvrError> {
+    if !config.stack_rotation_search {
+        return Ok(SlicePoses::identity(stacks));
+    }
+    let depart = phase("départ des piles (toutes rotations)", || {
+        crate::depart::aligner_piles(stacks)
+    })?;
+    for (stack, pile) in stacks.iter().zip(&depart.piles) {
+        let fait = match pile.decision {
+            crate::depart::Decision::Inchangee => continue,
+            crate::depart::Decision::Deplacee => "départ corrigé",
+            crate::depart::Decision::Ambigue => "mesure douteuse, départ laissé à l'en-tête",
+        };
+        eprintln!(
+            "{} : grand mouvement par rapport à la première pile ({:.0}°, {:.0} mm ; NCC {:.2}, en-tête {:.2}, autre solution {:.2}) ; {fait}",
+            stack.path().display(),
+            pile.rotation_deg,
+            pile.translation_mm,
+            pile.ncc,
+            pile.ncc_en_tete,
+            pile.ncc_autre
+        );
+    }
+    Ok(depart.poses)
+}
+
+/// Un lancement complet de l'estimation du mouvement coupe-coupe, depuis les poses `depart` (celles de l'en-tête, sauf `stack_rotation_search`) : sans correction de biais (`s2s_bias_rounds = 0`) un recalage sur les stacks bruts ; sinon les alternances
+/// « champ de biais estimé aux poses courantes (`depart` au premier tour), stacks corrigés, recalage depuis les poses courantes ».
+fn s2s_chain(
+    stacks: &[Stack],
+    depart: &SlicePoses,
+    config: &ReconstructionConfig,
+    device: &Device,
+) -> Result<AlignmentReport, SvrError> {
     if config.s2s_bias_rounds == 0 {
-        return register_slices_s2s(stacks, &header_poses, &s2s_config(config), device);
+        return register_slices_s2s(stacks, depart, &s2s_config(config), device);
     }
     let biais = BiasConfig::default();
     let mut rapport = AlignmentReport {
-        poses: header_poses,
+        poses: depart.clone(),
         slices: Vec::new(),
     };
     for _ in 0..config.s2s_bias_rounds {
@@ -632,9 +670,14 @@ fn s2s_chain(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) -
 ///
 /// # Erreurs
 /// Celles de [`s2s_chain`] (la première dans l'ordre des graines) et de [`fuse_runs`].
-fn s2s_motion(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) -> Result<AlignmentReport, SvrError> {
+fn s2s_motion(
+    stacks: &[Stack],
+    depart: &SlicePoses,
+    config: &ReconstructionConfig,
+    device: &Device,
+) -> Result<AlignmentReport, SvrError> {
     if config.s2s_consensus == S2sConsensus::None {
-        return s2s_chain(stacks, config, device);
+        return s2s_chain(stacks, depart, config, device);
     }
     let k = config.s2s_consensus_runs;
     let fils = (rayon::current_num_threads() / k).max(1);
@@ -650,7 +693,7 @@ fn s2s_motion(stacks: &[Stack], config: &ReconstructionConfig, device: &Device) 
                         .num_threads(fils)
                         .build()
                         .expect("pool rayon du consensus");
-                    pool.install(|| s2s_chain(stacks, &config_j, device))
+                    pool.install(|| s2s_chain(stacks, depart, &config_j, device))
                 })
             })
             .collect();

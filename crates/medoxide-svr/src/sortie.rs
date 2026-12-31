@@ -126,6 +126,7 @@ fn reglages(c: &ReconstructionConfig) -> Json {
         ("s2s_coarse_sweeps", entier(c.s2s_coarse_sweeps)),
         ("s2s_coarse_levels", entier(c.s2s_coarse_levels)),
         ("s2s_highpass_mm", reel(c.s2s_highpass_mm)),
+        ("stack_rotation_search", Json::Bool(c.stack_rotation_search)),
         ("s2s_block_levels", entier(c.s2s_block_levels)),
         ("s2s_block_sweeps", entier(c.s2s_block_sweeps)),
         ("s2s_block_search_mm", reel(c.s2s_block_search_mm)),

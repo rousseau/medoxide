@@ -9622,6 +9622,35 @@ mod tests {
         }
     }
 
+    /// Les données d'un problème d'intersection sont des constantes, hors autodiff, même construites sur un appareil avec autodiff ; le coût y est identique au bit avec ou sans autodiff
+    /// des paramètres, et le gradient des paramètres existe toujours. Sans cela, la recherche exhaustive par bloc inscrit chaque opération dans le graphe global de Burn (verrou partagé
+    /// par tous les threads, 32 Go pour trois piles de cent coupes).
+    #[test]
+    fn intersection_constants_carry_no_autodiff_and_the_cost_is_bit_identical() {
+        use burn::tensor::Tensor;
+        let t = Temp::new("constantes_sans_autodiff");
+        let volume = volume_de_blobs();
+        let modeles = modeles_de_blobs_larges(&t);
+        let stacks = simuler_blobs(&t, &volume, &modeles, &SlicePoses::identity(&modeles));
+        let device = burn::tensor::Device::flex().autodiff();
+        let (problemes, pivot, _, echelle) = problemes_de_bloc(&stacks, &SlicePoses::identity(&stacks), 1, &device);
+        assert!(problemes.iter().all(|p| !p.carries_autodiff()));
+        let params = [0.7_f32, -1.1, 0.4, 2.0, -0.6, 1.3];
+        for p in &problemes {
+            let feuille = Tensor::<1>::from_floats(params, &device).require_grad();
+            let avec = p.cost(feuille.clone(), pivot.clone(), echelle);
+            let sans = p.cost(feuille.clone().inner(), pivot.clone().inner(), echelle);
+            assert!(!sans.is_autodiff());
+            let g = feuille
+                .grad(&avec.clone().sum().backward())
+                .expect("le gradient des paramètres existe");
+            let g = g.into_data().try_to_vec::<f32>().unwrap();
+            assert!(g.iter().all(|v| v.is_finite()) && g.iter().any(|v| *v != 0.0), "{g:?}");
+            let bits = |t: Tensor<1>| t.into_data().try_to_vec::<f32>().unwrap()[0].to_bits();
+            assert_eq!(bits(avec), bits(sans));
+        }
+    }
+
     /// Recherche multi-départs d'un bloc (blobs, stack coronal décalé de 3 mm en x, rotation fixée à zéro dans le problème) : (a) `block_cost_subset` d'une coupe sur 3 vaut la moyenne des concordances individuelles de ces coupes, et celle d'une coupe sur 1 est le coût du bloc ; (b) la recherche rend un historique `[zéro, final]` avec
     /// un coût final au moins égal à celui du zéro (elle ne dégrade jamais) et des paramètres finis ; (c) elle retrouve un décalage de 3 mm : la concordance gagne au moins 0,05 et la translation x estimée est à 0,5 mm de 3 (mesuré : 0,832 → 0,899, 3,06 mm) ; (d) avec `keep = 0` aucun départ n'est raffiné : paramètres nuls et historique `[zéro, zéro]`.
     #[test]
