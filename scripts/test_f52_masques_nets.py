@@ -81,7 +81,7 @@ class TestComparer(unittest.TestCase):
                              [("total", "nesvor", "0"), ("mouvement", "nesvor", "0"), ("total", "niftymic", "1"), ("reconstruction", "niftymic", "absente")])
             self.assertEqual([(r["case"], r["change"]) for r in lire(f"{d}/s/comparaison_q4.tsv")], [("nesvor", "1"), ("niftymic", "0")])
             self.assertEqual([(r["case"], r["q3_avant"], r["q3_apres"]) for r in lire(f"{d}/s/comparaison_q3_cases.tsv")], [("nesvor", "0.9000", "n/a")])
-            self.assertIn(f"conclusions changées : total niftymic, trous {SUJET} nesvor", sortie)
+            self.assertIn(f"q2_parts.tsv) : total niftymic, trous {SUJET} nesvor", sortie)
 
 
 if __name__ == "__main__":
