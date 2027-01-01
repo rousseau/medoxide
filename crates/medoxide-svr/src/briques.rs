@@ -36,7 +36,7 @@ fn refus<T>(raison: impl Into<String>) -> Result<T, ErreurPlan> {
 }
 
 /// Variantes annoncées par la taxonomie F5.1 mais pas encore écrites : (brique, clé, variante, étape). Refusées avec un message qui le dit.
-const RESERVEES: [(&str, &str, &str, &str); 15] = [
+const RESERVEES: [(&str, &str, &str, &str); 14] = [
     ("masque", "variante", "fetalbet2", "E111"),
     ("masque", "variante", "raffine-3d", "E64"),
     ("intensite", "biais", "n4", "R2"),
@@ -46,7 +46,6 @@ const RESERVEES: [(&str, &str, &str, &str); 15] = [
         "poses-initiales",
         "branche f5/2-depart-poses-externes",
     ),
-    ("depart", "variante", "ncc-pile", "R2"),
     ("mouvement", "variante", "multicanal", "E53"),
     ("rejet", "variante", "porte-ncc", "E51"),
     ("rejet", "variante", "em", "R2"),
@@ -142,6 +141,12 @@ pub enum Depart {
     /// Pile entière, puis 2, 4… blocs de coupes consécutives.
     Blocs {
         niveaux: usize,
+        balayages: Option<usize>,
+        recherche_mm: Option<f64>,
+    },
+    /// Grandes rotations entre piles mesurées pile contre pile (NCC, toutes orientations), puis alignement comme `pile-entiere` ou `blocs`.
+    NccPile {
+        niveaux: Option<usize>,
         balayages: Option<usize>,
         recherche_mm: Option<f64>,
     },
@@ -587,6 +592,15 @@ impl Plan {
                 c.s2s_block_levels = entier("[depart] niveaux", Some(*niveaux), 0, 2)?;
                 alignement(&mut c, *balayages, *recherche_mm)?;
             }
+            Some(Depart::NccPile {
+                niveaux,
+                balayages,
+                recherche_mm,
+            }) => {
+                c.stack_rotation_search = true;
+                c.s2s_block_levels = entier("[depart] niveaux", *niveaux, 1, 1)?;
+                alignement(&mut c, *balayages, *recherche_mm)?;
+            }
             Some(Depart::EnTete {}) => {
                 en_tete = true;
                 if !s2v {
@@ -732,6 +746,7 @@ impl Chaine {
             s2s_coarse_levels,
             s2s_highpass_mm,
             s2s_block_levels,
+            stack_rotation_search,
             s2s_block_sweeps,
             s2s_block_search_mm,
             s2s_bias_rounds,
@@ -824,6 +839,12 @@ impl Chaine {
         let (balayages, recherche_mm) = (Some(*s2s_block_sweeps), Some(*s2s_block_search_mm));
         let depart = if s2v && *s2v_init == S2vInit::Header || !s2v && *s2s_block_levels == 0 {
             Depart::EnTete {}
+        } else if *stack_rotation_search {
+            Depart::NccPile {
+                niveaux: Some(*s2s_block_levels),
+                balayages,
+                recherche_mm,
+            }
         } else if *s2s_block_levels <= 1 {
             Depart::PileEntiere {
                 balayages,
