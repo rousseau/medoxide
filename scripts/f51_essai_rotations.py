@@ -25,22 +25,28 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import f51_moities as m
 
 
-def rotations(chemin):
-    """{pile: rotation médiane (matrice)} d'un fichier de poses : moyenne des rotations des coupes, projetée sur SO(3)."""
+def angle(a, b):
+    return float(np.degrees(np.arccos(np.clip((np.trace(a.T @ b) - 1) / 2, -1, 1))))
+
+
+def rotations(chemin, qualite=None):
+    """{pile: (rotation médiane, écart médian des coupes, 9e décile)}, en degrés. La médiane est la coupe la plus proche de toutes les autres. Avec `qualite`, seules les coupes recalées
+    comptent : les coupes sans cerveau gardent la pose de départ et tireraient la rotation vers elle."""
+    recalees = None
+    if qualite:
+        with open(qualite, newline="") as f:
+            recalees = {(r["stack"], r["slice"]) for r in csv.DictReader(f, delimiter="\t") if r["registered"] == "1"}
     par_pile = {}
     with open(chemin, newline="") as f:
         for r in csv.DictReader(f, delimiter="\t"):
-            M = np.array([[float(r[f"m{i}{j}"]) for j in range(3)] for i in range(3)])
-            par_pile.setdefault(r["stack"], []).append(M)
+            if recalees is None or (r["stack"], r["slice"]) in recalees:
+                par_pile.setdefault(r["stack"], []).append(np.array([[float(r[f"m{i}{j}"]) for j in range(3)] for i in range(3)]))
     sortie = {}
     for pile, l in par_pile.items():
-        u, _, vt = np.linalg.svd(np.sum(l, 0))
-        sortie[pile] = u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt
+        ecarts = np.array([[angle(a, b) for b in l] for a in l])
+        k = int(ecarts.sum(1).argmin())
+        sortie[pile] = l[k], float(np.median(ecarts[k])), float(np.percentile(ecarts[k], 90))
     return sortie
-
-
-def angle(a, b):
-    return float(np.degrees(np.arccos(np.clip((np.trace(a.T @ b) - 1) / 2, -1, 1))))
 
 
 def concordance(chemin):
@@ -103,13 +109,18 @@ def main():
             continue
         with open(f"{d}/depart.txt") as f:
             print(f.read().strip())
-        directe, r0, r1 = (rotations(f) for f in (f"{d}/depart.tsv", f"{avant}/poses.tsv", f"{d}/poses.tsv"))
+        directe = rotations(f"{d}/depart.tsv")
+        r0, r1 = (rotations(f"{x}/poses.tsv", f"{x}/qualite.tsv") for x in (avant, d))
         c0, c1 = concordance(f"{avant}/qualite.tsv"), concordance(f"{d}/qualite.tsv")
         premiere = next(iter(directe))
-        print("pile\tconcordance pilote\tconcordance essai\técart à la mesure directe, pilote (°)\tessai (°)")
+        print("pile\tconcordance pilote\tconcordance essai\técart à la mesure directe, pilote (°)\tessai (°)\tdispersion des coupes, pilote (médiane/9e décile, °)\tessai")
         for q in directe:
-            relatif = lambda r: r[premiere].T @ r[q]
-            print(f"{q}\t{c0.get(q, float('nan')):.3f}\t{c1.get(q, float('nan')):.3f}\t{angle(relatif(directe), relatif(r0)):.1f}\t{angle(relatif(directe), relatif(r1)):.1f}")
+            relatif = lambda r: r[premiere][0].T @ r[q][0]
+            if any(x not in r for r in (r0, r1) for x in (premiere, q)):
+                print(f"{q}\taucune coupe recalée")
+                continue
+            print(f"{q}\t{c0.get(q, float('nan')):.3f}\t{c1.get(q, float('nan')):.3f}\t{angle(relatif(directe), relatif(r0)):.1f}\t{angle(relatif(directe), relatif(r1)):.1f}"
+                  f"\t{r0[q][1]:.1f}/{r0[q][2]:.1f}\t{r1[q][1]:.1f}/{r1[q][2]:.1f}")
     raise SystemExit(int(bilan))
 
 
