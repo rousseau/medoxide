@@ -200,7 +200,7 @@ else:
                 s[18:22, 15:19, 2:8] = 10
                 nib.save(nib.Nifti1Image(s, np.eye(4)), f"{A}/seg_s2s_h{h}.nii.gz")
                 with open(f"{A}/s2s_h{h}.reg.txt", "w") as f:
-                    f.write("corrélation avec la référence 0.95\n")
+                    f.write("avance sur la meilleure autre solution 0.200\ncorrélation avec la référence 0.45\n")
 
     def test_chaine(self):
         muet(m.preparer, self.args)
@@ -232,14 +232,14 @@ else:
         self.segmenter(0)
         A = f"{self.T}/e01/{m.SEG}/atlas"
         with open(f"{A}/s2s_h0.reg.txt", "w") as f:
-            f.write("corrélation avec la référence 0.89\n")
+            f.write("avance sur la meilleure autre solution 0.049\ncorrélation avec la référence 0.95\n")
         with open(f"{A}/s2s_h2.reg.txt", "w") as f:
             f.write("volume vide ou illisible\ncorrélation avec la référence nan\n")
         os.remove(f"{A}/seg_s2s_h2.nii.gz")
         nib.save(nib.Nifti1Image(np.full((9, 9, 9), 3, np.int16), np.eye(4)), f"{A}/seg_s2s_h3.nii.gz")
         muet(m.agreger, self.args)
         st = {x["moitie"]: x["statut"] for x in lire(f"{self.d}/S/cas.tsv") if x["code"] == "e01" and x["outil"] == "s2s"}
-        self.assertEqual(st, {"1a": "mal placé", "1b": "ok", "2a": "mal placé", "2b": "contrôle anatomique"})
+        self.assertEqual(st, {"1a": "placement ambigu", "1b": "ok", "2a": "placement ambigu", "2b": "contrôle anatomique"})
         self.assertFalse([x for x in lire(f"{self.d}/S/apd.tsv") if x["code"] == "e01"])
         with open(f"{A}/s2s_h1.reg.txt", "w") as f:
             f.write("Traceback\nRuntimeError: 0.95\n")

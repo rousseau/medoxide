@@ -51,7 +51,7 @@ STRUCTURES = {"cortex": (3, 4), "substance_blanche": (5, 6), "ventricules": (7, 
 LABELS = [3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17]  # ceux de Q3 (evaluation_analyse.py)
 NOTE_HAUTE = 4.0
 ANGLE_MIN = 30.0  # degrés : en deçà, s2s ne forme pas de paire
-CORRELATION_MIN = 0.9
+AVANCE_MIN = 0.05  # avance de NCC du placement retenu sur la meilleure solution à plus de 30° ; en deçà, il est ambigu. La corrélation elle-même n'exclut rien (F5.1.4)
 SEG = "segmentation"  # « seg » : placements du 1er janvier 2027, faux (deux orientations de départ, référence non masquée)
 PART_CERVELET = 0.005  # contrôle anatomique : 2 mL pour une tête de 400 mL, 0,5 mL pour une tête de 100 mL (22 SA)
 PART_MIN = 0.5  # volume reconstruit (intensité > 0) rapporté à celui du masque : en deçà, l'outil a perdu l'essentiel du cerveau
@@ -445,11 +445,13 @@ def cas(args, code, outil, nom, h):
         return ("non segmenté", *vides)
     try:
         with open(journal) as f:
-            correlation = float(f.read().split("corrélation avec la référence")[1])
+            texte = f.read()
+        correlation = float(texte.split("corrélation avec la référence")[1])
+        avance = float(texte.split("avance sur la meilleure autre solution")[1].split()[0]) if correlation == correlation else float("nan")
     except (ValueError, IndexError):  # le placement s'est arrêté en route : à relancer, pas un échec de l'outil
         return ("non segmenté", *vides)
-    if not correlation >= CORRELATION_MIN:
-        return ("mal placé", *vides)
+    if not avance >= AVANCE_MIN:
+        return ("placement ambigu", *vides)
     if not os.path.exists(seg):
         return ("non segmenté", *vides)
     if not controle(seg, PART_CERVELET)[0]:
