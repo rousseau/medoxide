@@ -1816,3 +1816,15 @@ de l'évaluation finale deviennent : PSNR ≥ 26,5 dB (borne haute − 1,5 dB) e
 - **Tester sans le programme.** `tests/faux_python.sh` tient lieu de Python : les tests vérifient les arguments, les
   fichiers écrits et les erreurs, sans réseau ni GPU.
 - **Où.** `crates/medoxide-siam/src/moteur.rs`.
+
+## 2026-12-31 — Autodiff de Burn : une constante n'est pas gratuite
+
+- **Constat.** Créé sur `device.autodiff()`, un tenseur sans `require_grad` passe quand même par le moteur d'autodiff : chaque
+  opération inscrit une étape « non suivie » dans un graphe commun, protégé par un verrou. Quand rayon évalue des centaines de
+  coûts sans gradient en parallèle, les threads attendent ce verrou, et les étapes restent en mémoire : 32 Go pour trois piles
+  de cent coupes, vus au profileur (`gdb`, `GraphMutexClient::register`).
+- **Remède.** `Tensor::inner()` (ou `Device::inner()`) sort du décorateur d'autodiff. Un tenseur `inner` combiné à un tenseur
+  suivi compte comme une constante : seuls les six paramètres de pose restent sur l'appareil avec autodiff, et le gradient est inchangé.
+- **Pourquoi c'est sûr.** Le calcul direct est le même code du backend `flex` : le coût est identique au bit, ce que vérifie
+  `intersection_constants_carry_no_autodiff_and_the_cost_is_bit_identical`.
+- **Où.** `crates/medoxide-svr/src/s2s.rs` (`IntersectionProblem::build`, `register_block_s2s`).
