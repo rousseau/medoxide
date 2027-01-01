@@ -188,7 +188,7 @@ else:
     def segmenter(self, decalage):
         """Segmentations fabriquées : cortex de 1000 voxels, plus `decalage` voxels dans les moitiés b ; cervelet en bas en arrière."""
         for c in self.args.codes:
-            A = f"{self.T}/{c}/seg/atlas"
+            A = f"{self.T}/{c}/{m.SEG}/atlas"
             os.makedirs(A, exist_ok=True)
             for h in range(4):
                 s = np.zeros((40, 40, 40), np.int16)
@@ -229,15 +229,21 @@ else:
         muet(m.preparer, self.args)
         muet(m.reconstruire, self.args)
         self.segmenter(0)
-        A = f"{self.T}/e01/seg/atlas"
+        A = f"{self.T}/e01/{m.SEG}/atlas"
         with open(f"{A}/s2s_h0.reg.txt", "w") as f:
             f.write("corrélation avec la référence 0.89\n")
-        os.remove(f"{A}/s2s_h2.reg.txt")
+        with open(f"{A}/s2s_h2.reg.txt", "w") as f:
+            f.write("volume vide ou illisible\ncorrélation avec la référence nan\n")
+        os.remove(f"{A}/seg_s2s_h2.nii.gz")
         nib.save(nib.Nifti1Image(np.full((9, 9, 9), 3, np.int16), np.eye(4)), f"{A}/seg_s2s_h3.nii.gz")
         muet(m.agreger, self.args)
         st = {x["moitie"]: x["statut"] for x in lire(f"{self.d}/S/cas.tsv") if x["code"] == "e01" and x["outil"] == "s2s"}
         self.assertEqual(st, {"1a": "mal placé", "1b": "ok", "2a": "mal placé", "2b": "contrôle anatomique"})
         self.assertFalse([x for x in lire(f"{self.d}/S/apd.tsv") if x["code"] == "e01"])
+        with open(f"{A}/s2s_h1.reg.txt", "w") as f:
+            f.write("Traceback\nRuntimeError: 0.95\n")
+        with self.assertRaises(SystemExit, msg="un placement interrompu n'est pas un échec de l'outil"):
+            muet(m.agreger, self.args)
 
     def test_volume_incomplet(self):
         muet(m.preparer, self.args)
@@ -246,7 +252,7 @@ else:
         v = np.zeros((4, 4, 4), np.float32)
         v[0, 0, :] = 1  # 4 mm³ contre 63 mm³ de masque
         nib.save(nib.Nifti1Image(v, np.eye(4)), f"{self.T}/e02/recon/s2s_1a/volume.nii.gz")
-        os.remove(f"{self.T}/e02/seg/atlas/seg_s2s_h0.nii.gz")
+        os.remove(f"{self.T}/e02/{m.SEG}/atlas/seg_s2s_h0.nii.gz")
         self.assertAlmostEqual(m.part_reconstruite(self.args, "e02", "s2s", "1a"), 4 / (48 * 1.1 * 1.09 * 1.1), places=5)
         muet(m.agreger, self.args)
         st = {(x["code"], x["moitie"]): x["statut"] for x in lire(f"{self.d}/S/cas.tsv") if x["outil"] == "s2s"}

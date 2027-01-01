@@ -52,6 +52,7 @@ LABELS = [3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17]  # ceux de Q3 (evaluation_an
 NOTE_HAUTE = 4.0
 ANGLE_MIN = 30.0  # degrés : en deçà, s2s ne forme pas de paire
 CORRELATION_MIN = 0.9
+SEG = "segmentation"  # « seg » : placements du 1er janvier 2027, faux (deux orientations de départ, référence non masquée)
 PART_MIN = 0.5  # volume reconstruit (intensité > 0) rapporté à celui du masque : en deçà, l'outil a perdu l'essentiel du cerveau
 MARGE = 0.5  # point d'APD : marge d'équivalence
 N_BOOTSTRAP = 10000
@@ -358,7 +359,7 @@ def reconstruire(args):
 def segmenter(args):
     env = {**os.environ, "MEDOXIDE_ATLAS": os.path.abspath(args.atlas)}
     for code in args.codes:
-        d = f"{args.travail}/{code}/seg"
+        d = f"{args.travail}/{code}/{SEG}"
         os.makedirs(d, exist_ok=True)
         shutil.copyfile(f"{args.travail}/{code}/entrees/reference.nii.gz", f"{d}/full.nii.gz")
         presents = []
@@ -372,7 +373,7 @@ def segmenter(args):
         if not variantes:
             print(f"{code} : aucun volume", flush=True)
             continue
-        r = subprocess.run([sys.executable, "-I", f"{SCRIPTS}/analyse_reproductibilite_segmentation.py", "--dossier", d, "--variantes", *variantes, "--bin", os.path.dirname(os.path.abspath(args.medx_gpu))], env=env)
+        r = subprocess.run([sys.executable, "-I", f"{SCRIPTS}/analyse_reproductibilite_segmentation.py", "--dossier", d, "--dense", "--variantes", *variantes, "--bin", os.path.dirname(os.path.abspath(args.medx_gpu))], env=env)
         print(f"{code} : segmentation, code {r.returncode}", flush=True)
 
 
@@ -431,23 +432,25 @@ def cas(args, code, outil, nom, h):
     import nibabel as nib
     from controle_anatomique import controle
 
-    A, vides = f"{args.travail}/{code}/seg/atlas", (None, {})
+    A, vides = f"{args.travail}/{code}/{SEG}/atlas", (None, {})
     if not os.path.exists(f"{args.travail}/{code}/recon/{outil}_{nom}/{VOLUMES[outil]}"):
         if not os.path.exists(f"{args.travail}/{code}/recon/{outil}_{nom}/echec.txt"):
             return ("non calculé", *vides)
         return ("pas de volume", *vides)
     if part_reconstruite(args, code, outil, nom) < PART_MIN:
         return ("volume incomplet", *vides)
-    seg = f"{A}/seg_{outil}_h{h}.nii.gz"
-    if not os.path.exists(seg):
+    seg, journal = f"{A}/seg_{outil}_h{h}.nii.gz", f"{A}/{outil}_h{h}.reg.txt"
+    if not os.path.exists(journal):
         return ("non segmenté", *vides)
     try:
-        with open(f"{A}/{outil}_h{h}.reg.txt") as f:
-            correlation = float(f.read().split()[-1])
-    except (OSError, ValueError, IndexError):
-        correlation = float("nan")
+        with open(journal) as f:
+            correlation = float(f.read().split("corrélation avec la référence")[1])
+    except (ValueError, IndexError):  # le placement s'est arrêté en route : à relancer, pas un échec de l'outil
+        return ("non segmenté", *vides)
     if not correlation >= CORRELATION_MIN:
         return ("mal placé", *vides)
+    if not os.path.exists(seg):
+        return ("non segmenté", *vides)
     if not controle(seg)[0]:
         return ("contrôle anatomique", *vides)
     im = nib.load(seg)

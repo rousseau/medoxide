@@ -26,6 +26,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--dossier", required=True)
 parser.add_argument("--variantes", nargs="+", required=True)
 parser.add_argument("--graines", nargs="*", default=[], help="variantes qui ne diffèrent que par la graine (M1)")
+parser.add_argument("--dense", action="store_true", help="volumes et référence de repères quelconques (atlas_aligne_dense.py) ; la référence doit alors être masquée")
 parser.add_argument("--bin", default="data/svr/eval/bin")
 args = parser.parse_args()
 scripts = os.path.dirname(os.path.abspath(__file__))
@@ -67,16 +68,21 @@ if not os.path.exists(f"{A}/s2s.nii.gz"):
     shutil.copy(f"{A}/cand_{choisi}.nii.gz", f"{A}/s2s.nii.gz")
     shutil.copy(f"{A}/cand_{choisi}.tfm", f"{A}/ref_vers_atlas.tfm")
 
-# 2. volumes de repli placés et segmentés
+# 2. volumes de repli placés et segmentés ; un volume vide ou refusé par BOUNTI est dit, sans arrêter les autres
+placement = "atlas_aligne_dense" if args.dense else "atlas_aligne_sur_reference"
 segs = {}
 for v in args.variantes:
     for f in sorted(glob.glob(f"{D}/{v}_h[0-9].nii.gz")):
         h = int(re.search(r"_h(\d+)\.nii\.gz$", f).group(1))
         sortie = f"{A}/{v}_h{h}.nii.gz"
         if not os.path.exists(sortie):
-            lancer([sys.executable, "-I", f"{scripts}/atlas_aligne_sur_reference.py", A, f, sortie], f"{A}/{v}_h{h}.reg.txt")
+            lancer([sys.executable, "-I", f"{scripts}/{placement}.py", A, f, sortie], f"{A}/{v}_h{h}.reg.txt")
         seg = f"{A}/seg_{v}_h{h}.nii.gz"
-        segmente(sortie, seg)
+        if os.path.exists(sortie):
+            segmente(sortie, seg)
+        if not os.path.exists(seg):
+            print(f"{v} repli {h} : {'non segmenté' if os.path.exists(sortie) else 'non placé'}", flush=True)
+            continue
         segs[(v, h)] = np.asarray(nib.load(seg).dataobj).astype(np.int16)
         print(f"{v} repli {h} : placé et segmenté", flush=True)
 
