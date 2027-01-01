@@ -1,7 +1,7 @@
 """Lance la reconstruction SVRTK (`mirtk reconstruct`, réglages par défaut) sur des stacks NIfTI, dans Docker.
 
 Les stacks et le masque du stack template (le premier) sont copiés dans un dossier de travail local, monté en lecture seule dans le conteneur ; la reconstruction est écrite dans
-le dossier de sortie. L'épaisseur de coupe de chaque stack est lue dans l'en-tête (3e pas du voxel), la résolution de sortie est celle donnée (0,8 mm par défaut) ; tout le reste
+le dossier de sortie. L'épaisseur de coupe de chaque stack est lue dans l'en-tête (3e pas du voxel) sauf `--epaisseur`, la résolution de sortie est celle donnée (0,8 mm par défaut) ; tout le reste
 est laissé aux valeurs par défaut de SVRTK (décision du projet : on ne règle pas SVRTK).
 
 Image : fetalsvrtk/svrtk:general_auto_arm (arm64) ou general_auto_amd (amd64), à télécharger au préalable (`docker pull`).
@@ -25,6 +25,9 @@ parser.add_argument("--mask", required=True, help="masque du premier stack (le t
 parser.add_argument("--sortie", required=True)
 parser.add_argument("--nom", default="svrtk.nii.gz")
 parser.add_argument("--resolution", type=float, default=0.8)
+parser.add_argument("--conteneur", help="nom du conteneur Docker, pour pouvoir l'arrêter")
+parser.add_argument("--memoire", help="plafond de mémoire du conteneur, par exemple 40g")
+parser.add_argument("--epaisseur", type=float, help="épaisseur de coupe (mm) de tous les stacks ; défaut : l'espacement de l'en-tête, faux si les coupes se recouvrent ou s'écartent")
 parser.add_argument("--image", default="fetalsvrtk/svrtk:general_auto_arm")
 parser.add_argument("--plateforme", default="linux/arm64")
 parser.add_argument("--debug", action="store_true", help="mode debug de SVRTK : écrit les transformations par coupe (transformationN.dof), les coupes et leurs poids dans le dossier de sortie (centaines de fichiers : prévoir un sous-dossier)")
@@ -37,13 +40,13 @@ with tempfile.TemporaryDirectory(dir=args.sortie, prefix="entree_") as entree:
         shutil.copy(chemin, f"{entree}/stack{n}.nii.gz")
         noms.append(f"/in/stack{n}.nii.gz")
     shutil.copy(args.mask, f"{entree}/masque.nii.gz")
-    epaisseurs = [str(round(float(nib.load(c).header.get_zooms()[2]), 4)) for c in args.stacks]
+    epaisseurs = [str(args.epaisseur or round(float(nib.load(c).header.get_zooms()[2]), 4)) for c in args.stacks]
     options = ["--mask", "/in/masque.nii.gz", "--thickness", *epaisseurs, "--resolution", str(args.resolution)] + (["--debug"] if args.debug else [])
     reconstruction = " ".join(["mirtk", "reconstruct", f"/out/{args.nom}", str(len(noms)), *noms, *options])
     # SVRTK écrit ses fichiers de debug dans le répertoire COURANT : on se place dans le dossier de sortie monté
     # sous Linux, Docker écrit en root : on garde l'utilisateur courant comme propriétaire des sorties (Docker Desktop le fait seul sous macOS)
     utilisateur = ["--user", f"{os.getuid()}:{os.getgid()}"] if sys.platform.startswith("linux") else []
-    commande = ["docker", "run", "--rm", *utilisateur, "--platform", args.plateforme, "-v", f"{os.path.abspath(entree)}:/in:ro", "-v", f"{os.path.abspath(args.sortie)}:/out", args.image, "bash", "-lc", f"cd /out && {reconstruction}"]
+    commande = ["docker", "run", "--rm", *(["--name", args.conteneur] if args.conteneur else []), *(["--memory", args.memoire, "--memory-swap", args.memoire] if args.memoire else []), *utilisateur, "--platform", args.plateforme, "-v", f"{os.path.abspath(entree)}:/in:ro", "-v", f"{os.path.abspath(args.sortie)}:/out", args.image, "bash", "-lc", f"cd /out && {reconstruction}"]
     debut = time.time()
     resultat = subprocess.run(commande, capture_output=True, text=True)
     journal = [ligne for ligne in resultat.stdout.splitlines() if not ligne.startswith("Time for")]
