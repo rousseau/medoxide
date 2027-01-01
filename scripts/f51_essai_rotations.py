@@ -68,7 +68,7 @@ def lancer(args, cle):
     os.makedirs(d, exist_ok=True)
     piles, masques = [[f"{e}/{t}_{i}.nii.gz" for i in indices] for t in ("pile", "masque")]
     subprocess.run([args.medx, "svr", "align-stacks", "--input", *piles, "--mask", *masques, "--poses", f"{d}/depart.tsv"], check=True, stdout=open(f"{d}/depart.txt", "w"))
-    cmd = m.commande(args, "s2s", d, piles, masques) + ["--stack-rotation-search"]
+    cmd = m.commande(args, "s2s", d, piles, masques)
     code_retour, duree, memoire = m.executer(cmd, f"{d}/outil.log", 8 * 3600)
     if code_retour == 0:
         os.replace(f"{d}/en_cours.nii.gz", f"{d}/volume.nii.gz")

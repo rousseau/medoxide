@@ -6,15 +6,16 @@
 #         bash scripts/f51_lot_moities.sh cpu      code…   machine des données (CPU) : s2s, s2v, SVRTK, NeSVoR
 #         bash scripts/f51_lot_moities.sh gsvr     code…   machine des données (GPU) : GSVR
 #         bash scripts/f51_lot_moities.sh niftymic code…   machine x86_64 (Docker, CPU) ; volumes vers $ECHANGE, entrées effacées à la fin
+#         bash scripts/f51_lot_moities.sh segmenter code…  machine des données (GPU) : volumes de NiftyMIC, placement, BOUNTI ; aucun tableau (tranche d'une étude en cours)
 #         bash scripts/f51_lot_moities.sh fin      code…   machine des données (GPU) : volumes de NiftyMIC, BOUNTI, tableaux, purge de $ECHANGE
 #
 # Variables : PAQUET (dHCP, lecture seule), TRAVAIL (dossier local), ECHANGE (remote rclone, codes seulement, jamais d'identifiant),
 #             DECOUPAGES (1 ou 2), PILOTE (1 : aucune comparaison entre outils), PY, MEMOIRE (plafond par partie, conteneurs Docker compris, ex. 40G), ATLAS,
 #             PARALLELES (reconstructions CPU à la fois ; le plafond MEMOIRE vaut pour leur total, sauf Docker : par conteneur),
-#             OUTILS (partie cpu, défaut « s2s s2v svrtk nesvor »), REESSAYER (1 : refaire aussi les reconstructions notées en échec).
+#             SANS_ECHANGE (preparer, 1 : rien n'est copié vers $ECHANGE), OUTILS (partie cpu, défaut « s2s s2v svrtk nesvor »), REESSAYER (1 : refaire aussi les reconstructions notées en échec).
 # Une sortie déjà là n'est pas recalculée. Compile medx deux fois (CPU et CUDA) dans la partie `preparer`, une seule fois par étude.
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,17p' "$0" >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,18p' "$0" >&2; exit 2; }
 partie=$1; shift
 for c in "$@"; do [[ $c =~ ^[pe][0-9]{2}$ ]] || { echo "code inattendu : $c" >&2; exit 2; }; done
 ICI=$(cd "$(dirname "$0")" && pwd)
@@ -58,7 +59,7 @@ case "$partie" in
     fi
     etape "copies, masques, découpages"
     moities preparer "${communs[@]}" --codes "$@"
-    for c in "$@"; do
+    [ "${SANS_ECHANGE:-0}" = 1 ] || for c in "$@"; do
       rclone copy "$T/$c" "$ECHANGE/entrees/$c" --include 'decoupages.tsv' --include 'entrees/pile_*' --include 'entrees/masque_*'
     done
     ;;
@@ -80,10 +81,11 @@ case "$partie" in
       rclone copy "$T/$c/recon" "$ECHANGE/niftymic/$c/recon" --include 'niftymic_*/{srr.nii.gz,mesure.json,echec.txt,outil.log,niftymic.log}'
     done
     ;;
-  fin)
+  segmenter | fin)
     for c in "$@"; do rclone copy "$ECHANGE/niftymic/$c/recon" "$T/$c/recon"; done
     etape "placement et BOUNTI"
     moities segmenter "${communs[@]}" --codes "$@"
+    if [ "$partie" = segmenter ]; then etape "fin"; exit 0; fi
     etape "tableaux"
     options=(); nom=evaluation
     if [ "${PILOTE:-0}" = 1 ]; then options+=(--pilote); nom=pilote; fi

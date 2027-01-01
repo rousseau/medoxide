@@ -296,6 +296,7 @@ else:
             c = m.commande(a, o, "d", ["a", "b", "c"], ["x", "y", "z"])
             attendu = ["--slice-thickness", "auto"] if o in ("s2s", "s2v") else ["--epaisseur", "2.2"]
             self.assertIn(attendu, [c[i : i + 2] for i in range(len(c))], o)
+            self.assertEqual("--stack-rotation-search" in c, o in ("s2s", "s2v"), o)
         for o in ("svrtk", "niftymic"):
             c = m.commande(a, o, "d", ["a"], ["x"])
             self.assertEqual((c[c.index("--conteneur") + 1], c[c.index("--memoire") + 1]), (m.conteneur("d"), "40g"))

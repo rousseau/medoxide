@@ -259,7 +259,7 @@ def commande(args, outil, d, piles, masques):
     ep, py = ["--epaisseur", str(args.epaisseur)], [sys.executable, "-I", "-W", "ignore"]
     arm = platform.machine() not in ("x86_64", "AMD64")
     if outil in ("s2s", "s2v"):
-        return [args.medx, "svr", "recon", "--input", *piles, "--mask", *masques, "--motion", outil, "--s2s-seed", "1", "--slice-thickness", "auto",
+        return [args.medx, "svr", "recon", "--input", *piles, "--mask", *masques, "--motion", outil, "--stack-rotation-search", "--s2s-seed", "1", "--slice-thickness", "auto",
                 "--output", f"{d}/en_cours.nii.gz", "--poses", f"{d}/poses.tsv", "--quality", f"{d}/qualite.tsv"]
     if outil == "svrtk":
         return py + [f"{SCRIPTS}/run_svrtk.py", "--stacks", *piles, "--mask", masques[0], "--sortie", d, *ep, *docker, "--image",
