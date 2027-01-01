@@ -7,9 +7,14 @@ Le volume n'est interpolé qu'une fois. La référence doit être masquée (cerv
 
 Affiche la NCC de la meilleure solution autre (plus de 30° plus loin), puis, en DERNIÈRE ligne, « corrélation avec la référence <x> ». Volume vide ou constant : « nan », sans sortie, code 0.
 
-Usage : python scripts/atlas_aligne_dense.py <dossier atlas du sujet, avec s2s.nii.gz> <volume> <sortie>"""
+Avec `--reference` : place d'abord la référence elle-même sur la grille de l'atlas (STA31 ou MEDOXIDE_ATLAS), cerveau seul, SANS tourner : son en-tête la donne déjà en RAS anatomique.
+Un recalage sur l'atlas ferait moins bien : au pilote, la tête de 22,7 semaines, bien plus petite que STA31, y partait à 130°. Seuls les centres de masse sont superposés.
+
+Usage : python scripts/atlas_aligne_dense.py <dossier atlas du sujet, avec s2s.nii.gz> <volume> <sortie>
+        python scripts/atlas_aligne_dense.py --reference <volume de référence> <masque du cerveau> <dossier atlas du sujet>"""
 
 import itertools
+import os
 import sys
 
 import numpy as np
@@ -103,7 +108,20 @@ def placer(reference, volume):
     return ncc, tx, autre
 
 
+def placer_reference(chemin, chemin_masque, dossier):
+    defaut = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "atlas", "gholipour", "STA31.nii.gz")
+    atlas = sitk.ReadImage(os.environ.get("MEDOXIDE_ATLAS", defaut), sitk.sitkFloat32)
+    image, masque = sitk.ReadImage(chemin, sitk.sitkFloat32), sitk.ReadImage(chemin_masque) > 0
+    masque.CopyInformation(image)
+    if not sitk.GetArrayViewFromImage(masque).any():
+        raise SystemExit("masque de la référence vide")
+    t = sitk.TranslationTransform(3, (centre_de_masse(sitk.Cast(masque, sitk.sitkFloat32)) - centre_de_masse(atlas)).tolist())
+    sitk.WriteImage(sitk.Resample(sitk.Mask(image, masque), atlas, t, sitk.sitkLinear, 0.0), f"{dossier}/s2s.nii.gz")
+
+
 def main():
+    if sys.argv[1] == "--reference":
+        return placer_reference(*sys.argv[2:5])
     dossier, chemin, sortie = sys.argv[1:4]
     reference = sitk.ReadImage(f"{dossier}/s2s.nii.gz", sitk.sitkFloat32)  # déjà sur la grille de l'atlas
     volume = sitk.ReadImage(chemin, sitk.sitkFloat32)

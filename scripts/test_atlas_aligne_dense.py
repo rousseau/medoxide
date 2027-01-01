@@ -52,6 +52,27 @@ class Placement(unittest.TestCase):
             self.assertGreater(ncc, 0.9)
             self.assertFalse(autre > ncc - 0.02)
 
+    def test_reference(self):
+        """La référence garde l'orientation de son en-tête ; tissus hors masque effacés ; centres superposés."""
+        with tempfile.TemporaryDirectory() as d:
+            atlas, x = tete(2.0, 60), sitk.GetArrayFromImage(tete())
+            sitk.WriteImage(atlas, f"{d}/atlas.nii.gz")
+            masque = (x > 0).astype(np.uint8)
+            x[:8] = 500  # cou de la mère
+            o = (-300.0, 40.0, 7.0)
+            sitk.WriteImage(image(x, 1.6, o), f"{d}/ref.nii.gz")
+            m = sitk.GetImageFromArray(masque)
+            m.SetSpacing([1.6] * 3)
+            m.SetOrigin(o)
+            sitk.WriteImage(m, f"{d}/masque.nii.gz")
+            subprocess.run([sys.executable, f"{SCRIPTS}/atlas_aligne_dense.py", "--reference", f"{d}/ref.nii.gz", f"{d}/masque.nii.gz", d], check=True, env={**os.environ, "MEDOXIDE_ATLAS": f"{d}/atlas.nii.gz"})
+            s = sitk.ReadImage(f"{d}/s2s.nii.gz", sitk.sitkFloat32)
+            self.assertEqual(s.GetSize(), atlas.GetSize())
+            self.assertLess(sitk.GetArrayFromImage(s).max(), 400)
+            self.assertLess(np.linalg.norm(a.centre_de_masse(s) - a.centre_de_masse(atlas)), 1.0)
+            _, tx, _ = a.placer(s, image(np.where(masque, x, 0), 1.6, o))
+            self.assertLess(a.angle(a.matrice(tx), np.eye(3)), 0.5)
+
     def test_volume_vide(self):
         with tempfile.TemporaryDirectory() as d:
             sitk.WriteImage(tete(), f"{d}/s2s.nii.gz")

@@ -16,6 +16,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import f51_moities as m
+from controle_anatomique import controle
 
 AX, COR, SAG = np.eye(3)[2], np.eye(3)[1], np.eye(3)[0]
 
@@ -244,6 +245,17 @@ else:
             f.write("Traceback\nRuntimeError: 0.95\n")
         with self.assertRaises(SystemExit, msg="un placement interrompu n'est pas un échec de l'outil"):
             muet(m.agreger, self.args)
+
+    def test_petit_cervelet(self):
+        """1,9 mL de cervelet pour 97 mL (22,7 SA) : refusé à 2 mL, accepté en proportion ; sans cervelet ou renversé, refusé."""
+        s = np.zeros((60, 60, 60), np.int16)
+        s[10:50, 10:50, 20:50] = 3
+        s[20:30, 12:22, 10:19], s[30:40, 12:22, 10:19] = 11, 12
+        s[28:32, 25:29, 10:18] = 10
+        f = f"{self.d}/petit.nii.gz"
+        for v, attendu in ((s, (False, True)), (s[:, :, ::-1], (False, False)), (np.where((s == 11) | (s == 12), 0, s), (False, False))):
+            nib.save(nib.Nifti1Image(v, np.eye(4)), f)
+            self.assertEqual((controle(f)[0], controle(f, m.PART_CERVELET)[0]), attendu)
 
     def test_volume_incomplet(self):
         muet(m.preparer, self.args)

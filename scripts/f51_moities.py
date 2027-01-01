@@ -53,6 +53,7 @@ NOTE_HAUTE = 4.0
 ANGLE_MIN = 30.0  # degrés : en deçà, s2s ne forme pas de paire
 CORRELATION_MIN = 0.9
 SEG = "segmentation"  # « seg » : placements du 1er janvier 2027, faux (deux orientations de départ, référence non masquée)
+PART_CERVELET = 0.005  # contrôle anatomique : 2 mL pour une tête de 400 mL, 0,5 mL pour une tête de 100 mL (22 SA)
 PART_MIN = 0.5  # volume reconstruit (intensité > 0) rapporté à celui du masque : en deçà, l'outil a perdu l'essentiel du cerveau
 MARGE = 0.5  # point d'APD : marge d'équivalence
 N_BOOTSTRAP = 10000
@@ -451,7 +452,7 @@ def cas(args, code, outil, nom, h):
         return ("mal placé", *vides)
     if not os.path.exists(seg):
         return ("non segmenté", *vides)
-    if not controle(seg)[0]:
+    if not controle(seg, PART_CERVELET)[0]:
         return ("contrôle anatomique", *vides)
     im = nib.load(seg)
     s = np.asarray(im.dataobj).astype(np.int16)

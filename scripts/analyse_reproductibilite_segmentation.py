@@ -26,7 +26,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--dossier", required=True)
 parser.add_argument("--variantes", nargs="+", required=True)
 parser.add_argument("--graines", nargs="*", default=[], help="variantes qui ne diffèrent que par la graine (M1)")
-parser.add_argument("--dense", action="store_true", help="volumes et référence de repères quelconques (atlas_aligne_dense.py) ; la référence doit alors être masquée")
+parser.add_argument("--dense", action="store_true", help="repères quelconques (atlas_aligne_dense.py) : référence orientée par son en-tête, volumes placés depuis toutes les orientations")
 parser.add_argument("--bin", default="data/svr/eval/bin")
 args = parser.parse_args()
 scripts = os.path.dirname(os.path.abspath(__file__))
@@ -55,18 +55,22 @@ if not os.path.exists(f"{A}/s2s.nii.gz"):
     masque = f"{A}/masque.nii.gz"
     if not os.path.exists(masque):
         lancer([medx, "bounti", "--input", f"{D}/full.nii.gz", "--output", f"{A}/seg_brut.nii.gz", "--brain-mask", masque], f"{A}/bet.log")
-    if not os.path.exists(f"{A}/cand_0.nii.gz"):
-        lancer([sys.executable, "-I", f"{scripts}/atlas_orientation_dense.py", f"{D}/full.nii.gz", masque, A], f"{A}/dense.log")
-    choisi = 0
-    for k in range(3):
-        segmente(f"{A}/cand_{k}.nii.gz", f"{A}/seg_cand_{k}.nii.gz")
-        if controle(f"{A}/seg_cand_{k}.nii.gz")[0]:
-            choisi = k
-            break
+    if args.dense:
+        if lancer([sys.executable, "-I", f"{scripts}/atlas_aligne_dense.py", "--reference", f"{D}/full.nii.gz", masque, A], f"{A}/reference.log"):
+            sys.exit(f"référence non placée : {A}/reference.log")
     else:
-        print("AUCUN candidat ne passe le contrôle anatomique : candidat 0 gardé", flush=True)
-    shutil.copy(f"{A}/cand_{choisi}.nii.gz", f"{A}/s2s.nii.gz")
-    shutil.copy(f"{A}/cand_{choisi}.tfm", f"{A}/ref_vers_atlas.tfm")
+        if not os.path.exists(f"{A}/cand_0.nii.gz"):
+            lancer([sys.executable, "-I", f"{scripts}/atlas_orientation_dense.py", f"{D}/full.nii.gz", masque, A], f"{A}/dense.log")
+        choisi = 0
+        for k in range(3):
+            segmente(f"{A}/cand_{k}.nii.gz", f"{A}/seg_cand_{k}.nii.gz")
+            if controle(f"{A}/seg_cand_{k}.nii.gz")[0]:
+                choisi = k
+                break
+        else:
+            print("AUCUN candidat ne passe le contrôle anatomique : candidat 0 gardé", flush=True)
+        shutil.copy(f"{A}/cand_{choisi}.nii.gz", f"{A}/s2s.nii.gz")
+        shutil.copy(f"{A}/cand_{choisi}.tfm", f"{A}/ref_vers_atlas.tfm")
 
 # 2. volumes de repli placés et segmentés ; un volume vide ou refusé par BOUNTI est dit, sans arrêter les autres
 placement = "atlas_aligne_dense" if args.dense else "atlas_aligne_sur_reference"
