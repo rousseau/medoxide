@@ -46,11 +46,11 @@ class Placement(unittest.TestCase):
             x = sitk.GetArrayFromImage(v)
             x = np.where(x > 0, x * np.linspace(0.85, 1.15, 70) + np.random.default_rng(graine).normal(0, 8, x.shape), 0)
             im = image(x, 1.5, v.GetOrigin())
-            ncc, tx, autre = a.placer(ref, im)
+            ncc, tx, avance = a.placer(ref, im)
             self.assertLess(a.angle(a.matrice(tx), a.matrice(vrai)), 1.0)
             self.assertLess(np.linalg.norm(np.subtract(tx.TransformPoint(c.tolist()), vrai.TransformPoint(c.tolist()))), 0.5)
             self.assertGreater(ncc, 0.9)
-            self.assertFalse(autre > ncc - 0.02)
+            self.assertGreater(avance, 0.1)
 
     def test_reference(self):
         """La référence garde l'orientation de son en-tête ; tissus hors masque effacés ; centres superposés."""

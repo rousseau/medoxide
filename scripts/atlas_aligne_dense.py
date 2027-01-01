@@ -5,7 +5,7 @@ quelconque. Recherche sur toutes les orientations : NCC à 3,2 mm (24 rotations 
 `N_GROSSIER` meilleures, distinctes de plus de `DISTINCT_DEG`, sont optimisées ; les `N_FIN` meilleures sont raffinées ; la première est finie à pleine résolution.
 Le volume n'est interpolé qu'une fois. La référence doit être masquée (cerveau seul), comme les reconstructions.
 
-Affiche la NCC de la meilleure solution autre (plus de 30° plus loin), puis, en DERNIÈRE ligne, « corrélation avec la référence <x> ». Volume vide ou constant : « nan », sans sortie, code 0.
+Affiche l'avance de la solution retenue sur la meilleure autre (plus de 30° plus loin ; NCC au même lissage), qui dit si le placement est sans ambiguïté, puis, en DERNIÈRE ligne, « corrélation avec la référence <x> ». Volume vide ou constant : « nan », sans sortie, code 0.
 
 Avec `--reference` : place d'abord la référence elle-même sur la grille de l'atlas (STA31 ou MEDOXIDE_ATLAS), cerveau seul, SANS tourner : son en-tête la donne déjà en RAS anatomique.
 Un recalage sur l'atlas ferait moins bien : au pilote, la tête de 22,7 semaines, bien plus petite que STA31, y partait à 130°. Seuls les centres de masse sont superposés.
@@ -77,7 +77,7 @@ def reduire(image, facteur):
 
 
 def placer(reference, volume):
-    """(NCC, transformation référence → volume, NCC de la meilleure autre solution)."""
+    """(NCC, transformation référence → volume, avance de NCC sur la meilleure autre solution, au même lissage)."""
     c_ref, c_vol = centre_de_masse(reference), centre_de_masse(volume)
     petit_ref = reduire(reference, 4)
     petit_vol = reduire(volume, max(1, round(4 * min(reference.GetSpacing()) / min(volume.GetSpacing()))))
@@ -103,9 +103,9 @@ def placer(reference, volume):
         if all(angle(matrice(s[1]), matrice(d[1])) > 5 for d in distinctes):
             distinctes.append(s)
     fins = sorted((optimiser(reference, volume, tx, 2, 1.0, 1.0) for _, tx in distinctes[:N_FIN]), key=lambda s: -s[0])
-    autre = max((s[0] for s in fins[1:] if angle(matrice(s[1]), matrice(fins[0][1])) > AUTRE_DEG), default=float("nan"))
+    autre = max((s[0] for s in fins[1:] if angle(matrice(s[1]), matrice(fins[0][1])) > AUTRE_DEG), default=-1.0)
     ncc, tx = optimiser(reference, volume, fins[0][1], 1, 0.5, 0.5)
-    return ncc, tx, autre
+    return ncc, tx, fins[0][0] - autre
 
 
 def placer_reference(chemin, chemin_masque, dossier):
@@ -129,9 +129,9 @@ def main():
     if not np.isfinite(v).all() or v.max() <= 0 or v.max() == v.min():
         print("volume vide ou illisible\ncorrélation avec la référence nan")
         return
-    ncc, tx, autre = placer(reference, volume)
+    ncc, tx, avance = placer(reference, volume)
     sitk.WriteImage(sitk.Resample(volume, reference, tx, sitk.sitkLinear, 0.0), sortie)
-    print(f"meilleure autre solution {autre:.3f}\ncorrélation avec la référence {ncc:.3f}")
+    print(f"avance sur la meilleure autre solution {avance:.3f}\ncorrélation avec la référence {ncc:.3f}")
 
 
 if __name__ == "__main__":
