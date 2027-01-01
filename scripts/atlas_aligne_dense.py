@@ -104,9 +104,9 @@ def placer(reference, volume):
             distinctes.append(s)
     fins = sorted((optimiser(reference, volume, tx, 2, 1.0, 1.0) for _, tx in distinctes[:N_FIN]), key=lambda s: -s[0])
     loin = lambda s: angle(matrice(s[1]), matrice(fins[0][1])) > AUTRE_DEG
-    # au moins `N_FIN` solutions éloignées sont affinées : sans elles, l'avance ne dirait rien
-    autres = [s for s in fins if loin(s)] + [optimiser(reference, volume, tx, 2, 1.0, 1.0) for _, tx in [s for s in distinctes[N_FIN:] if loin(s)][:N_FIN]]
-    autre = max((s[0] for s in autres if loin(s)), default=float("nan"))
+    # au moins `N_FIN` solutions éloignées sont affinées : sans elles, l'avance ne dirait rien ; si l'une fait mieux, c'est elle qui est retenue
+    fins = sorted(fins + [optimiser(reference, volume, tx, 2, 1.0, 1.0) for _, tx in [s for s in distinctes[N_FIN:] if loin(s)][:N_FIN]], key=lambda s: -s[0])
+    autre = max((s[0] for s in fins if loin(s)), default=float("nan"))
     ncc, tx = optimiser(reference, volume, fins[0][1], 1, 0.5, 0.5)
     return ncc, tx, fins[0][0] - autre
 
