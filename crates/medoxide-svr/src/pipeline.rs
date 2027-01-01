@@ -617,7 +617,8 @@ pub(crate) fn starting_poses(stacks: &[Stack], config: &ReconstructionConfig) ->
         let fait = match pile.decision {
             crate::depart::Decision::Inchangee => continue,
             crate::depart::Decision::Deplacee => "départ corrigé",
-            crate::depart::Decision::Ambigue => "mesure douteuse, départ laissé à l'en-tête",
+            crate::depart::Decision::Recentree => "rotation douteuse : pile ramenée sur la première sans la tourner",
+            crate::depart::Decision::Ambigue => "mesure douteuse, rotation de l'en-tête gardée",
         };
         eprintln!(
             "{} : grand mouvement par rapport à la première pile ({:.0}°, {:.0} mm ; NCC {:.2}, en-tête {:.2}, autre solution {:.2}) ; {fait}",

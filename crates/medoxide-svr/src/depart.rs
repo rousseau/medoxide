@@ -6,11 +6,14 @@
 //! 1. chaque pile masquée est lissée à [`SIGMA_GROSSIER_MM`] et à [`SIGMA_FIN_MM`] ; son repère est centré au barycentre de son masque ;
 //! 2. pour chaque paire, la NCC symétrique est évaluée sur [`N_ROTATIONS`] rotations bien réparties (spirales de super-Fibonacci, Alexa 2022), barycentres superposés ;
 //!    les meilleures, assez différentes entre elles, sont affinées en 6 paramètres (recherche par axes) sur les images lisses, puis sur les images fines ;
-//! 3. les paires proposent des poses pour chaque pile (directement, ou par l'intermédiaire d'une autre pile) ; on garde l'ensemble de poses qui maximise la somme des NCC de
-//!    toutes les paires, donc un ensemble cohérent ;
-//! 4. rien ne bouge tant qu'aucune pile n'a un mouvement hors de la portée de l'alignement par intersections ([`ROTATION_MIN_DEG`] ou [`TRANSLATION_MIN_MM`]) **et** net : NCC moyenne
-//!    supérieure à celle de l'orientation de l'en-tête ([`MARGE_NCC`]) et à celle de toute autre solution à plus de [`AUTRE_SOLUTION_DEG`] ([`MARGE_AUTRE_NCC`]). Sinon, toutes les
-//!    piles dont la solution est nette sont placées ensemble, les petits mouvements compris : déplacer une pile sans les autres les écarterait l'une de l'autre.
+//! 3. les piles sont réunies en **groupes rigides** : à chaque tour, les deux groupes dont la position relative est la plus nette fusionnent. Nette : sa NCC, moyenne sur toutes
+//!    les paires de piles entre les deux groupes, dépasse d'au moins [`MARGE_AUTRE_NCC`] celle de toute solution à plus de [`AUTRE_SOLUTION_DEG`], en-tête compris ;
+//! 4. chaque groupe garde la position de sa première pile. Ses autres piles prennent leur pose mesurée, toutes ensemble, si l'une d'elles a un mouvement hors de la portée de
+//!    l'alignement par intersections ([`ROTATION_MIN_DEG`] ou [`TRANSLATION_MIN_MM`]) ; sinon aucune ne bouge ;
+//! 5. un groupe resté à part de celui de la première pile garde donc la rotation de l'en-tête, et il est signalé. S'il en est à plus de [`TRANSLATION_MIN_MM`], il est ramené dessus
+//!    en bloc, sans tourner : à cette distance l'en-tête est faux, et aucune recherche locale ne le rattraperait.
+//!
+//! Une pile n'est ainsi jamais séparée de celles avec lesquelles elle s'accorde nettement (défaut constaté au contrôle d'E117, où une pile partait seule).
 
 use nalgebra::{Matrix3, Matrix4, Quaternion, Rotation3, UnitQuaternion, Vector3};
 use ndarray::Array3;
@@ -31,16 +34,17 @@ const N_FIN: usize = 8;
 /// Pixels de masque utilisés par direction : recherche, puis affinage.
 const POINTS_GROSSIER: usize = 1000;
 const POINTS_FIN: usize = 4000;
+/// Solutions affinées par relation entre deux groupes : autant de meilleures, et autant d'éloignées de la meilleure.
+const N_RELATION: usize = 4;
 /// Rayon (mm) qui convertit une rotation en déplacement : ordre de grandeur du rayon du cerveau fœtal.
 const RAYON_MM: f64 = 35.0;
 /// Rotation (degrés) et translation (mm) à partir desquelles l'alignement par intersections (±12 mm, par axe) ne suffit plus. Sur les six sujets de développement, la mesure donne jusqu'à
 /// 21° et 8 mm, que s2s et s2v rattrapent seuls (à 1° près l'un de l'autre) : le départ ne doit pas y changer. Sur le dHCP, s2s a laissé une pile à 68° de sa place.
 pub const ROTATION_MIN_DEG: f64 = 25.0;
 pub const TRANSLATION_MIN_MM: f64 = 15.0;
-/// Gain de NCC exigé, pour déplacer une pile, sur l'orientation de l'en-tête.
+/// Gain de NCC exigé, pour ramener un groupe sur un autre sans le tourner, sur sa position d'origine.
 pub const MARGE_NCC: f64 = 0.05;
-/// Gain de NCC exigé sur toute autre solution. Fixé sur les quatre séances du pilote E116 : les déplacements confirmés par une mesure indépendante ont au moins 0,129 d'avance ;
-/// le seul douteux (une pile à 125°, que l'ajout de trois piles rend ambiguë) en avait 0,055.
+/// Gain de NCC exigé sur toute autre solution pour réunir deux groupes.
 pub const MARGE_AUTRE_NCC: f64 = 0.10;
 /// Écart angulaire (degrés) à partir duquel une solution est une autre solution.
 pub const AUTRE_SOLUTION_DEG: f64 = 30.0;
@@ -48,22 +52,27 @@ pub const AUTRE_SOLUTION_DEG: f64 = 30.0;
 /// Décision prise pour une pile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Pile de référence, ou séance sans grand mouvement net : départ inchangé.
+    /// Première pile de son groupe, ou groupe sans grand mouvement : départ inchangé.
     Inchangee,
-    /// La séance a un grand mouvement net, et la solution de cette pile est nette : elle part de la pose mesurée.
+    /// Son groupe a un grand mouvement : elle part de la pose mesurée.
     Deplacee,
-    /// Solution sans marge suffisante, pour un grand mouvement ou à côté d'une pile déplacée : départ inchangé, à signaler.
+    /// Son groupe n'a pas pu être orienté par rapport à la première pile, mais il en était loin : il est ramené dessus, à la rotation de l'en-tête. À signaler.
+    Recentree,
+    /// Son groupe n'a pas pu être orienté par rapport à la première pile, et la mesure y voit un grand mouvement : rotation de l'en-tête gardée. À signaler.
     Ambigue,
 }
 
 /// Mesure d'une pile.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DepartPile {
+    /// Première pile du groupe (0 : celui de la première pile).
+    pub groupe: usize,
     /// Rotation (degrés) de la solution, par rapport à la première pile et à l'en-tête.
     pub rotation_deg: f64,
     /// Déplacement (mm) du barycentre du masque.
     pub translation_mm: f64,
-    /// NCC moyenne avec les autres piles : à la solution, à l'orientation de l'en-tête (translation libre), et à la meilleure autre solution (−1 s'il n'y en a pas).
+    /// NCC moyenne entre le groupe de la pile et celui auquel il a été réuni (ou celui de la première pile, s'il est resté à part) : à la solution, à l'orientation de l'en-tête
+    /// (translation libre), et à la meilleure autre solution (−1 s'il n'y en a pas).
     pub ncc: f64,
     pub ncc_en_tete: f64,
     pub ncc_autre: f64,
@@ -358,25 +367,101 @@ fn candidats(a: &Pile, b: &Pile, grille: &[Rotation3<f64>]) -> Vec<Pose> {
     distinctes(fins, N_FIN, 5.0).into_iter().map(|c| c.1).collect()
 }
 
-/// NCC moyenne de la pile `s`, placée par `pose`, avec les autres piles placées par `poses`.
-fn accord(piles: &[Pile], poses: &[Pose], s: usize, pose: &Pose) -> f64 {
-    let autres = (0..piles.len()).filter(|&t| t != s);
-    autres
-        .map(|t| ncc(&piles[s], &piles[t], &poses[t].inverse().apres(pose), 1))
-        .sum::<f64>()
-        / (piles.len() - 1) as f64
+/// Piles tenues pour solidaires. `poses[i]` place la pile `membres[i]` dans le repère centré de la première, qui a l'identité.
+#[derive(Clone)]
+struct Groupe {
+    membres: Vec<usize>,
+    poses: Vec<Pose>,
 }
 
-fn accord_total(piles: &[Pile], poses: &[Pose]) -> f64 {
-    (0..piles.len()).map(|s| accord(piles, poses, s, &poses[s])).sum()
+/// Position d'un groupe par rapport à un autre.
+struct Relation {
+    /// Meilleure solution et sa NCC ; NCC de la meilleure autre solution (−1 s'il n'y en a pas).
+    pose: Pose,
+    ncc: f64,
+    ncc_autre: f64,
+    /// Orientation de l'en-tête : meilleure translation et sa NCC ; NCC à la position d'origine.
+    en_tete: Pose,
+    ncc_en_tete: f64,
+    ncc_sur_place: f64,
 }
 
-/// Poses proposées pour la pile `s` par les candidats des paires, les autres piles étant placées par `poses`.
-fn propositions(paires: &[Vec<Vec<Pose>>], poses: &[Pose], s: usize) -> Vec<Pose> {
-    (0..poses.len())
-        .filter(|&t| t != s)
-        .flat_map(|t| paires[s][t].iter().map(move |c| poses[t].apres(c)))
-        .collect()
+impl DepartPile {
+    fn noter(&mut self, r: &Relation) {
+        (self.ncc, self.ncc_en_tete, self.ncc_autre) = (r.ncc, r.ncc_en_tete, r.ncc_autre);
+    }
+}
+
+impl Relation {
+    fn avance(&self) -> f64 {
+        self.ncc - self.ncc_autre
+    }
+}
+
+/// NCC moyenne, sur toutes les paires de piles entre `a` et `b`, quand `pose` place `a` dans `b`.
+fn accord(piles: &[Pile], a: &Groupe, b: &Groupe, pose: &Pose) -> f64 {
+    let mut somme = 0.0;
+    for (&i, p) in a.membres.iter().zip(&a.poses) {
+        for (&j, q) in b.membres.iter().zip(&b.poses) {
+            somme += ncc(&piles[i], &piles[j], &q.inverse().apres(pose).apres(p), 1);
+        }
+    }
+    somme / (a.membres.len() * b.membres.len()) as f64
+}
+
+/// Position de l'en-tête de la pile `a` dans le repère centré de la pile `b`.
+fn en_tete(piles: &[Pile], a: usize, b: usize) -> Pose {
+    Pose {
+        translation: piles[a].centre - piles[b].centre,
+        ..Pose::identite()
+    }
+}
+
+/// Mesure la position de `a` dans `b`, à partir des candidats de toutes les paires de piles entre eux.
+fn relier(piles: &[Pile], paires: &[Vec<Vec<Pose>>], a: &Groupe, b: &Groupe) -> Relation {
+    let score = |p: &Pose| accord(piles, a, b, p);
+    let origine = en_tete(piles, a.membres[0], b.membres[0]);
+    let ncc_sur_place = score(&origine);
+    let (ncc_en_tete, pose_en_tete) = [Pose::identite(), origine]
+        .into_iter()
+        .map(|p| affiner(&score, p, 8.0, 1.0, false))
+        .fold((f64::NEG_INFINITY, origine), |m, c| if c.0 > m.0 { c } else { m });
+
+    let mut essais = vec![(ncc_en_tete, pose_en_tete)];
+    for (&i, p) in a.membres.iter().zip(&a.poses) {
+        for (&j, q) in b.membres.iter().zip(&b.poses) {
+            essais.extend(paires[i][j].iter().map(|c| {
+                let pose = q.apres(c).apres(&p.inverse());
+                (score(&pose), pose)
+            }));
+        }
+    }
+    let affinees = |essais: Vec<(f64, Pose)>| -> Vec<(f64, Pose)> {
+        distinctes(essais, N_RELATION, 5.0)
+            .iter()
+            .map(|(_, p)| affiner(&score, *p, 2.0, 0.5, true))
+            .collect()
+    };
+    // les meilleures, puis les meilleures des solutions éloignées : sans elles, l'avance serait surestimée
+    let mut solutions = affinees(essais.clone());
+    let meilleure = |s: &[(f64, Pose)]| s.iter().fold(s[0], |m, c| if c.0 > m.0 { *c } else { m });
+    let premiere = meilleure(&solutions).1;
+    essais.retain(|c| c.1.angle_deg(&premiere) > AUTRE_SOLUTION_DEG);
+    solutions.extend(affinees(essais));
+    let (ncc, pose) = meilleure(&solutions);
+    let ncc_autre = solutions
+        .iter()
+        .filter(|c| c.1.angle_deg(&pose) > AUTRE_SOLUTION_DEG)
+        .map(|c| c.0)
+        .fold(-1.0, f64::max);
+    Relation {
+        pose,
+        ncc,
+        ncc_autre,
+        en_tete: pose_en_tete,
+        ncc_en_tete,
+        ncc_sur_place,
+    }
 }
 
 /// **Mesure le départ de chaque pile** (voir la description du module). La première pile donne le repère : elle garde sa position.
@@ -399,114 +484,113 @@ pub fn aligner_piles(stacks: &[Stack]) -> Result<Depart, SvrError> {
             paires[a][b] = c;
         }
     }
-    // position de l'en-tête dans le repère commun
-    let en_tete: Vec<Pose> = piles
-        .iter()
-        .map(|p| Pose {
-            translation: p.centre - piles[0].centre,
-            ..Pose::identite()
+
+    // réunion des groupes, de la position relative la plus nette à la moins nette ; le premier groupe d'une paire a toujours la pile de plus petit indice
+    let mut groupes: Vec<Groupe> = (0..n)
+        .map(|s| Groupe {
+            membres: vec![s],
+            poses: vec![Pose::identite()],
         })
         .collect();
-
-    // plusieurs départs : l'en-tête, puis chaque pile servant de pivot aux meilleures paires
-    let mut departs = vec![en_tete.clone()];
-    for pivot in 0..n {
-        let vers_pivot: Vec<Pose> = (0..n)
-            .map(|s| {
-                if s == pivot {
-                    Pose::identite()
-                } else {
-                    paires[s][pivot][0]
-                }
-            })
+    let mut mesures = vec![
+        DepartPile {
+            groupe: 0,
+            rotation_deg: 0.0,
+            translation_mm: 0.0,
+            ncc: f64::NAN,
+            ncc_en_tete: f64::NAN,
+            ncc_autre: f64::NAN,
+            decision: Decision::Inchangee,
+        };
+        n
+    ];
+    // à la sortie : position de chaque groupe resté à part par rapport à celui de la première pile
+    let a_part: Vec<Relation> = loop {
+        if groupes.len() == 1 {
+            break Vec::new();
+        }
+        let couples: Vec<(usize, usize)> = (0..groupes.len())
+            .flat_map(|b| (b + 1..groupes.len()).map(move |a| (a, b)))
             .collect();
-        let retour = en_tete[0].apres(&vers_pivot[0].inverse());
-        departs.push(vers_pivot.iter().map(|p| retour.apres(p)).collect());
+        let relations: Vec<Relation> = couples
+            .par_iter()
+            .map(|&(a, b)| relier(&piles, &paires, &groupes[a], &groupes[b]))
+            .collect();
+        let (mut choix, mut avance) = (0, f64::NEG_INFINITY);
+        for (k, r) in relations.iter().enumerate() {
+            if r.avance() > avance {
+                (choix, avance) = (k, r.avance());
+            }
+        }
+        if avance < MARGE_AUTRE_NCC {
+            break relations.into_iter().take(groupes.len() - 1).collect();
+        }
+        let ((a, b), r) = (couples[choix], &relations[choix]);
+        let ajoute = groupes.remove(a);
+        for &s in ajoute.membres.iter().chain(&groupes[b].membres) {
+            if mesures[s].ncc.is_nan() {
+                mesures[s].noter(r);
+            }
+        }
+        for (s, p) in ajoute.membres.into_iter().zip(ajoute.poses) {
+            groupes[b].membres.push(s);
+            groupes[b].poses.push(r.pose.apres(&p));
+        }
+    };
+    if mesures[0].ncc.is_nan() {
+        mesures[0].noter(&a_part[0]);
     }
-    let ensembles: Vec<(f64, Vec<Pose>)> = departs
-        .into_par_iter()
-        .map(|mut poses| {
-            // chaque pile (sauf la première, qui fixe le repère) prend tour à tour la meilleure pose proposée
-            for _ in 0..2 * n {
-                let mut change = false;
-                for s in 1..n {
-                    let actuel = accord(&piles, &poses, s, &poses[s]);
-                    let (mieux, pose) = propositions(&paires, &poses, s)
-                        .into_iter()
-                        .map(|p| (accord(&piles, &poses, s, &p), p))
-                        .fold(
-                            (f64::NEG_INFINITY, Pose::identite()),
-                            |m, c| if c.0 > m.0 { c } else { m },
-                        );
-                    if mieux > actuel + 1e-6 {
-                        poses[s] = pose;
-                        change = true;
-                    }
-                }
-                if !change {
-                    break;
-                }
-            }
-            for s in 1..n {
-                poses[s] = affiner(&|q| accord(&piles, &poses, s, q), poses[s], 2.0, 0.5, true).1;
-            }
-            (accord_total(&piles, &poses), poses)
-        })
-        .collect();
-    let poses = ensembles
-        .into_iter()
-        .fold((f64::NEG_INFINITY, Vec::new()), |m, e| if e.0 > m.0 { e } else { m })
-        .1;
 
-    let mut mesures: Vec<DepartPile> = (0..n)
-        .map(|s| {
-            let ncc_en_tete = [poses[s].translation, en_tete[s].translation]
-                .into_iter()
-                .map(|translation| Pose {
-                    translation,
-                    ..Pose::identite()
-                })
-                .map(|p| affiner(&|q| accord(&piles, &poses, s, q), p, 8.0, 1.0, false).0)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let ncc_autre = propositions(&paires, &poses, s)
-                .iter()
-                .filter(|p| p.angle_deg(&poses[s]) > AUTRE_SOLUTION_DEG)
-                .map(|p| accord(&piles, &poses, s, p))
-                .fold(-1.0, f64::max);
-            DepartPile {
-                rotation_deg: poses[s].angle_deg(&en_tete[s]),
-                translation_mm: (poses[s].translation - en_tete[s].translation).norm(),
-                ncc: accord(&piles, &poses, s, &poses[s]),
-                ncc_en_tete,
-                ncc_autre,
-                decision: Decision::Inchangee,
-            }
-        })
-        .collect();
-
-    let grande = |p: &DepartPile| p.rotation_deg > ROTATION_MIN_DEG || p.translation_mm > TRANSLATION_MIN_MM;
-    let unique = |p: &DepartPile| p.ncc >= p.ncc_autre + MARGE_AUTRE_NCC;
-    let mieux = |p: &DepartPile| p.rotation_deg <= ROTATION_MIN_DEG || p.ncc >= p.ncc_en_tete + MARGE_NCC;
-    let agir = mesures[1..].iter().any(|p| grande(p) && unique(p) && mieux(p));
+    let hors_portee = |pose: &Pose, origine: &Pose| {
+        pose.angle_deg(&Pose::identite()) > ROTATION_MIN_DEG
+            || (pose.translation - origine.translation).norm() > TRANSLATION_MIN_MM
+    };
     let mut depart = SlicePoses::identity(stacks);
-    for s in 1..n {
-        let p = &mut mesures[s];
-        if !agir && !grande(p) {
-            continue;
-        }
-        if !(agir && unique(p) && mieux(p)) {
-            p.decision = Decision::Ambigue;
-            continue;
-        }
-        p.decision = Decision::Deplacee;
-        // y − c₀ = R (x − c_s) + t, en coordonnées monde
-        let r = poses[s].rotation.matrix();
-        let mut m = Matrix4::identity();
-        m.fixed_view_mut::<3, 3>(0, 0).copy_from(r);
-        m.fixed_view_mut::<3, 1>(0, 3)
-            .copy_from(&(piles[0].centre + poses[s].translation - r * piles[s].centre));
-        for k in 0..stacks[s].dim().2 {
-            depart.set(s, k, m);
+    for (g, groupe) in groupes.iter().enumerate() {
+        let relation = g.checked_sub(1).map(|k| &a_part[k]);
+        let ancre = groupe.membres[0];
+        let grand = groupe
+            .membres
+            .iter()
+            .zip(&groupe.poses)
+            .any(|(&s, p)| hors_portee(p, &en_tete(&piles, s, ancre)));
+        let origine = en_tete(&piles, ancre, 0);
+        let retour = relation
+            .filter(|r| r.ncc_en_tete >= r.ncc_sur_place + MARGE_NCC)
+            .map(|r| r.en_tete.translation - origine.translation)
+            .filter(|t| t.norm() > TRANSLATION_MIN_MM);
+        let incertain = relation.is_some_and(|r| hors_portee(&r.pose, &origine));
+        for (&s, p) in groupe.membres.iter().zip(&groupe.poses) {
+            let mesure = &mut mesures[s];
+            let pose = relation.map_or(*p, |r| r.pose.apres(p));
+            if let Some(r) = relation {
+                mesure.noter(r);
+            }
+            mesure.groupe = ancre;
+            mesure.rotation_deg = pose.angle_deg(&Pose::identite());
+            mesure.translation_mm = (pose.translation - en_tete(&piles, s, 0).translation).norm();
+            mesure.decision = match (retour, incertain, grand && s != ancre) {
+                (Some(_), _, _) => Decision::Recentree,
+                (None, true, _) => Decision::Ambigue,
+                (None, false, true) => Decision::Deplacee,
+                (None, false, false) => Decision::Inchangee,
+            };
+            let deplacee = grand && s != ancre;
+            if !deplacee && retour.is_none() {
+                continue;
+            }
+            // dans le repère monde : y = R (x − c_s) + t + c_ancre, puis le retour du groupe
+            let mut m = Matrix4::identity();
+            let mut t = retour.unwrap_or_else(Vector3::zeros);
+            if deplacee {
+                let r = p.rotation.matrix();
+                m.fixed_view_mut::<3, 3>(0, 0).copy_from(r);
+                t += piles[ancre].centre + p.translation - r * piles[s].centre;
+            }
+            m.fixed_view_mut::<3, 1>(0, 3).copy_from(&t);
+            for k in 0..stacks[s].dim().2 {
+                depart.set(s, k, m);
+            }
         }
     }
     Ok(Depart {
@@ -756,25 +840,77 @@ mod tests {
         }
     }
 
+    /// Remplace la tête d'une pile par du bruit sans structure, dans une boule de 32 mm.
+    fn brouiller(stack: &mut Stack, tete: &Matrix4<f64>, graine: u64) {
+        let mut alea = Alea(graine);
+        let inverse = tete.try_inverse().unwrap() * stack.affine;
+        let dedans = Array3::from_shape_fn(stack.data.dim(), |(i, j, k)| {
+            (inverse * nalgebra::Vector4::new(i as f64, j as f64, k as f64, 1.0))
+                .xyz()
+                .norm()
+                < 32.0
+        });
+        stack.data = stack.data.mapv(|_| (1.0 + 0.3 * alea.tire()) as f32);
+        stack.mask.as_mut().unwrap().voxels = dedans;
+    }
+
     /// Des piles sans structure (bruit seul dans une boule) ne donnent jamais de déplacement : la mesure est dite ambiguë ou petite, et le départ reste l'en-tête.
     #[test]
     fn stacks_without_structure_are_never_moved() {
         let tetes = [Matrix4::identity(); 3].map(|_: Matrix4<f64>| tete(Vector3::x(), 0.0, Vector3::zeros()));
         let mut stacks = piles_fabriquees(&tetes, 0.0, 1);
         for (s, stack) in stacks.iter_mut().enumerate() {
-            let mut alea = Alea(50 + s as u64);
-            let inverse = tetes[s].try_inverse().unwrap() * stack.affine;
-            let dedans = Array3::from_shape_fn(stack.data.dim(), |(i, j, k)| {
-                (inverse * nalgebra::Vector4::new(i as f64, j as f64, k as f64, 1.0))
-                    .xyz()
-                    .norm()
-                    < 32.0
-            });
-            stack.data = stack.data.mapv(|_| (1.0 + 0.3 * alea.tire()) as f32);
-            stack.mask.as_mut().unwrap().voxels = dedans;
+            brouiller(stack, &tetes[s], 50 + s as u64);
         }
         let depart = aligner_piles(&stacks).unwrap();
         assert_eq!(depart.poses, SlicePoses::identity(&stacks), "{:?}", depart.piles);
+    }
+
+    /// Le défaut du contrôle d'E117 : la première pile ne permet pas d'orienter les autres, qui s'accordent entre elles. Elles ne sont jamais séparées. Loin de la première
+    /// (80 mm), elles y sont ramenées du même mouvement, sans tourner ; à sa place, elles ne bougent pas.
+    #[test]
+    fn stacks_that_agree_are_never_separated() {
+        for (ecart_mm, attendu) in [(80.0, Decision::Recentree), (0.0, Decision::Inchangee)] {
+            let axe = Vector3::new(1.0, -0.5, 0.3);
+            let tetes = [
+                tete(axe, 0.0, Vector3::zeros()),
+                tete(axe, 0.0, Vector3::zeros()),
+                tete(axe, 12.0, Vector3::new(3.0, 0.0, -2.0)),
+            ];
+            let mut stacks = piles_fabriquees(&tetes, 0.25, 41);
+            brouiller(&mut stacks[0], &tetes[0], 77);
+            for stack in &mut stacks[1..] {
+                stack.affine[(0, 3)] += ecart_mm;
+            }
+            let depart = aligner_piles(&stacks).unwrap();
+            assert_eq!(depart.piles.iter().map(|p| p.groupe).collect::<Vec<_>>(), [0, 1, 1]);
+            let (un, deux) = (depart.poses.get(1, 0), depart.poses.get(2, 0));
+            assert_eq!(un, deux, "mouvement commun");
+            if attendu == Decision::Recentree {
+                assert!(
+                    depart.piles[1..].iter().all(|p| p.decision == attendu),
+                    "{:?}",
+                    depart.piles
+                );
+                assert_eq!(un.fixed_view::<3, 3>(0, 0), Matrix3::identity());
+                assert!((un[(0, 3)] + ecart_mm).abs() < 10.0, "{un}");
+            } else {
+                assert_eq!(depart.poses, SlicePoses::identity(&stacks), "{:?}", depart.piles);
+            }
+        }
+    }
+
+    /// Deux groupes : la pile 0 est du bruit, et la tête a tourné de 50° entre les piles 1 et 2. La 2 rejoint la 1, qui reste à l'en-tête.
+    #[test]
+    fn a_group_apart_is_still_consistent() {
+        let axe = Vector3::new(0.2, 1.0, 0.3);
+        let tetes = [0.0, 0.0, 50.0].map(|d| tete(axe, d, Vector3::zeros()));
+        let mut stacks = piles_fabriquees(&tetes, 0.25, 43);
+        brouiller(&mut stacks[0], &tetes[0], 78);
+        let depart = aligner_piles(&stacks).unwrap();
+        assert_eq!(*depart.poses.get(1, 0), Matrix4::identity(), "{:?}", depart.piles);
+        let (deg, mm) = ecart(&depart, &tetes, 2);
+        assert!(deg < 5.0 && mm < 3.0, "{deg:.1}°, {mm:.1} mm, {:?}", depart.piles);
     }
 
     #[test]

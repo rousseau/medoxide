@@ -475,7 +475,7 @@ enum SvrAction {
         /// Avec `--motion s2s` : alignement par blocs avant les coupes (niveaux hiérarchiques : le stack entier, puis 2, 4… blocs de coupes consécutives par stack ; 0 : aucun)
         #[arg(long, default_value_t = ReconstructionConfig::default().s2s_block_levels)]
         s2s_block_levels: usize,
-        /// Avant tout recalage, mesure la rotation entre piles sur toutes les orientations et corrige leur départ si la tête a nettement tourné de plus de 25° entre deux piles ; sans effet sinon (expérimental)
+        /// Avant tout recalage, mesure la rotation entre piles sur toutes les orientations et corrige leur départ si la tête a nettement tourné de plus de 25° entre deux piles ; les piles qui s'accordent bougent ensemble, et une pile impossible à orienter est signalée ; sans effet sinon (expérimental)
         #[arg(long)]
         stack_rotation_search: bool,
         /// Avec `--s2s-block-levels` : balayages par niveau
@@ -1298,16 +1298,17 @@ fn svr_align_stacks(entrees: &[PathBuf], masques: &[PathBuf], poses: Option<&std
     })();
     match resultat {
         Ok((noms, piles)) => {
-            println!("stack\trotation_deg\ttranslation_mm\tncc\tncc_header\tncc_other\tdecision");
+            println!("stack\tgroup\trotation_deg\ttranslation_mm\tncc\tncc_header\tncc_other\tdecision");
             for (nom, p) in noms.iter().zip(piles) {
                 let decision = match p.decision {
                     Decision::Inchangee => "unchanged",
                     Decision::Deplacee => "moved",
+                    Decision::Recentree => "recentered",
                     Decision::Ambigue => "ambiguous",
                 };
                 println!(
-                    "{nom}\t{:.1}\t{:.1}\t{:.3}\t{:.3}\t{:.3}\t{decision}",
-                    p.rotation_deg, p.translation_mm, p.ncc, p.ncc_en_tete, p.ncc_autre
+                    "{nom}\t{}\t{:.1}\t{:.1}\t{:.3}\t{:.3}\t{:.3}\t{decision}",
+                    p.groupe, p.rotation_deg, p.translation_mm, p.ncc, p.ncc_en_tete, p.ncc_autre
                 );
             }
             ExitCode::SUCCESS
