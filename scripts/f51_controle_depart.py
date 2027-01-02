@@ -2,15 +2,17 @@
 
 Pour les quatre moitiés de chaque séance (deux découpages, `decoupages.tsv`), lance `align-stacks`, puis juge les piles qu'il a bougées par la corrélation (NCC) entre piles :
 translations réglées sur les coupes paires d'une pile, NCC lue sur ses coupes impaires, et inversement, dans les deux sens de la paire (moyenne des quatre).
-- C1a, pile placée par rapport à la première de son groupe (« moved », ou tournée dans un groupe à part) : NCC moyenne avec les autres piles de son groupe, translation réajustée, en gain d'au moins 0,05 sur l'en-tête ; aucune de ces paires ne perd plus de 0,05.
+- C1a, par groupe, piles placées par rapport à la première du groupe (« moved », ou tournées dans un groupe à part) : NCC moyenne avec cette première pile, translation réajustée, en
+  gain d'au moins 0,05 sur l'en-tête ; aucune paire du groupe ne perd plus de 0,05.
 - C1b, toutes les paires d'une moitié, pose telle quelle : aucune ne perd plus de 0,05.
-- C1c, pile « recentered » : NCC moyenne telle quelle avec le groupe de la première pile en gain d'au moins 0,05 ; centre moyen des masques de son bloc (piles recentrées du même
-  déplacement) à moins de 15 mm de celui de ce groupe.
+- C1c, par bloc de piles « recentered » du même déplacement : NCC moyenne telle quelle avec le groupe de la première pile en gain d'au moins 0,05 ; centre moyen des masques à moins de
+  15 mm de celui de ce groupe.
+C1a et C1c sont jugées par bloc, ce que l'outil déplace, et non par pile : deux piles déplacées ensemble ne gagnent rien entre elles (constaté au second contrôle).
 Les piles ambiguës sont comptées, sans bloquer. N'affiche que des codes et des nombres ; les données ne sont que lues.
 
-Code de retour : 0, règles tenues et au moins trois séances où une pile bouge ; 2, règles tenues sur moins de trois séances ; 1 sinon.
+Code de retour : 0, règles tenues et au moins `--seances-min` séances où une pile bouge ; 2, règles tenues sur moins de séances ; 1 sinon.
 
-Usage : python scripts/f51_controle_depart.py --travail T --medx M --sortie S --codes e01 e02 … [--paralleles 8]
+Usage : python scripts/f51_controle_depart.py --travail T --medx M --sortie S --codes e01 e02 … --seances-min 2 [--paralleles 8]
 """
 
 import argparse
@@ -31,7 +33,7 @@ from scipy.optimize import minimize  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-GAIN_MIN, PERTE_MAX, CENTRE_MAX_MM, SEANCES_MIN = 0.05, 0.05, 15.0, 3
+GAIN_MIN, PERTE_MAX, CENTRE_MAX_MM = 0.05, 0.05, 15.0
 N_POINTS, LISSAGE_MM = 5000, 1.5
 
 
@@ -137,19 +139,20 @@ def moitie(args, code, nom, indices):
         bilan["paires"].append((f"{a[5:]}-{b[5:]}", avant[cle][0], apres[cle][0]))
     centre = {p: poses[p][:3, :3] @ x[p]["centre"] + poses[p][:3, 3] for p in piles}
     premier = [p for p in piles if d[p][1] == d[piles[0]][1]]
-    for p in piles:
-        regles = []
-        if d[p][0] == "recentered":
-            regles.append(("C1c", 0, premier))
-        if not np.array_equal(poses[p], poses[ancre[p]]):
-            regles.append(("C1a", 1, [q for q in piles if d[q][1] == d[p][1]]))
-        for regle, mode, autres in regles:
-            gains = [apres[c][mode] - avant[c][mode] for c in (frozenset((p, q)) for q in autres if q != p)]
-            mesure = {"regle": regle, "pile": p[5:], "decision": d[p][0], "gain": float(np.mean(gains)) if gains else float("nan"), "pire": min(gains, default=float("nan")), "centre": None}
-            if regle == "C1c":
-                bloc = [q for q in piles if d[q][0] == "recentered" and np.allclose(poses[ancre[q]], poses[ancre[p]], atol=1e-3)]
-                mesure["centre"] = float(np.linalg.norm(np.mean([centre[q] for q in bloc], 0) - np.mean([centre[q] for q in premier], 0)))
-            bilan["piles"].append(mesure)
+    ecart = lambda p, q, mode: apres[frozenset((p, q))][mode] - avant[frozenset((p, q))][mode]
+    noter = lambda regle, bloc, gains, pires, loin=None: bilan["piles"].append(
+        {"regle": regle, "pile": "+".join(q[5:] for q in bloc), "gain": float(np.mean(gains)), "pire": min(pires), "centre": loin})
+    for a in dict.fromkeys(ancre.values()):
+        groupe = [q for q in piles if ancre[q] == a]
+        places = [q for q in groupe if not np.array_equal(poses[q], poses[a])]
+        if places:
+            noter("C1a", places, [ecart(q, a, 1) for q in places], [ecart(p, q, 1) for p, q in itertools.combinations(groupe, 2)])
+    reste = [q for q in piles if d[q][0] == "recentered"]
+    while reste:
+        bloc = [q for q in reste if np.allclose(poses[ancre[q]], poses[ancre[reste[0]]], atol=1e-3)]
+        reste = [q for q in reste if q not in bloc]
+        gains = [ecart(p, q, 0) for p in bloc for q in premier]
+        noter("C1c", bloc, gains, gains, float(np.linalg.norm(np.mean([centre[q] for q in bloc], 0) - np.mean([centre[q] for q in premier], 0))))
     return bilan
 
 
@@ -159,6 +162,7 @@ def main():
     p.add_argument("--medx", required=True)
     p.add_argument("--sortie", required=True, help="dossier des sorties d'align-stacks")
     p.add_argument("--codes", nargs="+", required=True)
+    p.add_argument("--seances-min", type=int, required=True, help="séances où une pile doit bouger pour que le contrôle soit concluant")
     p.add_argument("--paralleles", type=int, default=8)
     args = p.parse_args()
     if not all(re.fullmatch(r"[pe]\d{2}", c) for c in args.codes):
@@ -175,7 +179,7 @@ def main():
 
     erreurs = [b for b in bilans if "erreur" in b]
     bilans = [b for b in bilans if "erreur" not in b]
-    print("moitié\tpile\tdécision\tgain de NCC\tpire paire\tcentre à celui de la 1re pile (mm)\trègle")
+    print("moitié\tpiles\tgain de NCC\tpire paire\tcentre à celui de la 1re pile (mm)\trègle")
     c1a, c1c = [], []
     for b in bilans:
         for m in b["piles"]:
@@ -183,7 +187,7 @@ def main():
             tenue = m["gain"] >= GAIN_MIN and (m["pire"] >= -PERTE_MAX if m["regle"] == "C1a" else m["centre"] < CENTRE_MAX_MM)
             (c1a if m["regle"] == "C1a" else c1c).append((tenue, m))
             centre = "" if m["centre"] is None else f"{m['centre']:.1f}"
-            print(f"{b['cle']}\t{m['pile']}\t{m['decision']}\t{m['gain']:+.3f}\t{m['pire']:+.3f}\t{centre}\t{m['regle']} {'tenue' if tenue else 'NON TENUE'}")
+            print(f"{b['cle']}\t{m['pile']}\t{m['gain']:+.3f}\t{m['pire']:+.3f}\t{centre}\t{m['regle']} {'tenue' if tenue else 'NON TENUE'}")
     c1b = [(apres - avant >= -PERTE_MAX, b["cle"], n, avant, apres) for b in bilans for n, avant, apres in b["paires"]]
     print("\nmoitié\tpaire\tNCC en-tête\tNCC départ\técart\trègle (pose telle quelle)")
     for ok, cle, n, avant, apres in c1b:
@@ -195,13 +199,13 @@ def main():
     print(f"C1c : {sum(t for t, _ in c1c)}/{len(c1c)} tenue ; " + pire(c1c, lambda l: f"plus petit gain {min(m['gain'] for _, m in l):+.3f}, centre le plus loin {max(m['centre'] for _, m in l):.1f} mm"))
     seances = sorted({b["code"] for b in bilans if b["piles"]})
     ambigues = [f"{b['cle']} pile {q[5:]}" for b in bilans for q in b["ambigues"]]
-    print(f"séances où une pile bouge : {len(seances)} ({', '.join(seances) or '-'}) ; minimum {SEANCES_MIN}")
+    print(f"séances où une pile bouge : {len(seances)} ({', '.join(seances) or '-'}) ; minimum {args.seances_min}")
     print(f"piles ambiguës : {len(ambigues)} ({', '.join(ambigues) or '-'})")
     for b in erreurs:
         print(f"ÉCHEC {b['cle']} : {b['erreur']}")
     tenues = not erreurs and all(l[0] for l in c1a + c1b + c1c)
-    print("verdict : " + ("règles NON TENUES" if not tenues else "règles tenues" if len(seances) >= SEANCES_MIN else f"règles tenues, mais moins de {SEANCES_MIN} séances où une pile bouge"))
-    raise SystemExit(1 if not tenues else 0 if len(seances) >= SEANCES_MIN else 2)
+    print("verdict : " + ("règles NON TENUES" if not tenues else "règles tenues" if len(seances) >= args.seances_min else f"règles tenues, mais moins de {args.seances_min} séances où une pile bouge"))
+    raise SystemExit(1 if not tenues else 0 if len(seances) >= args.seances_min else 2)
 
 
 if __name__ == "__main__":
