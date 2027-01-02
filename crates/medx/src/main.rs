@@ -1298,7 +1298,7 @@ fn svr_align_stacks(entrees: &[PathBuf], masques: &[PathBuf], poses: Option<&std
     })();
     match resultat {
         Ok((noms, piles)) => {
-            println!("stack\tgroup\trotation_deg\ttranslation_mm\tncc\tncc_header\tncc_other\tdecision");
+            println!("stack\tgroup\trotation_deg\ttranslation_mm\tncc\tncc_header\tncc_other\tdecision\tapplied_rotation_deg\tapplied_translation_mm");
             for (nom, p) in noms.iter().zip(piles) {
                 let decision = match p.decision {
                     Decision::Inchangee => "unchanged",
@@ -1307,8 +1307,15 @@ fn svr_align_stacks(entrees: &[PathBuf], masques: &[PathBuf], poses: Option<&std
                     Decision::Ambigue => "ambiguous",
                 };
                 println!(
-                    "{nom}\t{}\t{:.1}\t{:.1}\t{:.3}\t{:.3}\t{:.3}\t{decision}",
-                    p.groupe, p.rotation_deg, p.translation_mm, p.ncc, p.ncc_en_tete, p.ncc_autre
+                    "{nom}\t{}\t{:.1}\t{:.1}\t{:.3}\t{:.3}\t{:.3}\t{decision}\t{:.1}\t{:.1}",
+                    p.groupe,
+                    p.rotation_deg,
+                    p.translation_mm,
+                    p.ncc,
+                    p.ncc_en_tete,
+                    p.ncc_autre,
+                    p.rotation_appliquee_deg,
+                    p.translation_appliquee_mm
                 );
             }
             ExitCode::SUCCESS
