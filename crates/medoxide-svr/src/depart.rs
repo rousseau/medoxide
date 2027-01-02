@@ -28,9 +28,12 @@ const SIGMA_GROSSIER_MM: f64 = 4.0;
 const SIGMA_FIN_MM: f64 = 1.5;
 /// Nombre de rotations essayées par paire de piles (écart moyen d'environ 15° entre voisines).
 const N_ROTATIONS: usize = 4000;
-/// Rotations gardées après la recherche grossière, puis après l'affinage grossier.
-const N_GROSSIER: usize = 24;
+/// Rotations gardées après la recherche grossière.
+const N_GROSSIER: usize = 32;
+/// Affinées ensuite sur les images fines : les meilleures, puis les meilleures rotations de la grille à plus de [`AUTRE_SOLUTION_DEG`] de la solution et entre elles. Ces dernières
+/// partent de la grille : sur les images lisses, tous les départs peuvent finir au même maximum, et les solutions concurrentes passent inaperçues (constaté au contrôle d'E117).
 const N_FIN: usize = 8;
+const N_ELOIGNEES: usize = 8;
 /// Pixels de masque utilisés par direction : recherche, puis affinage.
 const POINTS_GROSSIER: usize = 1000;
 const POINTS_FIN: usize = 4000;
@@ -335,7 +338,7 @@ fn distinctes(mut candidats: Vec<(f64, Pose)>, garde: usize, ecart_deg: f64) -> 
 
 /// Poses candidates de `a` dans `b`, de la meilleure NCC à la moins bonne.
 fn candidats(a: &Pile, b: &Pile, grille: &[Rotation3<f64>]) -> Vec<Pose> {
-    let essais: Vec<(f64, Pose)> = grille
+    let mut essais: Vec<(f64, Pose)> = grille
         .par_iter()
         .map(|&rotation| {
             let pose = Pose {
@@ -345,7 +348,7 @@ fn candidats(a: &Pile, b: &Pile, grille: &[Rotation3<f64>]) -> Vec<Pose> {
             (ncc(a, b, &pose, 0), pose)
         })
         .collect();
-    let mut departs = distinctes(essais, N_GROSSIER, 10.0);
+    let mut departs = distinctes(essais.clone(), N_GROSSIER, 10.0);
     // l'en-tête est toujours essayé : barycentres superposés, et position d'origine
     for translation in [Vector3::zeros(), a.centre - b.centre] {
         departs.push((
@@ -356,15 +359,24 @@ fn candidats(a: &Pile, b: &Pile, grille: &[Rotation3<f64>]) -> Vec<Pose> {
             },
         ));
     }
-    let lisses = departs
+    let lisses: Vec<(f64, Pose)> = departs
         .par_iter()
         .map(|(_, p)| affiner(&|q| ncc(a, b, q, 0), *p, 8.0, 1.0, true))
         .collect();
-    let fins: Vec<(f64, Pose)> = distinctes(lisses, N_FIN, 5.0)
-        .par_iter()
-        .map(|(_, p)| affiner(&|q| ncc(a, b, q, 1), *p, 4.0, 0.5, true))
-        .collect();
-    distinctes(fins, N_FIN, 5.0).into_iter().map(|c| c.1).collect()
+    let fines = |departs: Vec<(f64, Pose)>| -> Vec<(f64, Pose)> {
+        departs
+            .par_iter()
+            .map(|(_, p)| affiner(&|q| ncc(a, b, q, 1), *p, 4.0, 0.5, true))
+            .collect()
+    };
+    let mut solutions = distinctes(fines(distinctes(lisses, N_FIN, 5.0)), N_FIN, 5.0);
+    let meilleure = solutions[0].1;
+    essais.retain(|c| c.1.angle_deg(&meilleure) > AUTRE_SOLUTION_DEG);
+    solutions.extend(fines(distinctes(essais, N_ELOIGNEES, AUTRE_SOLUTION_DEG)));
+    distinctes(solutions, N_FIN + N_ELOIGNEES, 5.0)
+        .into_iter()
+        .map(|c| c.1)
+        .collect()
 }
 
 /// Piles tenues pour solidaires. `poses[i]` place la pile `membres[i]` dans le repère centré de la première, qui a l'identité.
@@ -725,6 +737,19 @@ mod tests {
                 .to_degrees();
             assert!(proche < 16.0, "orientation à {proche:.1}° de la grille");
         }
+    }
+
+    /// Les candidats d'une paire ne sont jamais tous autour du même maximum (sur ces piles, les images lisses n'en gardaient qu'un) : au moins un est à plus de 30° du meilleur.
+    #[test]
+    fn candidates_include_distant_solutions() {
+        let tetes = [0.0, 70.0].map(|d| tete(Vector3::new(1.0, 0.5, 0.2), d, Vector3::zeros()));
+        let piles: Vec<Pile> = piles_fabriquees(&tetes, 0.25, 61)
+            .iter()
+            .map(|s| Pile::new(s).unwrap())
+            .collect();
+        let c = candidats(&piles[1], &piles[0], &rotations(N_ROTATIONS));
+        let loin = c.iter().filter(|p| p.angle_deg(&c[0]) > AUTRE_SOLUTION_DEG).count();
+        assert!(loin >= 1, "{loin} sur {}", c.len());
     }
 
     /// Critères fixés avant l'essai : sur dix tirages (rotations de 40 à 180° d'axe quelconque, décalages jusqu'à ±12 mm, bruit fort), toute pile tournée est déplacée, à
