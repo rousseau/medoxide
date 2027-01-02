@@ -617,17 +617,21 @@ pub(crate) fn starting_poses(stacks: &[Stack], config: &ReconstructionConfig) ->
         let fait = match pile.decision {
             crate::depart::Decision::Inchangee => continue,
             crate::depart::Decision::Deplacee => "départ corrigé",
-            crate::depart::Decision::Recentree => "rotation douteuse : pile ramenée sur la première sans la tourner",
-            crate::depart::Decision::Ambigue => "mesure douteuse, rotation de l'en-tête gardée",
+            crate::depart::Decision::Recentree => {
+                "rotation douteuse : groupe ramené sur la première pile, à l'orientation de l'en-tête"
+            }
+            crate::depart::Decision::Ambigue => "rotation douteuse : groupe laissé à la position de l'en-tête",
         };
         eprintln!(
-            "{} : grand mouvement par rapport à la première pile ({:.0}°, {:.0} mm ; NCC {:.2}, en-tête {:.2}, autre solution {:.2}) ; {fait}",
+            "{} : grand mouvement par rapport à la première pile ({:.0}°, {:.0} mm ; NCC {:.2}, en-tête {:.2}, autre solution {:.2}) ; {fait} ; appliqué : {:.0}°, {:.0} mm",
             stack.path().display(),
             pile.rotation_deg,
             pile.translation_mm,
             pile.ncc,
             pile.ncc_en_tete,
-            pile.ncc_autre
+            pile.ncc_autre,
+            pile.rotation_appliquee_deg,
+            pile.translation_appliquee_mm
         );
     }
     Ok(depart.poses)

@@ -60,9 +60,9 @@ pub enum Decision {
     Inchangee,
     /// Son groupe a un grand mouvement : elle part de la pose mesurée.
     Deplacee,
-    /// Son groupe n'a pas pu être orienté par rapport à la première pile, mais il en était loin : il est ramené dessus, à la rotation de l'en-tête. À signaler.
+    /// Son groupe n'a pas pu être orienté par rapport à la première pile, mais il en était loin : il est ramené dessus en bloc, à la rotation de l'en-tête de sa première pile. À signaler.
     Recentree,
-    /// Son groupe n'a pas pu être orienté par rapport à la première pile, et la mesure y voit un grand mouvement : rotation de l'en-tête gardée. À signaler.
+    /// Son groupe n'a pas pu être orienté par rapport à la première pile, et la mesure y voit un grand mouvement : il garde la position de sa première pile. À signaler.
     Ambigue,
 }
 
@@ -82,7 +82,8 @@ pub struct DepartPile {
     pub ncc_autre: f64,
     /// Ce qui en est fait.
     pub decision: Decision,
-    /// Rotation (degrés) et déplacement (mm) du barycentre du masque réellement appliqués : nuls pour une pile inchangée ou ambiguë, rotation nulle pour une pile recentrée.
+    /// Rotation (degrés) et déplacement (mm) du barycentre du masque réellement appliqués : nuls pour une pile inchangée. `Recentree` et `Ambigue` ne
+    /// portent que sur la place du groupe : une pile d'un tel groupe peut être tournée pour s'accorder avec la première pile de celui-ci.
     pub rotation_appliquee_deg: f64,
     pub translation_appliquee_mm: f64,
 }
@@ -376,7 +377,15 @@ fn candidats(a: &Pile, b: &Pile, grille: &[Rotation3<f64>]) -> Vec<Pose> {
     let mut solutions = distinctes(fines(distinctes(lisses, N_FIN, 5.0)), N_FIN, 5.0);
     let meilleure = solutions[0].1;
     essais.retain(|c| c.1.angle_deg(&meilleure) > AUTRE_SOLUTION_DEG);
-    solutions.extend(fines(distinctes(essais, N_ELOIGNEES, AUTRE_SOLUTION_DEG)));
+    // un départ éloigné que l'affinage ramène près de la solution reste candidat tel quel : sa NCC borne par le bas celle des solutions éloignées
+    let eloignes = distinctes(essais, N_ELOIGNEES, AUTRE_SOLUTION_DEG);
+    for (depart, fin) in eloignes.iter().zip(fines(eloignes.clone())) {
+        if fin.1.angle_deg(&meilleure) > AUTRE_SOLUTION_DEG {
+            solutions.push(fin);
+        } else {
+            solutions.push((ncc(a, b, &depart.1, 1), depart.1));
+        }
+    }
     distinctes(solutions, N_FIN + N_ELOIGNEES, 5.0)
         .into_iter()
         .map(|c| c.1)
@@ -456,14 +465,17 @@ fn relier(piles: &[Pile], paires: &[Vec<Vec<Pose>>], a: &Groupe, b: &Groupe) -> 
             .collect()
     };
     // les meilleures, puis les meilleures des solutions éloignées : sans elles, l'avance serait surestimée
+    let toutes = essais.clone();
     let mut solutions = affinees(essais.clone());
     let meilleure = |s: &[(f64, Pose)]| s.iter().fold(s[0], |m, c| if c.0 > m.0 { *c } else { m });
     let premiere = meilleure(&solutions).1;
     essais.retain(|c| c.1.angle_deg(&premiere) > AUTRE_SOLUTION_DEG);
     solutions.extend(affinees(essais));
     let (ncc, pose) = meilleure(&solutions);
+    // en-tête et candidats non affinés compris : l'affinage peut ramener une solution éloignée près de la meilleure, et ferait croire qu'il n'y en a pas
     let ncc_autre = solutions
         .iter()
+        .chain(&toutes)
         .filter(|c| c.1.angle_deg(&pose) > AUTRE_SOLUTION_DEG)
         .map(|c| c.0)
         .fold(-1.0, f64::max);

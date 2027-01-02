@@ -2,7 +2,7 @@
 
 Pour les quatre moitiés de chaque séance (deux découpages, `decoupages.tsv`), lance `align-stacks`, puis juge les piles qu'il a bougées par la corrélation (NCC) entre piles :
 translations réglées sur les coupes paires d'une pile, NCC lue sur ses coupes impaires, et inversement, dans les deux sens de la paire (moyenne des quatre).
-- C1a, pile « moved » : NCC moyenne avec les autres piles de son groupe, translation réajustée, en gain d'au moins 0,05 sur l'en-tête ; aucune de ces paires ne perd plus de 0,05.
+- C1a, pile placée par rapport à la première de son groupe (« moved », ou tournée dans un groupe à part) : NCC moyenne avec les autres piles de son groupe, translation réajustée, en gain d'au moins 0,05 sur l'en-tête ; aucune de ces paires ne perd plus de 0,05.
 - C1b, toutes les paires d'une moitié, pose telle quelle : aucune ne perd plus de 0,05.
 - C1c, pile « recentered » : NCC moyenne telle quelle avec le groupe de la première pile en gain d'au moins 0,05 ; centre moyen des masques de son bloc (piles recentrées du même
   déplacement) à moins de 15 mm de celui de ce groupe.
@@ -125,9 +125,11 @@ def moitie(args, code, nom, indices):
         return {"cle": f"{code} {nom}", "erreur": f"align-stacks, code {r.returncode}"}
     d = lire_decisions(r.stdout, piles)
     bilan = {"cle": f"{code} {nom}", "code": code, "ambigues": [p for p in piles if d[p][0] == "ambiguous"], "piles": [], "paires": []}
-    if not any(d[p][0] in ("moved", "recentered") for p in piles):
+    poses = lire_poses(f"{base}.poses.tsv", piles)
+    if all(np.array_equal(poses[p], np.eye(4)) for p in piles):
         return bilan
-    poses, x = lire_poses(f"{base}.poses.tsv", piles), {p: charger(i, m) for p, i, m in zip(piles, images, masques)}
+    x = {p: charger(i, m) for p, i, m in zip(piles, images, masques)}
+    ancre = {q: piles[int(d[q][1])] if d[q][1].isdigit() else q for q in piles}  # première pile du groupe
     avant, apres = {}, {}
     for a, b in itertools.combinations(piles, 2):
         cle = frozenset((a, b))
@@ -136,16 +138,18 @@ def moitie(args, code, nom, indices):
     centre = {p: poses[p][:3, :3] @ x[p]["centre"] + poses[p][:3, 3] for p in piles}
     premier = [p for p in piles if d[p][1] == d[piles[0]][1]]
     for p in piles:
-        mode = {"moved": 1, "recentered": 0}.get(d[p][0])
-        if mode is None:
-            continue
-        autres = [q for q in (premier if mode == 0 else [q for q in piles if d[q][1] == d[p][1]]) if q != p]
-        gains = [apres[frozenset((p, q))][mode] - avant[frozenset((p, q))][mode] for q in autres]
-        mesure = {"pile": p[5:], "decision": d[p][0], "gain": float(np.mean(gains)) if gains else float("nan"), "pire": min(gains, default=float("nan")), "centre": None}
-        if mode == 0:
-            bloc = [q for q in piles if d[q][0] == "recentered" and np.allclose(poses[q], poses[p], atol=1e-3)]
-            mesure["centre"] = float(np.linalg.norm(np.mean([centre[q] for q in bloc], 0) - np.mean([centre[q] for q in premier], 0)))
-        bilan["piles"].append(mesure)
+        regles = []
+        if d[p][0] == "recentered":
+            regles.append(("C1c", 0, premier))
+        if not np.array_equal(poses[p], poses[ancre[p]]):
+            regles.append(("C1a", 1, [q for q in piles if d[q][1] == d[p][1]]))
+        for regle, mode, autres in regles:
+            gains = [apres[c][mode] - avant[c][mode] for c in (frozenset((p, q)) for q in autres if q != p)]
+            mesure = {"regle": regle, "pile": p[5:], "decision": d[p][0], "gain": float(np.mean(gains)) if gains else float("nan"), "pire": min(gains, default=float("nan")), "centre": None}
+            if regle == "C1c":
+                bloc = [q for q in piles if d[q][0] == "recentered" and np.allclose(poses[ancre[q]], poses[ancre[p]], atol=1e-3)]
+                mesure["centre"] = float(np.linalg.norm(np.mean([centre[q] for q in bloc], 0) - np.mean([centre[q] for q in premier], 0)))
+            bilan["piles"].append(mesure)
     return bilan
 
 
@@ -176,10 +180,10 @@ def main():
     for b in bilans:
         for m in b["piles"]:
             # une comparaison avec NaN est fausse : une mesure absente ne tient pas la règle
-            tenue = m["gain"] >= GAIN_MIN and (m["pire"] >= -PERTE_MAX if m["decision"] == "moved" else m["centre"] < CENTRE_MAX_MM)
-            (c1a if m["decision"] == "moved" else c1c).append((tenue, m))
+            tenue = m["gain"] >= GAIN_MIN and (m["pire"] >= -PERTE_MAX if m["regle"] == "C1a" else m["centre"] < CENTRE_MAX_MM)
+            (c1a if m["regle"] == "C1a" else c1c).append((tenue, m))
             centre = "" if m["centre"] is None else f"{m['centre']:.1f}"
-            print(f"{b['cle']}\t{m['pile']}\t{m['decision']}\t{m['gain']:+.3f}\t{m['pire']:+.3f}\t{centre}\t{'tenue' if tenue else 'NON TENUE'}")
+            print(f"{b['cle']}\t{m['pile']}\t{m['decision']}\t{m['gain']:+.3f}\t{m['pire']:+.3f}\t{centre}\t{m['regle']} {'tenue' if tenue else 'NON TENUE'}")
     c1b = [(apres - avant >= -PERTE_MAX, b["cle"], n, avant, apres) for b in bilans for n, avant, apres in b["paires"]]
     print("\nmoitié\tpaire\tNCC en-tête\tNCC départ\técart\trègle (pose telle quelle)")
     for ok, cle, n, avant, apres in c1b:
